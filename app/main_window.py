@@ -1913,10 +1913,10 @@ class MainWindow(QMainWindow):
             self.logger.info("Speaker identification completed for run %s using %s; %s speakers; reviewed kept=%s; relabelled=%s; voiceprints saved=%s; embeddings=%s",
                              run_id, device, len(result['speaker_ids']), report.get('reviewed_segments'), report.get('changed'),
                              len(result.get('voiceprints') or []), result.get('has_embeddings'))
-            if not self._queue_active_task_id and report:
+            if report:   # v2.50.4: also after the toolbar button, which runs through the queue
                 if not result.get('has_embeddings'):
                     summary += "\n\nNote: this pyannote version supplied no voice embeddings, so clusters were matched only from your reviewed segments."
-                QMessageBox.information(self, "Speaker identification complete",
+                self._show_recheck_result(rec["filename"] if rec else "",
                     f"Detected {len(result['speaker_ids'])} speakers.\n\n{summary}\n\n"
                     "Open Edit transcript to map speakers to players and tick Reviewed on more clips, then run Identify / re-check speakers again. "
                     "Your reviewed segments are never changed.")
@@ -1929,6 +1929,15 @@ class MainWindow(QMainWindow):
             self._diarization_status_text = "Speaker identification result could not be saved"
             self.logger.exception("Could not save diarization result")
             if not self._queue_active_task_id: QMessageBox.critical(self, "Diarization save failed", str(exc))
+
+    def _show_recheck_result(self, name, text):
+        """The re-check counts, in a window that does not stop the processing queue."""
+        box = QMessageBox(QMessageBox.Information, "Speaker identification complete" + (f": {name}" if name else ""), text,
+                          QMessageBox.Ok, self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.setWindowModality(Qt.NonModal)
+        box.show()
+        return box
 
     def on_diarization_failed(self, run_id, error):
         self._close_diarization_progress()

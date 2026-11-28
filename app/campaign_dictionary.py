@@ -218,21 +218,36 @@ class CampaignDictionaryDialog(QDialog):
         """v2.34: read characters (with the connected account when there is one), keep a dated snapshot of each,
         and return (got [(url, payload, summary, changes)], problems)."""
         from . import ddb_auth
-        from .ddb_import import fetch_character_payload, character_id_from_url
-        from .ddb_character import summarize, changes
+        from .ddb_import import fetch_character_payload, fetch_party_inventory, character_id_from_url
+        from .ddb_character import summarize, changes, attach_party, campaign_of
         from .background import run_blocking_in_thread
         connected = ddb_auth.has_session()
+        called = {}   # url -> the names typed here (read now: the table belongs to this thread)
+        for r in range(self.table.rowCount()):
+            called.setdefault(self._text(r, C_URL), []).extend(
+                [self._text(r, C_NAME)] + [a.strip() for a in self._text(r, C_AKA).split(",")])
 
         def fetch_all():
             got, bad, note, token = [], [], "", None
             if connected:
                 try: token = ddb_auth.account_token()   # one short-lived token for the whole batch
                 except Exception as exc: note = f"Connected account not used: {exc}"
+            parties, missed = {}, {}   # v2.50.2: each campaign's party inventory is read once
             for url in urls:
-                try: got.append((url, fetch_character_payload(url, token)))
-                except Exception as exc: bad.append((url, str(exc)))
-            return got, bad, note
-        got, bad, note = run_blocking_in_thread(fetch_all, parent=self, label="Reading characters from D&D Beyond…")
+                try:
+                    payload = fetch_character_payload(url, token)
+                except Exception as exc:
+                    bad.append((url, str(exc))); continue
+                party_id = campaign_of(payload)
+                if party_id:
+                    if party_id not in parties:
+                        try: parties[party_id] = fetch_party_inventory(party_id, token)
+                        except Exception as exc: parties[party_id] = str(exc)
+                    if isinstance(parties[party_id], dict): attach_party(payload, parties[party_id], called.get(url, ()))
+                    else: missed[url] = parties[party_id]
+                got.append((url, payload))
+            return got, bad, note, missed
+        got, bad, note, missed = run_blocking_in_thread(fetch_all, parent=self, label="Reading characters from D&D Beyond…")
         names = {self._text(r, C_URL): self._text(r, C_NAME) for r in range(self.table.rowCount())}
         problems = [note] if note else []
         results = []
@@ -241,6 +256,13 @@ class CampaignDictionaryDialog(QDialog):
                 summary = summarize(payload)
                 ddb_id = character_id_from_url(url)
                 old = self.db.character_snapshots(self.campaign_id, ddb_id, limit=1)
+                if url in missed:
+                    who = names.get(url, url)
+                    if old and "party" in old[0]["summary"]:   # saving would look as though they had lost items
+                        problems.append(f"{who}: the party inventory could not be read ({missed[url]}), so this refresh "
+                                        "was not saved. Try again.")
+                        continue
+                    problems.append(f"{who}: saved without the party inventory, which could not be read ({missed[url]})")
                 diff = changes(old[0]["summary"], summary) if old else []
                 self.db.save_character_snapshot(self.campaign_id, ddb_id, url, summary)
                 results.append((url, payload, summary, diff, old[0]["fetched_at"] if old else ""))

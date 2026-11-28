@@ -282,7 +282,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if intmod is None:
             return None
         said = [float(s["start"]) for s in self.segments if e["start"] - 600 <= float(s["start"]) <= e["end"] + 5
-                and _re.search(r"\bblade\s?(?:song|sing(?:ing|er)?)", str(s.get("text") or ""), _re.I)]
+                and _re.search(r"\bblade\W{0,3}(?:song|sing(?:ing|er)?)\b", str(s.get("text") or ""), _re.I)]
         return (int(intmod), said[-1]) if said else None
 
     def _person(self, sid):

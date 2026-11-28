@@ -1,7 +1,8 @@
 """Character history (v2.34): every D&D Beyond refresh of each character, newest first, with what changed."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QTableWidget,
-                               QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit, QDialogButtonBox, QSplitter)
+                               QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit, QDialogButtonBox, QSplitter,
+                               QTabWidget, QTreeWidget, QTreeWidgetItem)
 
 from .ddb_character import changes, sheet_text
 
@@ -46,7 +47,9 @@ class CharacterHistoryDialog(QDialog):
         self.table.currentCellChanged.connect(lambda r, *_: self._show_snapshot(r))
         right.addWidget(self.table)
         self.detail = QPlainTextEdit(); self.detail.setReadOnly(True)
-        right.addWidget(self.detail)
+        self.party = QTreeWidget(); self.party.setHeaderHidden(True)   # v2.50.2: a folder per kind, for this character
+        tabs = QTabWidget(); tabs.addTab(self.detail, "Sheet"); tabs.addTab(self.party, "Party inventory")
+        right.addWidget(tabs)
         right.setSizes([260, 300])
         split.addWidget(right); split.setSizes([260, 880])
         layout.addWidget(split, 1)
@@ -109,5 +112,26 @@ class CharacterHistoryDialog(QDialog):
             lines += [f"  • {d}" for d in diff] or ["  (none)"]
         lines += ["", "Spells: " + (", ".join(m.get("spells") or []) or "—"),
                   "Magic items: " + (", ".join(m.get("magic_items") or []) or "—"),
-                  "Feats: " + (", ".join(m.get("feats") or []) or "—")]
+                  "Feats: " + (", ".join(m.get("feats") or []) or "—"),
+                  "Class features: " + (", ".join(m["features"]) if m.get("features") else
+                                        ("—" if "features" in m else "not recorded in this version (refresh the character)"))]
         self.detail.setPlainText("\n".join(lines))
+        self._show_party(m.get("party"))
+
+    def _show_party(self, party):
+        self.party.clear()
+        if party is None:
+            self.party.addTopLevelItem(QTreeWidgetItem(["Not recorded in this version: refresh the character in Campaign names."]))
+            return
+        equipped = QTreeWidgetItem([f"Equipped by this character ({len(party['equipped'])})"])
+        for x in party["equipped"]:
+            equipped.addChild(QTreeWidgetItem([x["name"] + (f"   — in {x['pouch']}" if x["pouch"] else "")]))
+        self.party.addTopLevelItem(equipped)
+        if party["pouch"]:
+            pouch = QTreeWidgetItem([f"Pouch “{party['pouch']}” ({len(party['contents'])})"])
+            for x in party["contents"]:
+                pouch.addChild(QTreeWidgetItem([x["name"] + ("   — equipped" if x["equipped"] else "")]))
+        else:
+            pouch = QTreeWidgetItem(["No pouch is named after this character"])
+        self.party.addTopLevelItem(pouch)
+        self.party.expandAll()

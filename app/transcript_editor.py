@@ -1897,8 +1897,8 @@ class TranscriptEditor(QDialog):
             did=ddb_id_for(character)
             if not did: return (None,"no D&D Beyond link for this character in Campaign names")
             snaps=self.name_db.character_snapshots(self.campaign_id,did)
-            # prefer versions that recorded the most (weapons from v2.38, skills from v2.35)
-            snap,note=snapshot_for([x for x in snaps if "weapons" in x["summary"]] or [x for x in snaps if "skills" in x["summary"]] or snaps,when)
+            # prefer versions that recorded the most (party inventory from v2.50.2, weapons from v2.38, skills from v2.35)
+            snap,note=snapshot_for([x for x in snaps if "party" in x["summary"]] or [x for x in snaps if "weapons" in x["summary"]] or [x for x in snaps if "skills" in x["summary"]] or snaps,when)
             if snap and "skills" not in snap["summary"]:
                 note="this snapshot was saved before skills and saves were recorded: refresh the character in Campaign names"
             elif snap and "weapons" not in snap["summary"]:

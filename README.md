@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.50.1
+# Local SessionKeeper — v2.50.2
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.50.1 (current)
+## v2.50.2 (current)
+
+D&D Beyond refreshes include the campaign's Party Inventory (equipped items count on the sheet; Character history shows them and each character's pouch) and class features. Details in CHANGELOG.md.
+
+## v2.50.1
 
 Speaker identification can be stopped. Roll finder: a row's own Asked for and Used. Campaign summary opens a roll's transcript. Fewer "one word differs" name suggestions. Opens on your last campaign. Details in CHANGELOG.md.
 

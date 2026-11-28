@@ -162,6 +162,23 @@ def character_id_from_url(url: str) -> str:
     return match.group(1)
 
 
+PARTY_URL = "https://character-service.dndbeyond.com/character/v5/party/inventory/{id}"
+
+
+def fetch_party_inventory(campaign_id, token: str = None) -> dict:
+    """v2.50.2: the shared Party Inventory of a D&D Beyond campaign (read only): items, pouches, who equipped what."""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(PARTY_URL.format(id=int(campaign_id)), headers=headers)
+    with urllib.request.urlopen(request, timeout=25) as response:
+        body = json.loads(response.read(12_000_000).decode("utf-8", "replace"))
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict) or "partyItems" not in data:
+        raise RuntimeError("D&D Beyond answered without a party inventory")
+    return data
+
+
 def fetch_character_payload(url: str, token: str = None) -> dict:
     """The full character data (v2.32, for spells and items). Without a token only Public characters can be
     read; with the connected account's token (v2.33) also characters that account can see. Raises

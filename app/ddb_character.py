@@ -40,6 +40,78 @@ def _items(data):
     return {(it.get("definition") or {}).get("id"): it for it in data.get("inventory") or []}
 
 
+# ---- v2.50.2: the campaign's Party Inventory (items there can be equipped by a character) ----
+_ITEM_NAME_VALUE = 8   # D&D Beyond's "renamed item" entry
+
+
+def campaign_of(payload):
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+    return ((data or {}).get("campaign") or {}).get("id")
+
+
+def attach_party(payload, party, also_called=()):
+    """Put the party inventory beside the character's own data, so the sheet can be worked out with it.
+    also_called: the names typed for this character in Campaign names, which a pouch may be named after."""
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    data["partyItems"] = party.get("partyItems") or []
+    data["partyNames"] = {str(v.get("valueId")): str(v.get("value")) for v in party.get("partyValues") or []
+                          if v.get("typeId") == _ITEM_NAME_VALUE and v.get("value")}
+    data["partyOwnerNames"] = [str(n) for n in also_called if str(n or "").strip()]
+
+
+def party_item_name(data, item):
+    return (data.get("partyNames") or {}).get(str(item.get("id"))) or (item.get("definition") or {}).get("name") or "?"
+
+
+def equipped_party_items(data):
+    """Party inventory items this character has equipped."""
+    me = data.get("id")
+    return [it for it in data.get("partyItems") or [] if me and it.get("equipped") and it.get("equippedEntityId") == me]
+
+
+def _carried(data):
+    """The character's own inventory plus what they have equipped from the party inventory."""
+    return list(data.get("inventory") or []) + equipped_party_items(data)
+
+
+def party_summary(data):
+    """{'equipped': [{'name','pouch'}], 'pouch': the pouch named after the character or '', 'contents': [{'name','equipped'}]}"""
+    items = data.get("partyItems") or []
+    by_id = {it.get("id"): it for it in items}
+    mine = set()
+    for who in [data.get("name")] + list(data.get("partyOwnerNames") or []):
+        who = str(who or "").casefold().strip()
+        if who:
+            mine |= {who, who.split()[0]}
+    equipped = []
+    for it in equipped_party_items(data):
+        box = by_id.get(it.get("containerEntityId"))
+        equipped.append({"name": party_item_name(data, it), "pouch": party_item_name(data, box) if box else ""})
+    pouch = next((it for it in items if (it.get("definition") or {}).get("isContainer")
+                  and party_item_name(data, it).casefold().strip() in mine), None)
+    contents = [{"name": party_item_name(data, it), "equipped": bool(it.get("equipped"))}
+                for it in items if pouch is not None and it.get("containerEntityId") == pouch.get("id")]
+    order = lambda x: x["name"].casefold()
+    return {"equipped": sorted(equipped, key=order), "pouch": party_item_name(data, pouch) if pouch else "",
+            "contents": sorted(contents, key=order)}
+
+
+_DULL_FEATURES = re.compile(r"^(core .* traits|ability score improvements?|hit points|proficiencies|equipment)$", re.I)
+
+
+def class_features(data):
+    """v2.50.2: class and subclass features the character's level has reached (Bladesong is one)."""
+    out = set()
+    for c in data.get("classes") or []:
+        level = int(c.get("level") or 0)
+        for entry in c.get("classFeatures") or []:
+            d = (entry or {}).get("definition") or entry or {}
+            name = str(d.get("name") or "").strip()
+            if name and int(d.get("requiredLevel") or 0) <= level and not _DULL_FEATURES.match(name):
+                out.add(name)
+    return sorted(out, key=str.casefold)
+
+
 def active_modifiers(data):
     """Every modifier that applies now. Item modifiers only when that item is equipped, and attuned if the
     modifier needs attunement (D&D Beyond lists modifiers of every carried item)."""
@@ -56,10 +128,17 @@ def active_modifiers(data):
                 if m.get("requiresAttunement") and not it.get("isAttuned"):
                     continue
             out.append({**m, "_source": source})
+    for it in equipped_party_items(data):   # v2.50.2: D&D Beyond lists these apart from the character's modifiers
+        for m in (it.get("definition") or {}).get("grantedModifiers") or []:
+            if m.get("requiresAttunement") and not it.get("isAttuned"):
+                continue
+            out.append({**m, "_source": "party item", "_name": party_item_name(data, it)})
     return out
 
 
 def _source_name(m, items):
+    if m.get("_name"):
+        return m["_name"]
     it = items.get(m.get("componentId"))
     return ((it or {}).get("definition") or {}).get("name") or m["_source"]
 
@@ -106,8 +185,8 @@ def armour_class(data, scores, mods=None):
     mods = mods if mods is not None else active_modifiers(data)
     items = _items(data)
     dex = _mod(scores["DEX"])
-    worn = [it for it in data.get("inventory") or [] if it.get("equipped") and (it.get("definition") or {}).get("armorTypeId") in (1, 2, 3)]
-    shield = [it for it in data.get("inventory") or [] if it.get("equipped") and (it.get("definition") or {}).get("armorTypeId") == 4]
+    worn = [it for it in _carried(data) if it.get("equipped") and (it.get("definition") or {}).get("armorTypeId") in (1, 2, 3)]
+    shield = [it for it in _carried(data) if it.get("equipped") and (it.get("definition") or {}).get("armorTypeId") == 4]
     steps = []
     if worn:
         d = worn[0]["definition"]; kind = d.get("armorTypeId"); base = int(d.get("armorClass") or 10)
@@ -219,7 +298,7 @@ def weapons(data, scores, level, mods=None):
     pb = proficiency_bonus(level)
     profs = {m.get("subType") for m in mods if m.get("type") == "proficiency"}
     out, seen = [], set()
-    for it in data.get("inventory") or []:
+    for it in _carried(data):
         d = it.get("definition") or {}
         dmg = d.get("damage") or {}
         if not dmg.get("diceString") or d.get("attackType") not in (1, 2):
@@ -277,7 +356,8 @@ def summarize(payload):
     who, rows = parse_character(payload)
     race = data.get("race") if isinstance(data.get("race"), dict) else {}
     prof, languages = proficiencies(mods)
-    return {"name": who or str(data.get("name") or ""), "level": level, "classes": " / ".join(classes),
+    extra = {"party": party_summary(data)} if "partyItems" in data else {}   # absent = the party inventory was not read
+    return {**extra, "features": class_features(data), "name": who or str(data.get("name") or ""), "level": level, "classes": " / ".join(classes),
             "race": race.get("fullName") or race.get("baseRaceName") or "",
             **hit_points(data, scores, level, mods), "ac_estimate": ac, "ac_steps": steps, "scores": scores,
             "modifiers": {k: _mod(v) for k, v in scores.items()},
@@ -316,7 +396,7 @@ def changes(old, new):
             if was and was.get("bonus") != now.get("bonus"):
                 out.append(f"{name}{' ' + label if label else ''} {_signed(was['bonus'])} → {_signed(now['bonus'])}")
     for key, label in (("spells", "spell"), ("magic_items", "magic item"), ("feats", "feat"), ("items", "item"),
-                       ("proficiencies", "proficiency"), ("languages", "language")):
+                       ("proficiencies", "proficiency"), ("languages", "language"), ("features", "feature")):
         if key not in old:
             continue
         before, after = set(old.get(key) or []), set(new.get(key) or [])
@@ -327,6 +407,14 @@ def changes(old, new):
             out.append(f"New {label}(s): " + ", ".join(gained))
         if lost:
             out.append(f"No longer on the sheet ({label}): " + ", ".join(lost))
+    if "party" in old and "party" in new:
+        for key, label in (("equipped", "equipped from the party inventory"), ("contents", "in their party pouch")):
+            before = {x["name"] for x in old["party"].get(key) or []}
+            after = {x["name"] for x in new["party"].get(key) or []}
+            if after - before:
+                out.append(f"Now {label}: " + ", ".join(sorted(after - before)))
+            if before - after:
+                out.append(f"No longer {label}: " + ", ".join(sorted(before - after)))
     return out
 
 

@@ -44,6 +44,19 @@ def parse_time(value):
     if not math.isfinite(result) or result<0: raise ValueError("Timestamp must be a finite, non-negative time.")
     return result
 
+def clean_time(value):
+    """v2.50.3: a time with a stray character ("01:33:45.200,") as it was probably meant, or None when that cannot be told."""
+    s=str(value).strip().strip(" ,;.:'\"`|").replace(" ","").replace(";",":")
+    s=s.replace(",","") if "." in s else s.replace(",",".")
+    if s==str(value).strip(): return None
+    try: parse_time(s)
+    except (ValueError,TypeError): return None
+    return s
+
+class CellCheckBox(QCheckBox):
+    """v2.50.3: a tick box that a click anywhere in its cell ticks, not only on the small square."""
+    def hitButton(self,pos): return self.rect().contains(pos)
+
 def similar(a, b, threshold):
     """Cheap-to-expensive SequenceMatcher checks; returns the ratio or 0.0 if below threshold."""
     matcher=SequenceMatcher(None,a,b)
@@ -608,7 +621,7 @@ class TranscriptEditor(QDialog):
             QMessageBox.information(self,"Possible duplicates",f"{len(flagged)} unreviewed segment(s) overlap reviewed ones, but each has words that are not in the reviewed text, so none can be removed automatically. Use Show → Possible duplicates to check them."); return
         if QMessageBox.question(self,"Remove duplicates",f"{len(removable)} unreviewed segment(s) overlap a reviewed segment and only repeat words already in its text. Nothing is removed unless you press Yes, and you can undo it. Remove them? ({len(flagged)-len(removable)} other overlapping segment(s) stay for you to check.)",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         try: current=self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         self.segments=[s for s in current if s['_edit_id'] not in removable]
         self._render_segments(); self._highlighted_playback_row=-1
         self.history.addItem(f"Removed {len(removable)} duplicate segment(s) that repeated reviewed text")
@@ -686,6 +699,8 @@ class TranscriptEditor(QDialog):
                 self.history.addItem("Autosave queued · persistence runs in the background")
         except ValueError as exc:
             # A half-typed timestamp is normal while editing; keep the last good save.
+            if getattr(self,"_save_error",None)!=str(exc):   # v2.50.3: it was only in the tooltip and the log
+                self._notify("Autosave is paused until a time is fixed: "+str(exc))
             self._save_error=str(exc)
             self.playback_label.setToolTip("Autosave paused until this is fixed: "+str(exc))
             if self.logger: self.logger.warning("Transcript autosave skipped: %s", exc)
@@ -865,7 +880,7 @@ class TranscriptEditor(QDialog):
         text.setToolTip("The text area grows with its contents. You can also resize the row.")
         text.setProperty("table_row",row)
         text.installEventFilter(self)   # v2.44: Enter on a line with | offers to split it
-        confirmed=QCheckBox(); confirmed.setChecked(bool(seg.get('speaker_confirmed',False))); confirmed.setToolTip("You listened and confirmed the speaker is correct. Locked: Identify / re-check speakers never changes this segment, and uses it to correct the others.")
+        confirmed=CellCheckBox(); confirmed.setChecked(bool(seg.get('speaker_confirmed',False))); confirmed.setToolTip("You listened and confirmed the speaker is correct. Locked: Identify / re-check speakers never changes this segment, and uses it to correct the others.")
         sample=QCheckBox(); sample.setChecked(bool(seg.get('confirmed_voice_sample',False))); sample.setToolTip(self._voice_sample_tooltip(seg.get("start",0),seg.get("end",0)))
         speaker.setProperty("initial_speaker",sid)
         widgets=(start,end,speaker,text,confirmed,sample)
@@ -1187,7 +1202,9 @@ class TranscriptEditor(QDialog):
         previous_by_id={s.get('_edit_id'):s for s in self.segments if s.get('_edit_id')}
         for r in range(self.table.rowCount()):
             try: seg=self._row_segment(r)
-            except Exception as e: raise ValueError(f"Segment row {r+1}: {e}")
+            except Exception as e:
+                bad=[f"{'Start' if c==0 else 'End'} time \u201c{t}\u201d" for row,c,t,_ in self._bad_times() if row==r]
+                raise ValueError(f"Segment row {r+1}: {', '.join(bad) or e}")
             if seg['start']<0 or seg['end']<seg['start']: raise ValueError(f"Segment row {r+1} has invalid start/end times.")
             old=previous_by_id.get(seg['_edit_id'], {})
             # Word timings are immutable editor metadata; reuse the existing list
@@ -1196,10 +1213,38 @@ class TranscriptEditor(QDialog):
             result.append(seg)
         return sorted(result,key=lambda x:(x['start'],x['end']))
 
+    def _bad_times(self):
+        """[(row, column, text, cleaned or None)] for the time boxes that cannot be read."""
+        bad=[]
+        for r in range(self.table.rowCount()):
+            if self._staged_segment(r) is not None: continue   # rows not built yet still hold numbers
+            for c in (0,1):
+                widget=self.table.cellWidget(r,c)
+                if widget is None: continue
+                try: parse_time(widget.text())
+                except (ValueError,TypeError): bad.append((r,c,widget.text(),clean_time(widget.text())))
+        return bad
+
+    def _timestamp_problem(self,error):
+        """v2.50.3: say which line and which box, and offer the cleaned time. Nothing changes unless you press Yes."""
+        bad=self._bad_times()
+        if not bad:
+            QMessageBox.warning(self,"Check timestamps",str(error)); return
+        r,c,text,cleaned=bad[0]
+        where=f"Line {r+1}, {'Start' if c==0 else 'End'} time reads \u201c{text}\u201d"
+        self.table.selectRow(r); self.table.scrollTo(self.table.model().index(r,0))
+        if cleaned is None:
+            QMessageBox.warning(self,"Check timestamps",f"{where}, which is not a time. Type it as HH:MM:SS.mmm, then try again."); return
+        if QMessageBox.question(self,"Check timestamps",f"{where}, which is not a time.\n\nChange it to \u201c{cleaned}\u201d?",
+                                QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)!=QMessageBox.Yes: return
+        self.table.cellWidget(r,c).setText(cleaned)
+        self._rebuild_playback_index(); self._schedule_draft_save()
+        self._notify("Time corrected. Do that again.")
+
     def _selected_row(self): return self.table.currentRow()
     def add_below(self):
         try: current=self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         row=max(0,self._selected_row())
         # _read_rows() is sorted by time, which may differ from table order, so find
         # the anchor by its edit id rather than by row number.
@@ -1229,7 +1274,7 @@ class TranscriptEditor(QDialog):
         row=self._selected_row()
         if row<0: return
         try: selected=self._row_segment(row)
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         editor=self._cw(row,3); cursor=editor.textCursor(); pos=cursor.position(); text=selected['text']
         if pos<=0 or pos>=len(text):
             self._notify("Place the text cursor between two words in the transcript, then choose Split at text cursor."); return
@@ -1534,7 +1579,7 @@ class TranscriptEditor(QDialog):
         from .range_suggest import suggest_ranges
         self._suggest_return=False
         try: current=self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         wav=self._processed_wav(); checked=wav.is_file()
         duration=self.player.duration()/1000.0 if self.player.duration()>0 else None
         def compute(loose):
@@ -1664,7 +1709,7 @@ class TranscriptEditor(QDialog):
         from .alternatives_dialog import AlternativesDialog
         data=json.loads(payload); v=self._range_request; s=data.get("settings",{})
         try: current=[x for x in self._read_rows() if v["start"]-0.5<=float(x["start"])<=v["end"]+0.5]
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         versions=data.get("versions",[])
         if self.logger: self.logger.info("Alternatives done | %s s | %s",s.get("seconds"),
                                          [(x["label"],len(x["segments"]),x.get("same_as","")) for x in versions])
@@ -1725,7 +1770,7 @@ class TranscriptEditor(QDialog):
         from .range_merge import apply_choices
         data=json.loads(payload); v=self._range_request; s=data.get("settings",{})
         try: current=self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         text=(f"Whisper {s.get('model_name')} · speech threshold {s.get('vad_threshold')} · beam {s.get('beam_size')} · "
               f"punctuation hint {'on' if s.get('style_hint_used') else 'off'} · {s.get('seconds')} s")
         turns=[]
@@ -1881,7 +1926,7 @@ class TranscriptEditor(QDialog):
         import time as _time
         opened=_time.perf_counter()
         try: self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         rec=self.name_db.get_recording(self.run['recording_id']) if hasattr(self.name_db,"get_recording") else None
         when=str(rec["file_modified"] or rec["imported_at"] or "") if rec else ""
         entries=self.name_db.campaign_dictionary_entries(self.campaign_id)
@@ -2029,7 +2074,7 @@ class TranscriptEditor(QDialog):
             a=self._row_segment(row-1); b=self._row_segment(row)
             if a['start']<0 or a['end']<a['start'] or b['start']<0 or b['end']<b['start']:
                 raise ValueError("One of the selected segments has an invalid timestamp.")
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         if a['speaker_id']!=b['speaker_id'] and QMessageBox.question(self,"Different speakers","These segments have different speakers. Merge and keep the previous segment's speaker?",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         merged_text=(a['text']+" "+b['text']).strip(); merged_end=max(a['end'],b['end'])
         self._cw(row-1,1).setText(fmt_time(merged_end))
@@ -2053,7 +2098,7 @@ class TranscriptEditor(QDialog):
         # time, so indexing it with the table row could delete a different segment.
         target_id=self._row_edit_id(row)
         try: current=self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         self.segments=[s for s in current if s['_edit_id']!=target_id]
         self._unregister_speaker_combo(self._cw(row, 2))
         self.table.removeRow(row)
@@ -2128,7 +2173,7 @@ class TranscriptEditor(QDialog):
 
     def add_speaker(self):
         try: self.segments=self._read_rows()
-        except Exception as e: QMessageBox.warning(self,"Check timestamps",str(e)); return
+        except Exception as e: self._timestamp_problem(e); return
         existing=set(self._speaker_ids()); n=1
         while f"SPEAKER_{n:02d}" in existing:n+=1
         sid=f"SPEAKER_{n:02d}"; self.speaker_map[sid]={"role":"Unknown","player":"","character":"","include_in_notes":False}

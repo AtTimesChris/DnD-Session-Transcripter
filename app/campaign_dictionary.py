@@ -51,7 +51,7 @@ class CampaignDictionaryDialog(QDialog):
         actions=QHBoxLayout()
         for label,fn in [("Add entry",self.add_row),("Bulk import names",self.bulk_import),("Set category of selected…",self.set_category),
                          ("Make “also known as” of…",self.make_aka),("Import character sheet (PDF / JSON)",self.import_sheet),
-                         ("Import D&&D Beyond URL",self.import_ddb),("Refresh selected D&&D Beyond",self.refresh_ddb),
+                         ("Import D&&D Beyond URL",self.import_ddb),("Refresh selected D&&D Beyond",self.refresh_ddb),("Refresh all D&&D Beyond",self.refresh_all_ddb),
                          ("D&&D Beyond spells && items…",self.import_spells_items),("D&&D Beyond account…",self.ddb_account),
                          ("Character history…",self.character_history),("Remove selected",self.remove_rows)]:
             b=QPushButton(label); b.clicked.connect(fn); actions.addWidget(b)
@@ -271,17 +271,22 @@ class CampaignDictionaryDialog(QDialog):
         problems += [f"{names.get(url, url)}: {why}" for url, why in bad]
         return results, problems
 
-    def refresh_ddb(self):
+    def refresh_all_ddb(self):
+        """v2.50.3: every character with a link, whatever is selected."""
+        self.refresh_ddb(everyone=True)
+
+    def refresh_ddb(self, checked=False, everyone=False):
         """Refresh the selected characters (or all with a D&D Beyond link): updates Last refresh and keeps a
         dated snapshot (level, HP, AC estimate, spells, items). The names you typed are never changed."""
         from .ddb_character import one_line
-        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        rows = [] if everyone else sorted({i.row() for i in self.table.selectedIndexes()})
         rows = [r for r in rows if "dndbeyond.com" in self._text(r, C_URL)]
         if not rows:
             rows = [r for r in range(self.table.rowCount()) if "dndbeyond.com" in self._text(r, C_URL)]
             if not rows:
                 QMessageBox.information(self, "Refresh D&D Beyond", "No row has a D&D Beyond link."); return
-            if QMessageBox.question(self, "Refresh D&D Beyond", f"No character row is selected. Refresh all {len(rows)} character(s) with a D&D Beyond link?",
+            if QMessageBox.question(self, "Refresh D&D Beyond", ("" if everyone else "No character row is selected. ")
+                                    + f"Refresh all {len(rows)} character(s) with a D&D Beyond link?",
                                     QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
                 return
         url_rows = {}

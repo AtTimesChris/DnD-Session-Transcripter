@@ -3,7 +3,7 @@
 Qt changes a list's choice when the wheel turns over it, so scrolling down the roll finder changed Pass / fail, Who or
 Used on whatever row passed under the pointer. Now the wheel over a closed list scrolls the table or window it is in
 instead. Click a list to open it: the wheel and the arrow keys then move the marked choice (v2.50: the wheel used to scroll the
-list without moving it), and Enter or a click picks it."""
+list without moving it), and Enter or a click picks it. Pointing at a choice moves the mark there (v2.50.3)."""
 from PySide6.QtCore import QObject, QEvent, Qt
 from PySide6.QtWidgets import QComboBox, QAbstractSpinBox, QAbstractScrollArea, QApplication, QAbstractItemView, QWidget
 
@@ -22,7 +22,19 @@ def _open_list(obj):
 
 
 class WheelGuard(QObject):
+    _last_pointer = None
+
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseMove:   # v2.50.3: pointing at a choice marks it, and the wheel goes on from there
+            view = _open_list(obj)
+            if view is not None and obj is view.viewport():
+                where = event.globalPosition().toPoint()
+                if where != self._last_pointer:   # not when only the list scrolled under a still pointer
+                    self._last_pointer = where
+                    index = view.indexAt(event.position().toPoint())
+                    if index.isValid() and (view.model().flags(index) & Qt.ItemIsEnabled):
+                        view.setCurrentIndex(index)
+            return False
         if event.type() != QEvent.Wheel:
             return False
         view = _open_list(obj)

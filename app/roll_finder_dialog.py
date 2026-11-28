@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
+from .roll_finder import (bladesong_said, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, DM_ROW)
 from .theme import tone   # v2.46.1: shared colours
@@ -276,14 +276,16 @@ class RollFinderDialog(QDialog, _RowPlayback):
             return None
 
     def _bladesong(self, e, summary):
-        """v2.50: (INT modifier, when said) when Bladesong / bladesinging was said in the 10 minutes before this attack."""
-        import re as _re
+        """(INT modifier, when said) when Bladesong / bladesinging was said earlier in the same fight (v2.50.3)."""
         intmod = ((summary or {}).get("modifiers") or {}).get("INT")
         if intmod is None:
             return None
-        said = [float(s["start"]) for s in self.segments if e["start"] - 600 <= float(s["start"]) <= e["end"] + 5
-                and _re.search(r"\bblade\W{0,3}(?:song|sing(?:ing|er)?)\b", str(s.get("text") or ""), _re.I)]
-        return (int(intmod), said[-1]) if said else None
+        events = getattr(self, "events", [])
+        kinds = ("attack", "spell_attack", "dm_attack", "damage", "initiative")
+        fights = [x["start"] for x in events if x["check"][0] in kinds] + [t["start"] for t in getattr(self, "taken", [])]
+        starts = {x["start"] for x in events if x["check"][0] == "initiative"}
+        said = bladesong_said(self.segments, fights, starts, e["start"], e["end"])
+        return (int(intmod), said) if said is not None else None
 
     def _person(self, sid):
         return (self.ctx.lookup(sid)[0] or self.ctx.who(sid)) if sid else ""
@@ -379,28 +381,32 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     if shield:
                         label = (label + f" + 5 Shield = {ac_now}") if ac else "Shield: AC + 5"
                     info = {"options": {}, "label": label}
+                    # v2.50.3: one short thing per line (it was one long red sentence); red only with something to check
+                    check_me = False
                     odd = f"{total} against AC {ac_now}" if (total is not None and ac_now) else ""
                     if shield:
                         on_sheet = any("shield" == str(s).casefold() for s in (summary or {}).get("spells") or [])
-                        odd = "; ".join(p for p in (odd, f"{self.ctx.who(shield['speaker'])} cast Shield (“{shield['text']}”): +5 AC"
-                                                    + (", on their sheet" if on_sheet else "")) if p)
+                        odd = "\n".join(p for p in (odd, f"Shield +5: {self.ctx.who(shield['speaker'])} said “{shield['text']}”"
+                                                    + (" (on their sheet)" if on_sheet else "")) if p)
                     if blade:
-                        odd = "; ".join(p for p in (odd, f"Bladesong said at {self.fmt_time(blade[1])[:8]}: + INT {blade[0]} to AC") if p)
+                        odd = "\n".join(p for p in (odd, f"Bladesong +{blade[0]}: said at {self.fmt_time(blade[1])[:8]}") if p)
                     if r and r.get("dm_answer"):
-                        odd = "; ".join(p for p in (odd, f"“{r['text']}” was the answer to “What did it roll?”, so it is taken as the "
-                                                    f"DM's number (the line is labelled {self.ctx.who(r.get('speaker', ''))}: check "
-                                                    "the speaker)") if p)
+                        check_me = True
+                        odd = "\n".join(p for p in (odd, f"Check speaker: “{r['text']}” answered “What did it roll?” but is labelled "
+                                                    f"{self.ctx.who(r.get('speaker', ''))} (counted as the DM's)") if p)
                     if not row_auto and ac_outcome(total, ac_now):
                         row_auto, row_evidence = ac_outcome(total, ac_now), odd
                     elif row_auto and ac_outcome(total, ac_now) and ac_outcome(total, ac_now) != row_auto:
                         # v2.46: what was said wins; say why the numbers disagree
-                        odd += ("; the table said it missed, so the AC was higher than this (Bladesong, a spell or cover?)"
-                                if row_auto == "fail" else "; the table said it hit, so the AC was lower than this")
+                        check_me = True
+                        odd += ("\nSaid to miss, so the AC was higher (a spell or cover?)"
+                                if row_auto == "fail" else "\nSaid to hit, so the AC was lower than this")
                     kind = "roll"
                 else:
                     info = (self._sheet_info(summary, row_e, r, row_used) if (r and not dm_attack) else {"options": {}, "label": ""})
                     odd = assess(r, info) if (r and not dm_attack) else ""
                     kind = "damage" if r and r.get("kind") == "damage" else ("dc" if r and r.get("kind") == "dc" else "roll")
+                info_only = kind == "roll" and dm_attack and not (r and r.get("kind") == "damage") and not check_me and not credit_note
                 if credit_note:
                     odd = f"{odd}; {credit_note}" if odd else credit_note
                 if e.get("added_key"):
@@ -408,7 +414,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 outcome = self.overrides.get((key, "outcome"), row_auto if kind == "roll" else "")
                 out.append({"type": "roll", "key": key, "key0": roll_key(e0, 0), "event": e, "result": r, "summary": summary,
                             "check": row_e["check"], "check_set": bool(row_e.get("check_set")), "used": row_used, "flags": [], "sid": sid if not (who_override or name) else "",
-                            "player": player, "character": character, "info": info, "odd": odd, "sheet_note": note, "kind": kind,
+                            "player": player, "character": character, "info": info, "odd": odd, "info_only": info_only, "sheet_note": note, "kind": kind,
                             "dm_attack": dm_attack, "outcome": outcome or "", "auto": row_auto or "", "evidence": row_evidence,
                             "reason": self.overrides.get((key, "reason"), ""),
                             "adv": self.overrides.get((key, "adv"), adv_auto if kind == "roll" and not dm_attack else "").strip("-"),
@@ -545,7 +551,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 continue
             if want == "taken" and x["type"] != "taken":
                 continue
-            if want == "odd" and not (x["odd"] and not x["odd"].startswith(INFO_NOTES)):
+            if want == "odd" and not _mix_up(x):
                 continue
             if want == "nat" and not (r and r.get("nat")):
                 continue
@@ -600,7 +606,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     continue
                 item = QTableWidgetItem(str(v))
                 if c == C_NOTE and (x["odd"] or flags):
-                    color = Qt.red if (x["odd"] and not x["odd"].startswith(INFO_NOTES)) else (Qt.darkYellow if x["odd"] else QColor("#3d8bfd"))
+                    color = Qt.red if _mix_up(x) else (Qt.darkYellow if x["odd"] else QColor("#3d8bfd"))
                     item.setForeground(color)
                     if flags:
                         item.setToolTip("⚑ = something to check by listening. Nothing is changed or left out because of it.")
@@ -893,6 +899,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         menu = QMenu(self)
         add = menu.addAction("Add roll here…") if seg else None
         ac = menu.addAction(f"Set {who}'s AC for this session…") if who else None
+        mine = self._ac_set(who) if who else None
+        reset = menu.addAction(f"Remove the AC {mine} you set (use the sheet)") if mine else None
         menu.addSeparator()
         play = menu.addAction("▶ Play this row")
         go = menu.addAction("Go to line in editor")
@@ -903,6 +911,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._add_roll(seg)
         elif chosen is ac:
             self._set_ac(who)
+        elif chosen is reset:
+            self._set_field(f"ac|{who}", "ac", "")
         elif chosen is play:
             self._play_row_audio(r)
         elif chosen is go:
@@ -910,8 +920,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def _set_ac(self, who):
         current = self._ac_set(who) or 0
-        value, ok = QInputDialog.getInt(self, "Set AC", f"{who}'s AC in this session (for the DM's attacks; 0 = use the sheet "
-                                        "and what was said). Shield is still added when it is cast.", current, 0, 40)
+        value, ok = QInputDialog.getInt(self, "Set AC", f"{who}'s AC in this session.\n0 = use the sheet and what was said.\n"
+                                        "Shield is still added when cast.", current, 0, 40)
         if not ok:
             return
         self.ctx.set_override(f"ac|{who}", "ac", str(value) if value else "")
@@ -1231,6 +1241,13 @@ class SessionSummaryDialog(QDialog):
                                                                                    ms[l.row(it)].get("session", "")))
             bl.addWidget(lst); layout.addWidget(box)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
+        # v2.50.3: wide enough for every column the first time, then the size you left it
+        table.resizeColumnsToContents()
+        wanted = table.horizontalHeader().length() + table.verticalHeader().width() + 60
+        screen = self.screen().availableGeometry().width() if self.screen() else 1600
+        self.resize(max(1000, min(wanted, screen - 40)), self.height())
+        from .window_state import remember
+        remember(self, "campaign_summary" if title.startswith("Campaign") else "session_summary")
 
     def _details(self, table, r, c):
         """v2.44: the rolls behind one number."""
@@ -1305,6 +1322,11 @@ class AddRollDialog(QDialog):
     def values(self):
         return {"check": self.kind.currentText(), "total": self.number.value() or None, "nat": self.nat.currentData(),
                 "who": self.who.currentText().strip(), "note": self.note.text().strip()}
+
+
+def _mix_up(x):
+    """A note that says something may be wrong (shown red), not one that only explains the numbers."""
+    return bool(x.get("odd") and not x.get("info_only") and not x["odd"].startswith(INFO_NOTES))
 
 
 FIELD_NAMES = {"outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",

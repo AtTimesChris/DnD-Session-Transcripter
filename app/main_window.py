@@ -141,7 +141,7 @@ class MainWindow(QMainWindow):
 
     def _fill_recording_menu(self, m, add):
         add(m, "🎙 Transcribe", lambda: self.process_selected("transcribe"), self.queue_transcribe_btn)
-        add(m, "🗣 Identify speakers (newest version)", lambda: self.process_selected("diarize"), self.queue_diarize_btn)
+        add(m, "🗣 Identify / re-check speakers (newest version)", lambda: self.process_selected("diarize"), self.queue_diarize_btn)
         add(m, "🎙 + 🗣 Both", lambda: self.process_selected("both"), self.queue_both_btn)
         m.addSeparator()
         add(m, "Identify speakers in a chosen version…", self.diarize_selected, self.diarize_btn)
@@ -403,7 +403,7 @@ class MainWindow(QMainWindow):
         self.queue_transcribe_btn.setToolTip("Transcribe the selected recording(s) with Whisper. They go into the processing queue, which starts "
                                              "at once when nothing else is running. Each run is saved as a new transcript version; earlier versions are kept.")
         self.queue_transcribe_btn.clicked.connect(lambda: self.process_selected("transcribe"))
-        self.queue_diarize_btn=QPushButton("🗣 Identify speakers")
+        self.queue_diarize_btn=QPushButton("🗣 Identify / re-check speakers")
         self.queue_diarize_btn.setToolTip("Identify speakers in the newest transcript version of the selected recording(s), through the queue. "
                                           "Reviewed lines are kept and used to recognise voices. To choose another version: Recording menu → "
                                           "Identify speakers in a chosen version….")
@@ -411,7 +411,7 @@ class MainWindow(QMainWindow):
         self.queue_both_btn=QPushButton("🎙 + 🗣 Both")
         self.queue_both_btn.setToolTip("Transcribe, then identify speakers in that new transcript, through the queue.")
         self.queue_both_btn.clicked.connect(lambda: self.process_selected("both"))
-        self.diarize_btn.setText("Identify speakers in a chosen version…")
+        self.diarize_btn.setText("Identify / re-check speakers in a chosen version…")
         self._toolbar = toolbar; self._group = group
         toolbar.addWidget(group("Recordings", self.import_btn, self.audio_settings_btn))
         # the "Process selected" group is added once the queue buttons exist (below)
@@ -602,6 +602,9 @@ class MainWindow(QMainWindow):
         if not self.current_campaign_id:
             return
         campaign = self.db.get_campaign(self.current_campaign_id)
+        if self._audio_worker_running():
+            self._notify("Wait for the transcription or speaker identification to finish (or stop it) before deleting a campaign.")
+            return
         answer = QMessageBox.question(
             self, "Delete campaign",
             f"Delete '{campaign['name']}' and its database recording/job entries?\n\nOriginal audio files will NOT be deleted.",
@@ -1829,7 +1832,7 @@ class MainWindow(QMainWindow):
         self._diarization_cancelled = False
         self.diarization_progress = QProgressDialog("Starting speaker identification…", "Stop", 0, 0, self)
         self.diarization_progress.setWindowTitle("Identifying speakers")
-        self.diarization_progress.setWindowModality(Qt.WindowModal)
+        self.diarization_progress.setWindowModality(Qt.NonModal)   # v2.50.3: the main window stays usable
         self.diarization_progress.canceled.connect(self.cancel_diarization)   # the Stop button, ✕ or Esc
         self.diarization_progress.setMinimumDuration(0)
         self.diarization_progress.show()

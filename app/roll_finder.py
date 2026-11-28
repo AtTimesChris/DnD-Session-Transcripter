@@ -532,6 +532,39 @@ _SPELL_STOP = {"protection", "spirit", "summon", "greater", "lesser", "conjure",
                "healing", "minor", "major", "mass", "wall", "guardian", "magic", "shield", "light", "word"}
 
 
+# v2.50.3: Bladesong lasts a fight, however long the fight takes to play (it counted for 10 minutes of recording only)
+_BLADESONG = re.compile(r"\bblade\W{0,3}(?:song|sing(?:ing|er)?)\b", re.I)
+_BLADESONG_OVER = re.compile(
+    r"\bblade\W{0,3}(?:song|singing)\W+(?:\w+\W+)?(?:ends?|ended|drops?|dropped|is over|wears? off|wore off|stops?|stopped|runs? out)\b"
+    r"|\b(?:drop|end|stop)(?:s|ped|ping|ed|ing)?\b\W+(?:\w+\W+)?blade\W{0,3}(?:song|singing)\b"
+    r"|\b(?:combat|fight|battle|encounter)(?:'s| is| has)? (?:now )?(?:over|ended|done|finished)\b|\bend of (?:the )?(?:combat|fight|battle)\b"
+    r"|\bout of (?:combat|initiative)\b|\b(?:take|takes|taking|have|having) a (?:long|short) rest\b", re.I)
+
+
+def bladesong_said(segments, fights, initiatives, attack_start, attack_end, quiet=900.0, new_fight=300.0):
+    """When Bladesong was said, if it still applies to this attack, else None. It applies until the fight ends:
+    somebody says it is over (or a rest, or Bladesong dropping), initiative is called again after a quiet stretch,
+    or nothing about fighting happens for `quiet` seconds. fights / initiatives: start times of the fight rolls
+    (attacks, damage, initiative) and of the initiative calls."""
+    said, over = None, []
+    for s in segments:
+        t, text = float(s["start"]), str(s.get("text") or "")
+        if t > attack_end + 5:
+            continue
+        if _BLADESONG_OVER.search(text):
+            over.append(t)
+        elif _BLADESONG.search(text):
+            said = t if said is None else max(said, t)
+    if said is None or any(said < t <= attack_start for t in over):
+        return None
+    last = said
+    for t in sorted(x for x in fights if said < x <= attack_start):
+        if t - last > quiet or (t - last > new_fight and t in initiatives):
+            return None
+        last = t
+    return None if attack_start - last > quiet else said
+
+
 def critical_said(text, result=None):
     """A critical hit said around the roll ("nat 20", "crit", "critical")."""
     return bool((result or {}).get("nat") == 20 or _CRIT.search(text or ""))
@@ -548,6 +581,8 @@ def spell_cast(summary, text, near=None):
         words = [w for w in re.findall(r"[a-z']+", name) if len(w) >= 6 and w not in _SPELL_STOP]
         if name in low or any(re.search(rf"\b{re.escape(w)}\b", low) for w in words):
             names.append(sp)
+    whole = [n for n in names if n.casefold() in low]
+    names = whole or names   # v2.50.3: a spell named in full beats others sharing one word of it
     if not names and not _CAST.search(text if near is None else near):
         return None
     m = _LEVEL.search(text or "")

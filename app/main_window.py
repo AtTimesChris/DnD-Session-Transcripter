@@ -548,7 +548,7 @@ class MainWindow(QMainWindow):
         self.campaign_list.blockSignals(True)
         self.campaign_list.clear()
         rows = self.db.campaigns()
-        target = select_id or self.current_campaign_id
+        target = select_id or self.current_campaign_id or self.config.get("last_campaign_id")
         selected = None
         for row in rows:
             item = QListWidgetItem(f"{row['name']}  ({row['recording_count']})")
@@ -569,6 +569,13 @@ class MainWindow(QMainWindow):
         if not current:
             return
         self.current_campaign_id = current.data(Qt.UserRole)
+        if self.config.get("last_campaign_id") != self.current_campaign_id:   # v2.50.1: open on this one next time
+            self.config["last_campaign_id"] = self.current_campaign_id
+            from .config import save_config
+            try:
+                save_config(self.config)
+            except OSError:
+                self.logger.exception("Could not save the last campaign")
         campaign = self.db.get_campaign(self.current_campaign_id)
         self.campaign_heading.setText(f"{campaign['name']}  ·  {campaign['game_system'] or 'Game system not set'}")
         self.refresh_recordings()
@@ -662,6 +669,11 @@ class MainWindow(QMainWindow):
         finally:
             self._fitting = False
 
+    @staticmethod
+    def _hide_empty_column(table, column):
+        table.setColumnHidden(column, not any(table.item(r, column) is not None and table.item(r, column).text().strip()
+                                              for r in range(table.rowCount())))
+
     def _transcription_cell(self, rec_id, runs):
         """Gallery control for a recording's transcriptions: ◀ 2/3 ▶ steps the stats columns through them."""
         box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(2, 0, 2, 0); lay.setSpacing(2)
@@ -744,6 +756,7 @@ class MainWindow(QMainWindow):
             # make a selected row point at a different recording.
             self.recording_table.item(r, 0).setData(RECORDING_ID_ROLE, row["id"])
             self._apply_stats_row(r, row["id"])
+        self._hide_empty_column(self.recording_table, 7)   # v2.50.1: Error only when a recording has one
         self._autofit_columns(self.recording_table, "recordings")
         self.recording_table.setColumnWidth(4, max(self.recording_table.columnWidth(4), 130))
         self._update_empty_hint()
@@ -815,6 +828,7 @@ class MainWindow(QMainWindow):
             rm_btn.clicked.connect(lambda checked=False,tid=task["id"]: self._remove_task_id(tid))
             order_layout.addWidget(rm_btn)
             self.jobs_table.setCellWidget(r,4,order_widget)
+        self._hide_empty_column(self.jobs_table, 3)   # v2.50.1: Last error only when there is one
         self._autofit_columns(self.jobs_table, "jobs")
         self._update_queue_selection_controls()
 
@@ -877,15 +891,36 @@ class MainWindow(QMainWindow):
 
     def stop_everything_now(self):
         """Stop the queue and, if a transcription is running (queued or started by hand), stop it and save what is done."""
-        if not self._queue_running and self.transcription_worker is None:
-            if self.diarization_thread is not None and self.diarization_thread.isRunning():
-                QMessageBox.information(self,"Speaker identification","Speaker identification cannot be interrupted safely; it will finish on its own. Nothing else is running.")
-            else:
-                self._notify("Nothing is running.")
+        diarizing = self.diarization_worker is not None
+        if not self._queue_running and self.transcription_worker is None and not diarizing:
+            self._notify("Nothing is running.")
             return
         self.stop_processing_queue()
         if self.transcription_worker is not None:
             self.stop_transcription()
+        if diarizing:   # v2.50.1: speaker identification can be stopped
+            self.cancel_diarization()
+
+    def cancel_diarization(self):
+        if self.diarization_worker is None:
+            return
+        self.diarization_worker.cancel()
+        self._diarization_status_text = "Stopping speaker identification…"
+        self.statusBar().showMessage("Stopping speaker identification at the next step (nothing is saved)…")
+
+    def _close_diarization_progress(self):
+        dialog = getattr(self, "diarization_progress", None)
+        if dialog is not None:
+            dialog.blockSignals(True)   # closing a progress window counts as Stop; this close is the app's own
+            dialog.close()
+            self.diarization_progress = None
+
+    def on_diarization_cancelled(self, run_id):
+        self._close_diarization_progress()
+        self._diarization_cancelled = True
+        self._diarization_status_text = "Speaker identification stopped · the transcript was not changed"
+        self.logger.info("Speaker identification stopped by the user for run %s", run_id)
+        self._notify(self._diarization_status_text)
 
     def stop_processing_queue(self):
         self._queue_running=False; self._queue_paused=False
@@ -1569,6 +1604,25 @@ class MainWindow(QMainWindow):
             if not ok:
                 return
             run = runs[labels.index(choice)]
+        self._show_editor(run, rid)
+
+    def open_transcript_at(self, run_id, start):
+        """v2.50.1: open (or bring forward) one transcript version at the line said at `start` seconds."""
+        editor = next((e for e in self._open_editors if e.run["id"] == run_id), None)
+        if editor is None:
+            row = self.db.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            run = next((r for r in self.db.transcript_runs(row[0]) if r["id"] == run_id), None) if row else None
+            if run is None:
+                self._notify("That transcript version no longer exists."); return False
+            editor = self._show_editor(run, row[0])
+        if editor is None:
+            return False
+        editor.show(); editor.raise_(); editor.activateWindow()
+        QTimer.singleShot(50, lambda: editor.go_to_time(start))
+        return True
+
+    def _show_editor(self, run, rid):
+        """The editor for one version, or None when it cannot be opened now."""
         if self._diarizing_run_id == run["id"]:
             QMessageBox.information(self, "Speaker identification running", "Speaker identification is still writing to this transcript version. Open the editor after it finishes so your edits are not overwritten.")
             return
@@ -1600,6 +1654,7 @@ class MainWindow(QMainWindow):
         self._open_editors.append(dlg)
         dlg.finished.connect(lambda result, editor=dlg, run_id=run["id"]: self._transcript_editor_finished(editor, run_id, result))
         dlg.show()
+        return dlg
 
     # ------------------------------------------------ v2.20: import / report / learning
     @staticmethod
@@ -1771,10 +1826,11 @@ class MainWindow(QMainWindow):
             match_threshold=float(self.config.get('diarization_match_threshold', 0.60) or 0.60))
         self.diarization_worker.moveToThread(self.diarization_thread)
         self.diarization_thread.started.connect(self.diarization_worker.run)
-        self.diarization_progress = QProgressDialog("Starting speaker identification…", "", 0, 0, self)
+        self._diarization_cancelled = False
+        self.diarization_progress = QProgressDialog("Starting speaker identification…", "Stop", 0, 0, self)
         self.diarization_progress.setWindowTitle("Identifying speakers")
         self.diarization_progress.setWindowModality(Qt.WindowModal)
-        self.diarization_progress.setCancelButton(None)
+        self.diarization_progress.canceled.connect(self.cancel_diarization)   # the Stop button, ✕ or Esc
         self.diarization_progress.setMinimumDuration(0)
         self.diarization_progress.show()
         self.diarization_worker.progress.connect(self.on_diarization_progress)
@@ -1784,6 +1840,9 @@ class MainWindow(QMainWindow):
         self.diarization_worker.failed.connect(self.diarization_thread.quit)
         self.diarization_worker.finished.connect(self.diarization_worker.deleteLater)
         self.diarization_worker.failed.connect(self.diarization_worker.deleteLater)
+        self.diarization_worker.cancelled.connect(self.on_diarization_cancelled)
+        self.diarization_worker.cancelled.connect(self.diarization_thread.quit)
+        self.diarization_worker.cancelled.connect(self.diarization_worker.deleteLater)
         self.diarization_thread.finished.connect(self.on_diarization_thread_finished)
         self.diarization_thread.finished.connect(self.diarization_thread.deleteLater)
         self.diarization_thread.start()
@@ -1796,25 +1855,26 @@ class MainWindow(QMainWindow):
         self.logger.info("Speaker identification: %s", message)
 
     def on_diarization_thread_finished(self):
-        if getattr(self, "diarization_progress", None):
-            self.diarization_progress.close()
-            self.diarization_progress = None
+        self._close_diarization_progress()
         self.diarization_thread = None
         self.diarization_worker = None
         self._diarizing_run_id = None
         self.refresh_gpu_memory()
         if self._queue_active_task_id:
-            self._finish_queued_task(self._diarization_last_error, "Speaker identification failed" if self._diarization_last_error else "")
+            stopped = getattr(self, "_diarization_cancelled", False)
+            self._finish_queued_task(self._diarization_last_error or stopped, "Stopped by you" if stopped else
+                                     ("Speaker identification failed" if self._diarization_last_error else ""))
         self._start_queue_if_waiting()   # v2.47
         self.statusBar().showMessage(
             getattr(self, "_diarization_status_text", "Ready"),
             15000 if self._diarization_last_error else 10000
         )
+        if getattr(self, "_close_after_diarize", False):
+            self._close_after_diarize = False
+            QTimer.singleShot(0, self.close)
 
     def on_diarization_finished(self, run_id, payload, device):
-        if getattr(self, "diarization_progress", None):
-            self.diarization_progress.close()
-            self.diarization_progress = None
+        self._close_diarization_progress()
         try:
             result = json.loads(payload)
             row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
@@ -1868,9 +1928,7 @@ class MainWindow(QMainWindow):
             if not self._queue_active_task_id: QMessageBox.critical(self, "Diarization save failed", str(exc))
 
     def on_diarization_failed(self, run_id, error):
-        if getattr(self, "diarization_progress", None):
-            self.diarization_progress.close()
-            self.diarization_progress = None
+        self._close_diarization_progress()
         self._diarization_last_error = True
         self._diarization_status_text = "Speaker identification failed · see error details"
         self.logger.error("Speaker diarization failed for %s: %s", run_id, error)
@@ -1957,6 +2015,16 @@ class MainWindow(QMainWindow):
                 self.transcription_worker.stop()
                 self.progress_label.setText("Stopping · saving completed segments, then closing…")
                 self.stop_transcription_btn.setEnabled(False); self.pause_transcription_btn.setEnabled(False)
+            event.ignore()
+            return
+        if self.diarization_worker is not None:   # v2.50.1: offer to stop it and close
+            if not getattr(self, "_close_after_diarize", False) and QMessageBox.question(
+                    self, "Speaker identification is running",
+                    "Stop speaker identification and close the program?\n\nThe transcript is not changed.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                self._close_after_diarize = True
+                self._queue_running = False
+                self.cancel_diarization()
             event.ignore()
             return
         if self._audio_worker_running():

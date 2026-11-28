@@ -375,6 +375,9 @@ SPLIT_STRICT_THRESHOLD = 0.85
 
 _WORDS = re.compile(r"[A-Za-z][A-Za-z'’-]*")
 _SENT_START = re.compile(r"(?:^|[.?!…:;\"“”]\s*)$")
+# v2.50.1: "one word differs" is offered when the two differing words are at least this alike, or failing that when the
+# line shows a name there (a word capitalised in the middle of a sentence)
+DIFFER_LIKENESS = 0.60
 _PHRASE_STOP = {"the", "of", "and", "a", "an", "in", "on", "to", "at", "for", "with", "is", "it", "you", "i"}
 
 
@@ -402,6 +405,11 @@ def _book_phrases(text, index, lower_vocab, found, taken, threshold, skip_known,
     if not use_books:
         return
     cache = index.__dict__.setdefault("_phrase_cache", {})
+    def capital_inside(w):
+        word = w.group(0)
+        return (word[0].isupper() and len(word) >= 3 and word.casefold() not in _PHRASE_STOP
+                and not word.casefold().startswith(("i'", "i’")) and not _SENT_START.search(text[:w.start()]))
+
     for n in (4, 3, 2):
         for ws in windows(n):
             span = (ws[0].start(), ws[-1].end())
@@ -423,7 +431,8 @@ def _book_phrases(text, index, lower_vocab, found, taken, threshold, skip_known,
                         # itself: "the Kenku" is not "<Name> the Kenku"
                         differs = name.split()[j].casefold()
                         if slot == j and differs not in _PHRASE_STOP and differs in lower_vocab and any(
-                                w for k, w in enumerate(folded) if k != j and w in strong):
+                                w for k, w in enumerate(folded) if k != j and w in strong) and (
+                                _ratio(folded[j], differs) >= DIFFER_LIKENESS or any(capital_inside(w) for w in ws)):
                             cands.append((LEVEL_RANK[level], -_ratio(heard, name), name, source, level, "possible"))
             # a word that shows it is a name: capitalised in the middle of a sentence, or not an ordinary word
             namey = any((w.group(0)[0].isupper() and not _SENT_START.search(text[:w.start()]))

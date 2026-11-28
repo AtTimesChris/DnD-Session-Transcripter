@@ -5,7 +5,7 @@ Used on whatever row passed under the pointer. Now the wheel over a closed list 
 instead. Click a list to open it: the wheel and the arrow keys then move the marked choice (v2.50: the wheel used to scroll the
 list without moving it), and Enter or a click picks it."""
 from PySide6.QtCore import QObject, QEvent, Qt
-from PySide6.QtWidgets import QComboBox, QAbstractSpinBox, QAbstractScrollArea, QApplication, QAbstractItemView
+from PySide6.QtWidgets import QComboBox, QAbstractSpinBox, QAbstractScrollArea, QApplication, QAbstractItemView, QWidget
 
 # v2.50: the choice under the pointer or the arrow keys in an open list is clearly marked
 POPUP_STYLE = ("QComboBox QAbstractItemView { selection-background-color: #2f81f7; selection-color: #ffffff; "
@@ -26,6 +26,10 @@ class WheelGuard(QObject):
         if event.type() != QEvent.Wheel:
             return False
         view = _open_list(obj)
+        if view is None and isinstance(obj, QWidget):   # v2.50.1: the pointer need not be over the open list
+            popup = QApplication.activePopupWidget()
+            if popup is not None and popup.inherits("QComboBoxPrivateContainer"):
+                view = popup.findChild(QAbstractItemView)
         if view is not None:   # v2.50: in an open list the wheel moves the marked choice, one step per notch
             model = view.model()
             step = -1 if event.angleDelta().y() > 0 else 1

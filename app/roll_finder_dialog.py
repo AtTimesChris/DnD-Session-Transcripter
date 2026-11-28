@@ -4,7 +4,9 @@ rolls nobody asked for, the DM's attacks, credit from names, "No roll" and speak
 Checks, attacks, damage and save DCs in a session, what was said straight after, the bonus on that character's
 D&D Beyond snapshot, and whether it passed or failed. Lines can be listened to and corrected here; the
 results (with your corrections) are kept per transcript version for session and campaign stats."""
-from PySide6.QtCore import Qt
+import re
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QTableWidget, QTableWidgetItem,
                                QHeaderView, QAbstractItemView, QPushButton, QDialogButtonBox, QGridLayout, QSplitter,
                                QWidget, QGroupBox, QMessageBox, QInputDialog, QCheckBox)
@@ -14,7 +16,7 @@ from .range_dialogs import _RowPlayback
 from .column_order import arrange
 from .roll_finder import (assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
-                          critical_said, notable_moments)
+                          critical_said, notable_moments, DM_ROW)
 from .theme import tone   # v2.46.1: shared colours
 
 # v2.44: Used (the weapon or spell, which you can set) and Line (the line's number in the editor) added at the end
@@ -345,7 +347,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
             results = results or [None]
             for i, r in enumerate(results):
                 key = roll_key(e0, i)
-                sid, name, credit_note = self._credit(e, r)
+                # v2.50.1: Asked for / Used set on a row under the first one change that row only (they changed the whole
+                # roll). On the first row they still apply to the whole roll.
+                own = check_from_label(self.overrides.get((key, "check"), "")) if i and not dm_attack else None
+                row_e = dict(e, check=own, check_set=True) if own else e
+                row_used = (self.overrides.get((key, "used"), "") if i else "") or used
+                if own and r:
+                    if own[0] == "damage" and r.get("kind") != "damage":
+                        r = dict(r, kind="damage", dice=[], die=None, bonus=None, nat=None)
+                    elif own[0] != "damage" and r.get("kind") == "damage":
+                        r = dict(r, kind="d20", die=None, bonus=None, nat=None)
+                sid, name, credit_note = self._credit(row_e, r)
                 who_override = self.overrides.get((key, "who"))
                 if who_override or name:
                     character = who_override or name; summary, note = self.ctx.sheet_for(character); player = ""
@@ -386,7 +398,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                 if row_auto == "fail" else "; the table said it hit, so the AC was lower than this")
                     kind = "roll"
                 else:
-                    info = (self._sheet_info(summary, e, r, used) if (r and not dm_attack) else {"options": {}, "label": ""})
+                    info = (self._sheet_info(summary, row_e, r, row_used) if (r and not dm_attack) else {"options": {}, "label": ""})
                     odd = assess(r, info) if (r and not dm_attack) else ""
                     kind = "damage" if r and r.get("kind") == "damage" else ("dc" if r and r.get("kind") == "dc" else "roll")
                 if credit_note:
@@ -395,7 +407,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     odd = "; ".join(p for p in ("added by you" + (f": {e['added_note']}" if e.get("added_note") else ""), odd) if p)
                 outcome = self.overrides.get((key, "outcome"), row_auto if kind == "roll" else "")
                 out.append({"type": "roll", "key": key, "key0": roll_key(e0, 0), "event": e, "result": r, "summary": summary,
-                            "used": used, "flags": [], "sid": sid if not (who_override or name) else "",
+                            "check": row_e["check"], "check_set": bool(row_e.get("check_set")), "used": row_used, "flags": [], "sid": sid if not (who_override or name) else "",
                             "player": player, "character": character, "info": info, "odd": odd, "sheet_note": note, "kind": kind,
                             "dm_attack": dm_attack, "outcome": outcome or "", "auto": row_auto or "", "evidence": row_evidence,
                             "reason": self.overrides.get((key, "reason"), ""),
@@ -434,7 +446,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             atk = self.links.get(e["start"])
             if atk is not None and x["kind"] == "damage" and x["result"]:
                 crit = any(r.get("nat") == 20 for r in atk["results"]) or critical_said(atk.get("context", ""))
-                x["info"] = self._sheet_info(x["summary"], e, x["result"], x["used"], crit=crit or None,
+                x["info"] = self._sheet_info(x["summary"], dict(e, check=x["check"]), x["result"], x["used"], crit=crit or None,
                                              wide_extra=atk.get("wide_context", ""))
                 odd = assess(x["result"], x["info"])
                 x["odd"] = "; ".join(p for p in (odd, f"part of the attack at {self.fmt_time(atk['start'])[:8]}") if p)
@@ -492,7 +504,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             e, r = x["event"], x["result"]
             if not r and not x["character"] and not x["player"] and not x["dm_attack"] and x["outcome"] != "none":
                 continue
-            rows.append({"kind": x["kind"], "start": x["start"], "check": check_label(e["check"]), "check_kind": e["check"][0],
+            rows.append({"kind": x["kind"], "start": x["start"], "check": check_label(x["check"]), "check_kind": x["check"][0],
                          "player": x["player"], "character": x["character"],
                          "role": (self.ctx.role(x["sid"]) if x["sid"] else "") or ("DM" if (x["character"] or x["player"]) in self._dm_names() else ""),
                          "outcome": x["outcome"] if x["kind"] == "roll" else "", "outcome_source": "you" if x["manual"] else "guessed",
@@ -523,7 +535,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         want, kind = self.show_filter.currentData(), self.kind.currentData()
         rows = []
         for x in self.all_rows:
-            label = "Damage taken" if x["type"] == "taken" else check_label(x["event"]["check"])
+            label = "Damage taken" if x["type"] == "taken" else check_label(x["check"])
             if kind and label != kind:
                 continue
             r = x.get("result")
@@ -576,7 +588,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     note = "Ignored: not counted" + (f" ({note})" if note else "")
                 note = "; ".join([note] + [FLAG + f for f in flags]) if flags and note else (FLAG + "; ".join(flags) if flags else note)
                 asker = "—" if e.get("unasked") else self.ctx.who(e["asked_by"])   # v2.43: nobody asked for it
-                values = [self.fmt_time(x["start"])[:8], check_label(e["check"]) + (" ✎" if e.get("check_set") else ""), asker, "",
+                values = [self.fmt_time(x["start"])[:8], check_label(x["check"]) + (" ✎" if x["check_set"] else ""), asker, "",
                           (r["text"] if r else e["ask_text"]), read_as(r) if r else "no number said",
                           x["info"].get("label") or ("" if not r else "—"), note]
             values[C_TIME] = self._time_text(x, values[C_TIME])
@@ -615,27 +627,29 @@ class RollFinderDialog(QDialog, _RowPlayback):
             who.currentTextChanged.connect(lambda text, key=x["key"]: self._set_who(key, text))
             _set_widget(self.table, i, C_WHO, who)
             first = x["type"] == "roll" and x["key"] == x["key0"]
-            # v2.44: Asked for can be set, including which ability a save was. v2.50: on every row of the roll (it was only on
-            # the first, so a later row had no list); it is kept for the whole roll
+            # v2.44: Asked for can be set, including which ability a save was. v2.50: on every row of the roll. v2.50.1: on
+            # the first row it is the whole roll, on a row under it only that row
             if x["type"] == "roll" and not x["dm_attack"]:
                 ask = QComboBox()
-                label = check_label(x["event"]["check"])
+                label = check_label(x["check"])
                 if label not in choices:
                     ask.addItem(label)
                 ask.addItems(choices)
                 ask.setCurrentText(label)
                 ask.setToolTip("What was rolled. Set it if the guess is wrong (for example a Charisma saving throw); it is kept, "
-                               "and the sheet and the stats use it." + ("\nSet by you." if x["event"].get("check_set") else ""))
-                if x["event"].get("check_set"):
+                               "and the sheet and the stats use it." + ("\nOn this first row it applies to the whole roll." if first else
+                               "\nOn this row it changes this row only.") + ("\nSet by you." if x["check_set"] else ""))
+                if x["check_set"]:
                     ask.setStyleSheet("QComboBox{font-weight:bold;}")
-                ask.currentTextChanged.connect(lambda text, key=x["key0"]: self._set_field(key, "check", text))
+                ask.currentTextChanged.connect(lambda text, key=x["key"]: self._set_field(key, "check", text))
                 _set_widget(self.table, i, C_CHECK, ask)
                 self.table.item(i, C_CHECK).setText("")   # the list shows it (the text under it showed twice)
             else:
                 _set_widget(self.table, i, C_CHECK, None)
             # v2.44: Used: the weapon or spell, instead of the guess from what was said
             summary = x.get("summary") or {}
-            if first and not x["dm_attack"] and summary and (x["kind"] == "damage" or x["event"]["check"][0] in ("attack", "spell_attack", "unknown", "damage")):
+            if (x["type"] == "roll" and not x["dm_attack"] and summary and (x["kind"] == "damage" or
+                    (first and x["check"][0] in ("attack", "spell_attack", "unknown", "damage")))):
                 used = QComboBox()
                 used.addItem("(guess)", "")
                 for name in [w["name"] for w in summary.get("weapons") or []] + list(summary.get("spells") or []):
@@ -646,7 +660,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 used.setCurrentIndex(max(0, used.findData(x["used"])))
                 used.setToolTip("The weapon or spell used. (guess) = worked out from what was said. A choice is kept and "
                                 "the Sheet and Note use only that weapon or spell.")
-                used.currentIndexChanged.connect(lambda _i, key=x["key0"], cb=used: self._set_field(key, "used", cb.currentData() or ""))
+                used.currentIndexChanged.connect(lambda _i, key=x["key"], cb=used: self._set_field(key, "used", cb.currentData() or ""))
                 _set_widget(self.table, i, C_USED, used)
             else:
                 _set_widget(self.table, i, C_USED, None)
@@ -762,7 +776,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             n = len(self._children[x["key"]])
             end = max([c["end"] for c in self._children[x["key"]]] + [x.get("end") or x["start"]])
             return (("▾ " if x["key"] in self._expanded else "▸ ") + time + f"\n     {n} more row{'s' if n != 1 else ''}"
-                    + f"\n     to {self.fmt_time(end)[:8]}")   # v2.50: when the attack's rows end
+                    + f"\n- {self.fmt_time(end)[:8]}")   # v2.50: when the attack's rows end
         if x["key"] in getattr(self, "_parent", {}):
             return "        ↳ " + time
         return time
@@ -937,7 +951,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 near = sorted((y for y in self.all_rows if y.get("type") == "roll" and abs(y["start"] - t) <= 30),
                               key=lambda y: abs(y["start"] - t))
                 if near:
-                    item["move_to"] = near[0]["key0"] if field in ("check", "used") else near[0]["key"]
+                    item["move_to"] = near[0]["key"]
                     item["move_row"] = near[0]
             items.append(item)
         if not items:
@@ -1111,7 +1125,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def _summary(self):
         SessionSummaryDialog(session_stats(self.log_rows()), self, rows=self.log_rows(), fmt_time=self.fmt_time,
-                             go=self._go_time).exec()
+                             go=self._go_time, dm_label=self._dm_label(),
+                             open_row=lambda r: self._go_time(float(r.get("start") or 0))).exec()
 
     def _go_time(self, start, session=""):
         """v2.50: go to the row (and the editor line) at this time in this session."""
@@ -1125,13 +1140,26 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self.table.setCurrentCell(self.shown.index(rows[0]), C_TIME)
         return True
 
+    def _dm_label(self):
+        """v2.50.1: "<name> (DM)" for the DM row when one DM name is known."""
+        names = sorted(n for n in self._dm_names() - {"DM"} if n and not n.startswith("Speaker "))
+        return f"{names[0]} (DM)" if len(names) == 1 else "DM"
+
+    def _open_row(self, r):
+        """v2.50.1: a roll from the campaign summary: its line, in the editor of the session it belongs to."""
+        start = float(r.get("start") or 0)
+        if r.get("run") == getattr(self.ctx, "run_id", None):
+            return self._go_time(start)
+        opener = getattr(self.ctx, "open_session", None)
+        return bool(opener and opener(r.get("run"), start))
+
     def _campaign_summary(self):
         self._save_log()
         logs = self.ctx.campaign_logs()
-        rows = [dict(r, session=name) for _run, name, rr in logs for r in rr]
+        rows = campaign_rows(logs)
         names = ", ".join(n for _run, n, _rr in logs)
         SessionSummaryDialog(session_stats(rows), self, title=f"Campaign summary ({len(logs)} session(s): {names})",
-                             rows=rows, fmt_time=self.fmt_time).exec()
+                             rows=rows, fmt_time=self.fmt_time, dm_label=self._dm_label(), open_row=self._open_row).exec()
 
     def done(self, result):
         self._save_log()
@@ -1145,10 +1173,27 @@ SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("un
                 ("missed_by_dm", "DM missed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage")]
 
 
+def campaign_rows(logs):
+    """The saved roll logs of a campaign as one list, each row knowing its session and version. v2.50.1: a speaker with no
+    name is told apart by session ("Speaker 05 (Session 8)"): the same number is a different person in another one."""
+    out = []
+    for run, name, rows in logs:
+        short = str(name).rsplit(".", 1)[0]
+        for r in rows:
+            r = dict(r, session=name, run=run)
+            for field in ("player", "target"):
+                if re.fullmatch(r"Speaker \d+", str(r.get(field) or "")):
+                    r[field] = f"{r[field]} ({short})"
+            out.append(r)
+    return out
+
+
 class SessionSummaryDialog(QDialog):
-    def __init__(self, stats, parent=None, title="Session summary", rows=None, fmt_time=None, go=None):
+    def __init__(self, stats, parent=None, title="Session summary", rows=None, fmt_time=None, go=None, dm_label="DM",
+                 open_row=None):
         super().__init__(parent)
         self.rows, self.fmt_time, self.go = rows or [], fmt_time or (lambda s: f"{s:.0f} s"), go
+        self.dm_label, self.open_row, self._wanted = dm_label, open_row, None
         self.setWindowTitle(title)
         self.resize(1000, 360)
         layout = QVBoxLayout(self)
@@ -1165,7 +1210,9 @@ class SessionSummaryDialog(QDialog):
         table.cellDoubleClicked.connect(lambda r, c: self._details(table, r, c))
         self.table = table
         for r, (who, s) in enumerate(sorted(stats.items(), key=lambda kv: kv[0].casefold())):
-            table.setItem(r, 0, QTableWidgetItem(who))
+            item = QTableWidgetItem(self.dm_label if who == DM_ROW else who)
+            item.setData(Qt.UserRole, who)
+            table.setItem(r, 0, item)
             for c, (k, _label) in enumerate(SUMMARY_COLS, 1):
                 table.setItem(r, c, QTableWidgetItem(str(s.get(k, 0))))
         layout.addWidget(table, 1)
@@ -1176,7 +1223,7 @@ class SessionSummaryDialog(QDialog):
             lst = QListWidget()
             for m in moments:
                 lst.addItem((f"{m['session']} · " if m.get("session") else "") + f"{self.fmt_time(float(m['start']))[:8]}  "
-                            f"{m['who']}: {m['what']}")
+                            f"{self.dm_label if m['who'] == DM_ROW else m['who']}: {m['what']}")
             lst.setMaximumHeight(140)
             if go:   # v2.50: double-click a moment to go to it in the editor (this session's only)
                 lst.setToolTip("Double-click to go to this moment in the editor (moments from this session).")
@@ -1189,9 +1236,10 @@ class SessionSummaryDialog(QDialog):
         """v2.44: the rolls behind one number."""
         if c < 1 or not self.rows:
             return
-        who, (key, label) = table.item(r, 0).text(), SUMMARY_COLS[c - 1]
+        who, (key, label) = table.item(r, 0).data(Qt.UserRole), SUMMARY_COLS[c - 1]
+        shown_who = table.item(r, 0).text()
         found = stat_rows(self.rows, who, key)
-        dlg = QDialog(self); dlg.setWindowTitle(f"{who}: {label} ({len(found)})"); dlg.resize(1000, 420)
+        dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {label} ({len(found)})"); dlg.resize(1000, 420)
         lay = QVBoxLayout(dlg)
         many = any(x.get("session") for x in found)
         heads = (["Session"] if many else []) + ["Time", "Roll", "Number", "Pass / fail", "What was said", "Note"]
@@ -1212,10 +1260,21 @@ class SessionSummaryDialog(QDialog):
             for j, v in enumerate(vals):
                 t2.setItem(i, j, QTableWidgetItem(str(v)))
         t2.resizeRowsToContents()
-        lay.addWidget(QLabel("Find a row in the roll finder by its time to listen to it or change it."))
+        if self.open_row:
+            hint = QLabel("Double-click a roll to open its transcript at that line. After correcting a speaker there, open that "
+                          "session's roll finder once so these totals are counted again.")
+            t2.cellDoubleClicked.connect(lambda i, _c, rows=found, d=dlg: (setattr(self, "_wanted", rows[i]), d.accept()))
+        else:
+            hint = QLabel("Find a row in the roll finder by its time to listen to it or change it.")
+        hint.setWordWrap(True); lay.addWidget(hint)
         lay.addWidget(t2, 1)
         b = QDialogButtonBox(QDialogButtonBox.Close); b.rejected.connect(dlg.reject); lay.addWidget(b)
+        self._wanted = None
         dlg.exec()
+        if self._wanted is not None:   # close the summary first: it would block the editor
+            wanted, opener = self._wanted, self.open_row
+            self.accept()
+            QTimer.singleShot(0, lambda: opener(wanted))
 
 
 class AddRollDialog(QDialog):

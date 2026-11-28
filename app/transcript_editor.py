@@ -475,6 +475,14 @@ class TranscriptEditor(QDialog):
         w=self.table.cellWidget(row,4)
         return bool(w and w.isChecked())
 
+    def go_to_time(self,start):
+        """v2.50.1: go to the last line that starts at or before this time."""
+        found=-1
+        for row in range(self.table.rowCount()):
+            if float(self._row_segment(row).get("start",0) or 0)<=float(start)+0.05: found=row
+        if found>=0: self._go_to_row(found)
+        return found
+
     def _go_to_row(self,row):
         self.table.setCurrentCell(row,3)
         self.table.scrollTo(self.table.model().index(row,3),QAbstractItemView.PositionAtCenter)
@@ -1996,7 +2004,8 @@ class TranscriptEditor(QDialog):
                         apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
                         version=lambda: getattr(self,"_edit_version",0),
-                        edit_players=self._edit_player_characters)
+                        edit_players=self._edit_player_characters,
+                        open_session=getattr(self.parent(),"open_transcript_at",None),run_id=run_id)
         d=data()
         if not d["events"]:
             self._notify("No checks or rolls were found in this transcript."); return

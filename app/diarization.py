@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import wave
 import warnings
 from pathlib import Path
@@ -9,7 +10,12 @@ from .media import normalise_audio
 from .runtime import register_nvidia_dll_dirs
 
 
+class _Cancelled(Exception):
+    pass
+
+
 class DiarizationWorker(QObject):
+    cancelled = Signal(str)   # v2.50.1: stopped by you; nothing is saved
     progress = Signal(str)
     finished = Signal(str, str, str)
     failed = Signal(str, str)
@@ -18,6 +24,7 @@ class DiarizationWorker(QObject):
                  output_root="", min_speakers=0, num_speakers=0, max_speakers=0,
                  speaker_map_json="{}", stored_prints_json="[]", match_threshold=0.60):
         super().__init__()
+        self._cancel = threading.Event()
         self.run_id = run_id
         self.recording_id = recording_id
         self.audio_path = audio_path
@@ -34,6 +41,19 @@ class DiarizationWorker(QObject):
         self.settings = {"match_threshold": float(match_threshold or 0.60)}
         if self.max_speakers and self.min_speakers > self.max_speakers:
             self.min_speakers = self.max_speakers
+
+    def cancel(self):
+        """Ask the work to stop. Safe to call from the window's thread; it stops at the next step or pyannote batch."""
+        self._cancel.set()
+
+    def _check_cancel(self, *_args, **_kwargs):
+        """Also pyannote's progress hook, called between batches."""
+        if self._cancel.is_set():
+            raise _Cancelled()
+
+    def _step(self, message):
+        self._check_cancel()
+        self.progress.emit(message)
 
     def _speaker_options(self):
         if self.num_speakers:
@@ -62,7 +82,7 @@ class DiarizationWorker(QObject):
 
     def run(self):
         try:
-            self.progress.emit("Loading PyTorch and checking the GPU runtime…")
+            self._step("Loading PyTorch and checking the GPU runtime…")
             register_nvidia_dll_dirs()
             import numpy as np
             import torch
@@ -70,14 +90,14 @@ class DiarizationWorker(QObject):
             # offline-first and does not send telemetry, so disable it before
             # importing pyannote or constructing its pipeline.
             os.environ["PYANNOTE_METRICS_ENABLED"] = "0"
-            self.progress.emit("Loading pyannote speaker-identification components…")
+            self._step("Loading pyannote speaker-identification components…")
             # TorchCodec is deliberately absent: this worker supplies an in-memory
             # waveform, so pyannote's file decoder is not used. Suppress only its
             # expected optional-decoder warning; other warnings remain visible.
             warnings.filterwarnings("ignore", message=r"[\s\S]*torchcodec is not installed correctly.*")
             from pyannote.audio import Pipeline
 
-            self.progress.emit("Preparing audio for speaker diarization…")
+            self._step("Preparing audio for speaker diarization…")
             # Resolve paths before handing them to FFmpeg or opening the WAV.
             # The app stores paths relative to its install folder; background
             # worker threads must not depend on the process working directory.
@@ -98,7 +118,7 @@ class DiarizationWorker(QObject):
             # dispatcher cannot select a backend for a valid WAV. FFmpeg above
             # always creates mono, 16 kHz, signed 16-bit PCM, so no resampling
             # backend or TorchCodec DLL is needed here.
-            self.progress.emit("Loading prepared audio into memory…")
+            self._step("Loading prepared audio into memory…")
             with wave.open(wav, "rb") as audio_file:
                 channels = audio_file.getnchannels()
                 sample_width = audio_file.getsampwidth()
@@ -116,18 +136,18 @@ class DiarizationWorker(QObject):
                 samples = samples.reshape(-1, channels).mean(axis=1)
             waveform = torch.from_numpy(np.ascontiguousarray(samples)).unsqueeze(0)
 
-            self.progress.emit("Loading Community-1 model (first load may take a few minutes)…")
+            self._step("Loading Community-1 model (first load may take a few minutes)…")
             pipeline = Pipeline.from_pretrained(
                 "pyannote/speaker-diarization-community-1",
                 token=self.token,
             )
             use_cuda = self.device == "cuda" and torch.cuda.is_available()
-            self.progress.emit("Moving speaker model to GPU…" if use_cuda else "Preparing speaker model on CPU…")
+            self._step("Moving speaker model to GPU…" if use_cuda else "Preparing speaker model on CPU…")
             pipeline.to(torch.device("cuda" if use_cuda else "cpu"))
 
             speaker_options, speaker_note = self._speaker_options()
-            self.progress.emit(f"Analysing recording and identifying speakers ({speaker_note})…")
-            output = pipeline({"waveform": waveform, "sample_rate": sample_rate}, **speaker_options)
+            self._step(f"Analysing recording and identifying speakers ({speaker_note})…")
+            output = pipeline({"waveform": waveform, "sample_rate": sample_rate}, hook=self._check_cancel, **speaker_options)
 
             # Community-1 exposes regular diarization and an exclusive version.
             # Use exclusive turns to align transcript words; retain regular turns
@@ -153,7 +173,7 @@ class DiarizationWorker(QObject):
                             centroids[str(label)] = values
             except Exception:
                 centroids = {}
-            self.progress.emit("Matching speaker turns to transcript segments (keeping your reviewed segments)…")
+            self._step("Matching speaker turns to transcript segments (keeping your reviewed segments)…")
             speaker_map = json.loads(self.speaker_map_json)
             segments, map_updates, report = recheck_segments(
                 json.loads(self.segments_json or "[]"), alignment_turns, speaker_map, centroids,
@@ -172,8 +192,11 @@ class DiarizationWorker(QObject):
                 "voiceprints": voiceprints_to_save(report, centroids, merged_map),
                 "has_embeddings": bool(centroids),
             }, ensure_ascii=False)
-            self.progress.emit("Saving speaker assignments…")
+            self._step("Saving speaker assignments…")
+            self._check_cancel()
             self.finished.emit(self.run_id, payload, "cuda" if use_cuda else "cpu")
+        except _Cancelled:
+            self.cancelled.emit(self.run_id)
         except Exception as exc:
             self.failed.emit(self.run_id, f"{type(exc).__name__}: {exc}")
         finally:

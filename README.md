@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.50.4
+# Local SessionKeeper — v2.50.5
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.50.4 (current)
+## v2.50.5 (current)
+
+The roll finder no longer freezes when you go back through earlier lines, and the session and campaign summaries open tall enough for every row, with long column titles on two lines.
+
+## v2.50.4
 
 The speaker re-check pop-up shows again after runs from the toolbar and the queue.
 

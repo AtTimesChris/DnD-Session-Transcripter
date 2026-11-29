@@ -1028,3 +1028,16 @@ def notable_moments(rows):
 def stat_rows(rows, who, key):
     """v2.44: the roll-log rows behind one summary number."""
     return [r for r in rows if any(w == who and k == key for w, k, _a in contributions(r))]
+
+
+def context_lines(segments, roll_start, before, end, cap=1000):
+    """v2.50.5: the lines shown around a roll, from `before` seconds ahead of it to `end`. Over `cap` lines, the ones
+    nearest the roll are kept (it kept the earliest, so going far back dropped the roll itself). Returns
+    (lines, cut): cut is True when lines were left out."""
+    inside = [s for s in segments if roll_start - before <= float(s["start"]) <= end]
+    if len(inside) <= cap:
+        return inside, False
+    pre = [s for s in inside if float(s["start"]) < roll_start]
+    post = [s for s in inside if float(s["start"]) >= roll_start]
+    n_pre = min(len(pre), max(cap // 2, cap - len(post)))
+    return pre[len(pre) - n_pre:] + post[:cap - n_pre], True

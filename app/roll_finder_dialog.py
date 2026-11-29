@@ -16,7 +16,7 @@ from .range_dialogs import _RowPlayback
 from .column_order import arrange
 from .roll_finder import (bladesong_said, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
-                          critical_said, notable_moments, DM_ROW)
+                          critical_said, notable_moments, context_lines, DM_ROW)
 from .theme import tone   # v2.46.1: shared colours
 
 # v2.44: Used (the weapon or spell, which you can set) and Line (the line's number in the editor) added at the end
@@ -178,7 +178,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.ctx_table.itemChanged.connect(self._ctx_edited)
         self.ctx_table.setContextMenuPolicy(Qt.CustomContextMenu)   # v2.46: right-click a line: Add roll here…
         self.ctx_table.customContextMenuRequested.connect(self._ctx_menu)
-        self.ctx_table.setToolTip("Right-click a line to add a roll the finder missed (Add roll here…).")
+        self.ctx_table.setToolTip("Click Who to change the speaker, ▶ to listen. Right-click a line to add a roll the finder "
+                                  "missed (Add roll here…).")
+        self.ctx_table.cellClicked.connect(self._ctx_clicked)   # v2.50.5: one speaker list at a time, made on click
         bl.addWidget(self.ctx_table, 1)
         crow = QHBoxLayout()
         earlier = QPushButton("◀ Earlier 30 s"); earlier.clicked.connect(lambda: self._extend_context(-30))
@@ -1037,45 +1039,83 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._ctx_row = i
         self._edits = {}; self.apply_btn.setEnabled(False)
         if not (0 <= i < len(getattr(self, "shown", []))):
-            self.ctx_table.setRowCount(0); return
+            self.ctx_table.setRowCount(0); self.ctx_lines, self._ctx_combo_row = [], None; return
         x = self.shown[i]
         start = x["event"]["start"] if x["type"] == "roll" else x["start"]
         end = max(x["end"], start) + self._ctx_after
-        lines = [s for s in self.segments if start - self._ctx_before <= float(s["start"]) <= end][:400]
+        # v2.50.5: plain cells only. A speaker list and a button on every line made each "Earlier 30 s" rebuild
+        # hundreds of widgets, and the window went white; the list is now made when Who is clicked (_ctx_clicked).
+        lines, cut = context_lines(self.segments, start, self._ctx_before, end)
+        if cut and keep:
+            from .notices import notify
+            notify("Showing the 1000 lines nearest the roll. To look further, use Go to in the editor.", self)
+        if getattr(self, "_ctx_combo_row", None) is not None:
+            _set_widget(self.ctx_table, self._ctx_combo_row, 1, None)
+        self._ctx_combo_row = None
         self.ctx_lines = lines
         self._speaker_edits = {}
-        speakers = self.ctx.speakers() if hasattr(self.ctx, "speakers") else []
+        self._ctx_speakers = self.ctx.speakers() if hasattr(self.ctx, "speakers") else []
         self.ctx_table.blockSignals(True)
+        self.ctx_table.clearContents()
         self.ctx_table.setRowCount(len(lines))
         for r, s in enumerate(lines):
             t = QTableWidgetItem(self.fmt_time(float(s["start"]))[:8]); t.setFlags(t.flags() & ~Qt.ItemIsEditable)
-            # v2.43: the name is left out of the cell when the speaker list sits on it (both showed: "JJJ")
-            w = QTableWidgetItem("" if speakers else self.ctx.who(s.get("speaker_id", ""))); w.setFlags(w.flags() & ~Qt.ItemIsEditable)
-            if speakers:
-                combo = QComboBox(); sid = s.get("speaker_id", "") or ""
-                combo.addItem("Unassigned", "")
-                for opt, label in speakers:
-                    combo.addItem(label, opt)
-                if combo.findData(sid) < 0:
-                    combo.addItem(self.ctx.who(sid), sid)
-                combo.setCurrentIndex(max(0, combo.findData(sid)))
-                combo.setToolTip("Who said this line. Change it if the speaker is wrong, then Apply changes.")
-                combo.currentIndexChanged.connect(lambda _i, cb=combo, seg=s: self._ctx_speaker(seg, cb.currentData()))
-                _set_widget(self.ctx_table, r, 1, combo)
+            w = QTableWidgetItem(self._ctx_who_label(s.get("speaker_id", "") or "")); w.setFlags(w.flags() & ~Qt.ItemIsEditable)
+            if self._ctx_speakers:
+                w.setToolTip("Who said this line. Click to change the speaker, then Apply changes.")
             text = QTableWidgetItem(s.get("text", ""))
-            if s.get("_edit_id") == x["edit_id"]:
-                for it in (t, w, text):
-                    it.setBackground(Qt.darkCyan)
             if s.get("speaker_confirmed"):
                 text.setToolTip("Reviewed segment: the speaker was checked. You can still correct the words.")
-            self.ctx_table.setItem(r, 0, t); self.ctx_table.setItem(r, 1, w); self.ctx_table.setItem(r, 2, text)
-            btn = QPushButton("▶"); btn.setStyleSheet("QPushButton{padding:1px 8px;}")
-            btn.clicked.connect(lambda _c=False, seg=s: self.play and self.play(float(seg["start"]), float(seg["end"])))
-            _set_widget(self.ctx_table, r, 3, btn)
+            play = QTableWidgetItem("▶"); play.setFlags(play.flags() & ~Qt.ItemIsEditable)
+            play.setTextAlignment(Qt.AlignCenter); play.setToolTip("Listen to this line.")
+            if s.get("_edit_id") == x["edit_id"]:
+                for it in (t, w, text, play):
+                    it.setBackground(Qt.darkCyan)
+            for c, it in enumerate((t, w, text, play)):
+                self.ctx_table.setItem(r, c, it)
         self.ctx_table.blockSignals(False)
         self.ctx_table.resizeRowsToContents()
 
-    def _ctx_speaker(self, seg, sid):
+    def _ctx_who_label(self, sid):
+        for opt, label in getattr(self, "_ctx_speakers", []):
+            if opt == sid:
+                return label
+        if not sid and getattr(self, "_ctx_speakers", []):
+            return "Unassigned"
+        return self.ctx.who(sid)
+
+    def _ctx_clicked(self, r, c):
+        """v2.50.5: ▶ plays the line; Who opens a speaker list on that line only."""
+        if not (0 <= r < len(getattr(self, "ctx_lines", []))):
+            return
+        seg = self.ctx_lines[r]
+        if c == 3:
+            if self.play:
+                self.play(float(seg["start"]), float(seg["end"]))
+            return
+        if c != 1 or not self._ctx_speakers or self._ctx_combo_row == r:
+            return
+        if self._ctx_combo_row is not None:
+            _set_widget(self.ctx_table, self._ctx_combo_row, 1, None)
+        sid = self._speaker_edits.get(seg["_edit_id"], seg.get("speaker_id", "") or "")
+        combo = QComboBox()
+        combo.addItem("Unassigned", "")
+        for opt, label in self._ctx_speakers:
+            combo.addItem(label, opt)
+        if combo.findData(sid) < 0:
+            combo.addItem(self.ctx.who(sid), sid)
+        combo.setCurrentIndex(max(0, combo.findData(sid)))
+        combo.setToolTip("Who said this line. Change it if the speaker is wrong, then Apply changes.")
+        combo.currentIndexChanged.connect(lambda _i, cb=combo, seg=seg, row=r: self._ctx_speaker(seg, cb.currentData(), row))
+        _set_widget(self.ctx_table, r, 1, combo)
+        self._ctx_combo_row = r
+        combo.showPopup()
+
+    def _ctx_speaker(self, seg, sid, row=None):
+        if row is not None and self.ctx_table.item(row, 1) is not None:
+            self.ctx_table.blockSignals(True)
+            self.ctx_table.item(row, 1).setText(self._ctx_who_label(sid or ""))   # shown when the list closes
+            self.ctx_table.blockSignals(False)
         if (sid or "") != (seg.get("speaker_id", "") or ""):
             self._speaker_edits[seg["_edit_id"]] = sid or ""
         else:
@@ -1176,11 +1216,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
         super().done(result)
 
 
-SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("unknown", "Not known"), ("nat20", "Nat 20"),
+# v2.50.5: long titles on two lines ("\n"), so the columns are only as wide as their numbers need
+SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("unknown", "Not\nknown"), ("nat20", "Nat 20"),
                 ("nat1", "Nat 1"), ("attacks", "Attacks"), ("hits", "Hits"), ("misses", "Misses"),
-                ("damage_dealt", "Damage dealt (said)"), ("damage_rolls_no_total", "Damage rolls without a total"),
-                ("damage_taken", "Damage taken"), ("attacked", "Attacked by DM"), ("hit_by_dm", "Hit by DM"),
-                ("missed_by_dm", "DM missed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage")]
+                ("damage_dealt", "Damage dealt\n(said)"), ("damage_rolls_no_total", "Damage rolls\nwithout a total"),
+                ("damage_taken", "Damage\ntaken"), ("attacked", "Attacked\nby DM"), ("hit_by_dm", "Hit\nby DM"),
+                ("missed_by_dm", "DM\nmissed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage")]
+
+
+def summary_label(label):
+    """A summary column title on one line, for window titles ("Damage rolls without a total")."""
+    return label.replace("\n", " ")
 
 
 def campaign_rows(logs):
@@ -1241,13 +1287,19 @@ class SessionSummaryDialog(QDialog):
                                                                                    ms[l.row(it)].get("session", "")))
             bl.addWidget(lst); layout.addWidget(box)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
-        # v2.50.3: wide enough for every column the first time, then the size you left it
-        table.resizeColumnsToContents()
+        # v2.50.3: wide enough for every column the first time, then the size you left it.
+        # v2.50.5: tall enough for every row too (it opened 360 high: two rows showed). Saved under new names so
+        # the short size saved before opens once at this size.
+        table.resizeColumnsToContents(); table.resizeRowsToContents()
         wanted = table.horizontalHeader().length() + table.verticalHeader().width() + 60
-        screen = self.screen().availableGeometry().width() if self.screen() else 1600
-        self.resize(max(1000, min(wanted, screen - 40)), self.height())
+        avail = self.screen().availableGeometry() if self.screen() else None
+        screen_w, screen_h = (avail.width(), avail.height()) if avail else (1600, 900)
+        rows_h = table.horizontalHeader().sizeHint().height() + table.verticalHeader().length() + 2 * table.frameWidth() + 4
+        others = self.sizeHint().height() - table.sizeHint().height()   # the note, Notable moments and Close
+        wanted_h = max(360, others + rows_h + 20)
+        self.resize(max(1000, min(wanted, screen_w - 40)), min(wanted_h, screen_h - 60))
         from .window_state import remember
-        remember(self, "campaign_summary" if title.startswith("Campaign") else "session_summary")
+        remember(self, "campaign_summary_v2" if title.startswith("Campaign") else "session_summary_v2")
 
     def _details(self, table, r, c):
         """v2.44: the rolls behind one number."""
@@ -1256,7 +1308,7 @@ class SessionSummaryDialog(QDialog):
         who, (key, label) = table.item(r, 0).data(Qt.UserRole), SUMMARY_COLS[c - 1]
         shown_who = table.item(r, 0).text()
         found = stat_rows(self.rows, who, key)
-        dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {label} ({len(found)})"); dlg.resize(1000, 420)
+        dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {summary_label(label)} ({len(found)})"); dlg.resize(1000, 420)
         lay = QVBoxLayout(dlg)
         many = any(x.get("session") for x in found)
         heads = (["Session"] if many else []) + ["Time", "Roll", "Number", "Pass / fail", "What was said", "Note"]

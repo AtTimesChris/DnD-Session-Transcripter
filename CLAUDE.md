@@ -10,7 +10,7 @@ reviewed transcripts and campaign notes. Pipeline: recording → FFmpeg (16 kHz 
 rolls) → Obsidian Markdown export. Everything runs locally; the only network use is D&D Beyond (public catalogue,
 characters) and the Hugging Face model download.
 
-The folder name `v2.29` is historical; the version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
+The folder name `v2.29` is historical and will be renamed to the project name later; the version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
 
 ## Commands
 
@@ -81,6 +81,9 @@ Tests are named by the version that added them (`tests/test_v246_*.py`); a new r
 - A release is a zip overlay in `backups\Projects\LocalSessionKeeper_vX.YY_overlay.zip`: app/*.py, tests, the .bat
   files, README, CHANGELOG, history and checklist documents, requirements, config.example.json. **Never config.json,
   data/, recordings/, logs/ or book folders.**
+- Beside it, `backups\Projects\LocalSessionKeeper_vX.YY_local_backup.zip` keeps the files that are not uploaded and must
+  not be in the overlay: config.json, CLAUDE.md and SESSION_HANDOFF.md. It is a backup to restore by hand, never
+  unzipped over the folder (config.json holds this PC's paths and settings).
 - Every release: bump `APP_VERSION` and the three .bat files (keep them CRLF; no parentheses in `echo` inside `if (...)`
   blocks), add an entry at the top of `CHANGELOG.md`, a `## vX.YY (current)` section in `README.md`, a line in
   `PROJECT_HISTORY.md`, and a section at the top of `TESTING_CHECKLIST.md` listing what the user should test.

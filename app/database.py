@@ -1085,6 +1085,15 @@ class Database:
                 self.conn.execute("INSERT OR REPLACE INTO roll_override_times(run_id,row_key,field,changed_at) VALUES(?,?,?,?)",
                                   (run_id, row_key, field, now_iso()))
 
+    def copy_roll_override(self, run_id, old_key, new_key, field):
+        """v2.52: the same choice also under the row's new key, with the time it was first set. Additive: the old row is
+        kept, and a choice already under the new key is never replaced."""
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO roll_overrides(run_id,row_key,field,value) SELECT run_id,?,field,value "
+                              "FROM roll_overrides WHERE run_id=? AND row_key=? AND field=?", (new_key, run_id, old_key, field))
+            self.conn.execute("INSERT OR IGNORE INTO roll_override_times(run_id,row_key,field,changed_at) SELECT run_id,?,field,changed_at "
+                              "FROM roll_override_times WHERE run_id=? AND row_key=? AND field=?", (new_key, run_id, old_key, field))
+
     def roll_override_times(self, run_id):
         """{(row_key, field): when it was set} (v2.46; choices made before v2.46 have no time)."""
         return {(r[0], r[1]): r[2] for r in self.conn.execute(

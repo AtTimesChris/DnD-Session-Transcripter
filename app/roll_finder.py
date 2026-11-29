@@ -1041,3 +1041,21 @@ def context_lines(segments, roll_start, before, end, cap=1000):
     post = [s for s in inside if float(s["start"]) >= roll_start]
     n_pre = min(len(pre), max(cap // 2, cap - len(post)))
     return pre[len(pre) - n_pre:] + post[:cap - n_pre], True
+
+
+
+def line_key(event, results, i):
+    """v2.52: a key for one row that stays with the transcript line the number was said on: "line:<edit_id>|<n>"
+    (n: which number of this roll in that line), "line:<edit_id>|ask" for the row of a roll with no number said.
+    A line keeps its id when its words, times or speaker are edited and when it is split (the first part), so a choice
+    saved under this key survives the roll being found at a slightly different time or as another kind. None when
+    the line has no id (the caller then keeps roll_key)."""
+    r = results[i]
+    if r is None:
+        eid = event.get("edit_id")
+        return f"line:{eid}|ask" if eid else None
+    eid = r.get("edit_id") or event.get("edit_id")
+    if not eid:
+        return None
+    n = sum(1 for x in results[:i] if x is not None and (x.get("edit_id") or event.get("edit_id")) == eid)
+    return f"line:{eid}|{n}"

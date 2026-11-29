@@ -1,0 +1,176 @@
+"""How accurate is the roll finder? (v2.52) Qt-free.
+
+Compares the roll finder's rows in a stretch of a session with a list of the rolls really made there (the
+"answers": time, who, kind, total, pass / fail). The answers are kept locally (data\\roll_answers, never uploaded);
+the rows are the roll finder's own rows with your choices applied (a row you marked Ignore or No roll is one you
+rejected). Nothing is changed in any transcript or in the roll finder.
+
+Every answer is found (matched), or missed. Every row is a match, a duplicate (another row already stands for the
+same roll: one roll split into several rows), or not a roll. A matched row can still have the wrong person, kind,
+total or pass / fail, or no pass / fail.
+"""
+D20_KINDS = {"initiative", "attack", "spell_attack", "skill", "save", "check", "death", "dm_attack", "unknown", "dc"}
+DAMAGE_KINDS = {"damage", "dm_damage"}
+NEAR = 5.0        # seconds between a row and the answer it stands for
+DUPLICATE = 20.0  # a second row for the same roll within this many seconds is a duplicate
+SAME_TOTAL = 60.0  # ... or with the same total within this many (a total said again: "You did 23 damage?")
+DICE_BEFORE = 45.0  # ... or dice without a total said up to this long before the roll's total
+
+
+def answer_family(kind):
+    if kind in DAMAGE_KINDS:
+        return "damage"
+    return "d20" if kind in D20_KINDS else "other"
+
+
+def row_family(row):
+    if row.get("kind") == "damage" or (row.get("check") or [None])[0] == "damage":
+        return "damage"
+    return "d20"
+
+
+def row_total(row):
+    r = row.get("result") or {}
+    return r.get("total") if isinstance(r, dict) else None
+
+
+def row_kind(row):
+    """The kind the row shows, in the answers' words."""
+    check = (row.get("check") or [None])[0]
+    if check == "dm_attack":
+        return "dm_damage" if row.get("kind") == "damage" else "dm_attack"
+    if row_family(row) == "damage":
+        return "damage"
+    return check or "unknown"
+
+
+def rejected(row):
+    return row.get("outcome") in ("ignore", "none")
+
+
+def _times(answer):
+    return [answer["t"]] + list(answer.get("also") or [])
+
+
+def _distance(row, answer):
+    return min(abs(float(row.get("start") or 0) - t) for t in _times(answer))
+
+
+def _first(name):
+    return str(name or "").casefold().split(" ")[0]
+
+
+def _same_person(row, who, characters=None):
+    """characters: {player: character}. None when the answer does not say who (not scored)."""
+    if not who or who in ("?", "DM"):
+        return None
+    wanted = {_first(who), _first((characters or {}).get(who))} - {""}
+    return bool(wanted & ({_first(row.get("player")), _first(row.get("character"))} - {""}))
+
+
+def _twin(row, pool, used):
+    """The matched row this one repeats (one roll split into several rows), or None."""
+    t, total = float(row.get("start") or 0), row_total(row)
+    for rj in used:
+        other = pool[rj]
+        if row_family(other) != row_family(row):
+            continue
+        dt = float(other.get("start") or 0) - t
+        if (abs(dt) <= DUPLICATE or (total is not None and total == row_total(other) and abs(dt) <= SAME_TOTAL)
+                or (total is None and row_family(row) == "damage" and 0 <= dt <= DICE_BEFORE)):
+            return other
+    return None
+
+
+def score(answers, rows, start, end, characters=None):
+    """answers: [{t, also, who, kind, total, outcome, nat, check}] (kind 'npc' is listed only). rows: the roll
+    finder's rows ({type, start, kind, check, result{total}, player, character, outcome}).
+    -> {"counts": {class: n}, "by_kind": {kind: {found, missed}}, "items": [(class, time, text)]}."""
+    inside = [a for a in answers if start <= a["t"] <= end]
+    real = [a for a in inside if a["kind"] != "npc"]
+    npc = [a for a in inside if a["kind"] == "npc"]
+    pool = [r for r in rows if r.get("type") == "roll" and start - 2 <= float(r.get("start") or 0) <= end + 2]
+    used, matched = set(), {}
+    # best pairs first: same family, then same total, then nearest
+    pairs = []
+    for ai, a in enumerate(real):
+        for ri, r in enumerate(pool):
+            if rejected(r) or answer_family(a["kind"]) != row_family(r):
+                continue
+            d = _distance(r, a)
+            if d > NEAR:
+                continue
+            same_total = a.get("total") is not None and row_total(r) == a["total"]
+            nat = a.get("nat") and (r.get("result") or {}).get("nat") == a["nat"]
+            pairs.append((0 if (same_total or nat) else 1, d, ai, ri))
+    for _pri, _d, ai, ri in sorted(pairs):
+        if ai in matched or ri in used:
+            continue
+        matched[ai] = ri; used.add(ri)
+
+    counts = {k: 0 for k in ("answers", "found", "missed", "rows", "duplicate", "NPC roll", "ask, no number said",
+                             "damage piece read as a d20 roll", "not a roll", "not a roll (you rejected)",
+                             "wrong who", "wrong kind", "kind not known", "wrong total", "pass/fail wrong",
+                             "pass/fail missing")}
+    by_kind, items = {}, []
+    counts["answers"] = len(real); counts["rows"] = len(pool)
+    for ai, a in enumerate(real):
+        k = by_kind.setdefault(a["kind"], {"found": 0, "missed": 0})
+        label = f"{a['who']} {a['kind']} {a.get('total') if a.get('total') is not None else ''}".strip()
+        if ai not in matched:
+            counts["missed"] += 1; k["missed"] += 1
+            items.append(("missed", a["t"], label + (f" ({a['note']})" if a.get("note") else "")))
+            continue
+        counts["found"] += 1; k["found"] += 1
+        r = pool[matched[ai]]
+        if _same_person(r, a["who"], characters) is False:
+            counts["wrong who"] += 1
+            items.append(("wrong who", a["t"], f"{label}: row says {r.get('player') or r.get('character') or 'nobody'}"))
+        if a["kind"] in D20_KINDS and row_kind(r) != a["kind"]:
+            cls = "kind not known" if row_kind(r) in ("unknown", "dc") else "wrong kind"
+            counts[cls] += 1
+            items.append((cls, a["t"], f"{label}: row says {row_kind(r)}"))
+        if a.get("total") is not None and row_total(r) is not None and row_total(r) != a["total"]:
+            counts["wrong total"] += 1
+            items.append(("wrong total", a["t"], f"{label}: row says {row_total(r)}"))
+        if a.get("outcome") in ("pass", "fail"):
+            if not r.get("outcome"):
+                counts["pass/fail missing"] += 1
+                items.append(("pass/fail missing", a["t"], f"{label}: should be {a['outcome']}"))
+            elif r.get("outcome") != a["outcome"]:
+                counts["pass/fail wrong"] += 1
+                items.append(("pass/fail wrong", a["t"], f"{label}: row says {r.get('outcome')}, should be {a['outcome']}"))
+    for ri, r in enumerate(pool):
+        if ri in used:
+            continue
+        t = float(r.get("start") or 0)
+        text = f"{row_kind(r)} {row_total(r) if row_total(r) is not None else ''} said '{str((r.get('result') or {}).get('said') or '')[:30]}'"
+        if rejected(r):
+            counts["not a roll (you rejected)"] += 1
+            items.append(("not a roll (you rejected)", t, text)); continue
+        twin = _twin(r, pool, used)
+        damage_answer = next((a for ai, a in enumerate(real) if ai in matched and answer_family(a["kind"]) == "damage"
+                              and 0 <= a["t"] - t <= DICE_BEFORE), None)
+        if any(_distance(r, a) <= NEAR for a in npc):
+            counts["NPC roll"] += 1
+            items.append(("NPC roll", t, text))
+        elif not (r.get("result") or {}).get("said") and row_total(r) is None:
+            counts["ask, no number said"] += 1
+            items.append(("ask, no number said", t, text))
+        elif (row_family(r) == "d20" and damage_answer is not None
+              and (twin is None or row_total(twin) != row_total(r))):
+            counts["damage piece read as a d20 roll"] += 1
+            items.append(("damage piece read as a d20 roll", t, text + f" (part of the damage at {damage_answer['t']:.0f} s)"))
+        elif twin is not None:
+            counts["duplicate"] += 1
+            items.append(("duplicate", t, text + f" (same roll as the row at {float(twin.get('start') or 0):.0f} s)"))
+        else:
+            counts["not a roll"] += 1
+            items.append(("not a roll", t, text))
+    items.sort(key=lambda x: x[1])
+    return {"counts": counts, "by_kind": by_kind, "items": items}
+
+
+def fmt(seconds):
+    s = int(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"

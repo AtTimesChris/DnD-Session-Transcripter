@@ -16,7 +16,7 @@ from .range_dialogs import _RowPlayback
 from .column_order import arrange
 from .roll_finder import (bladesong_said, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
-                          critical_said, notable_moments, context_lines, DM_ROW)
+                          critical_said, notable_moments, context_lines, line_key, DM_ROW)
 from .theme import tone   # v2.46.1: shared colours
 
 # v2.44: Used (the weapon or spell, which you can set) and Line (the line's number in the editor) added at the end
@@ -71,6 +71,7 @@ class RollContext:
     data() -> {'events', 'segments', 'taken'}; who(sid); role(sid); lookup(sid) -> (character, summary, note);
     sheet_for(character) -> (summary, note); people() -> [names for the Who lists];
     overrides() -> {(key, field): value}; set_override(key, field, value); save_log(rows);
+    copy_override(old_key, new_key, field) (optional, v2.52: keep a choice under its row's new key as well);
     apply_texts({edit_id: text}, speakers={edit_id: sid}) -> int; speakers() -> [(sid, label)];
     play(start, end); pause() -> bool; go_to(edit_id); edit_players() -> bool."""
 
@@ -215,7 +216,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if hasattr(self, "banner"):
             self.banner.hide()
         d = self.ctx.data()
-        self.overrides = self.ctx.overrides()
+        self._raw_overrides = dict(self.ctx.overrides())   # as saved (v2.52: rows read them through _alias)
+        self.overrides = dict(self._raw_overrides)
+        self._old_of, self._aliased = {}, set()
         self.events, self.segments, self.taken = d["events"], d["segments"], d["taken"]
         self.events = sorted(list(self.events) + self._added_events(), key=lambda e: e["start"])
         current = self.kind.currentData()
@@ -226,8 +229,44 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self.kind.setCurrentIndex(self.kind.findData(current))
         self.kind.blockSignals(False)
         self.all_rows = self._build_rows()
+        self._keep_under_new_keys()
         self._fill()
         self._save_log()
+
+    def _alias(self, new, old, by_old):
+        """v2.52: the key a row uses. Choices saved under the old key are copied in memory to the new one (nothing is
+        written), unless the new key has its own. Returns old when the line has no id."""
+        if not new:
+            return old
+        raw = getattr(self, "_raw_overrides", self.overrides)
+        if not hasattr(self, "_old_of"):
+            self._old_of, self._aliased = {}, set()
+        self._old_of[new] = old
+        for field, value in by_old.get(old, ()):
+            if (new, field) not in raw:
+                self.overrides[(new, field)] = value
+                self._aliased.add((new, field))
+        return new
+
+    def _keep_under_new_keys(self):
+        """v2.52: a choice found under a row's old key is copied to the row's new key (the old one is kept), so it stays
+        with the row when the roll is later found at another time or as another kind."""
+        copy = getattr(self.ctx, "copy_override", None)
+        if copy is None:
+            return
+        for new, field in sorted(getattr(self, "_aliased", ())):
+            if field != "added":
+                copy(self._old_of[new], new, field)
+        self._raw_overrides.update({k: self.overrides[k] for k in self._aliased})
+        self._aliased = set()
+
+    def _set_choice(self, key, field, value):
+        """v2.52: save a choice under the row's key. Clearing it also clears the same choice under the row's older key,
+        or the old one would show again. Nothing else is changed."""
+        self.ctx.set_override(key, field, value)
+        old = getattr(self, "_old_of", {}).get(key)
+        if not value and old and (old, field) in getattr(self, "_raw_overrides", {}):
+            self.ctx.set_override(old, field, "")
 
     def _added_events(self):
         """v2.46: rolls you added with Add roll here… (kept as choices under the key "added|n")."""
@@ -336,21 +375,30 @@ class RollFinderDialog(QDialog, _RowPlayback):
             except Exception:
                 self.spells = {}
         out = []
+        by_old = {}
+        for (k, f), v in getattr(self, "_raw_overrides", self.overrides).items():
+            by_old.setdefault(k, []).append((f, v))
         for e0 in self.events:
+            results = list(e0["results"])
+            if e0["check"][0] == "dm_attack" and not any(r.get("kind") == "d20" for r in results):
+                results = [None] + results   # the attack itself, even when no number was said
+            results = results or [None]
+            # v2.52: each row's key is tied to the line its number was said on (line_key); a choice saved under the
+            # older key (roll_key: the roll's time and kind) is still read when the new key has none
+            # a roll you added (Add roll here) keeps its own key: it is already tied to its "added|n" choice
+            keys = [self._alias(None if e0.get("added_key") else line_key(e0, results, i), roll_key(e0, i), by_old)
+                    for i in range(len(results))]
+            key0 = keys[0]
             # v2.44: "Asked for" you set (kept under the roll's first key), used for the sheet and the stats
-            set_check = self.overrides.get((roll_key(e0, 0), "check"))
+            set_check = self.overrides.get((key0, "check"))
             new_check = check_from_label(set_check) if set_check and e0["check"][0] != "dm_attack" else None
             e = dict(e0, check=new_check, check_set=True) if new_check else e0
-            used = self.overrides.get((roll_key(e0, 0), "used"), "")
+            used = self.overrides.get((key0, "used"), "")
             auto, evidence, _eid = detect_outcome(e, self.segments)
             adv_auto, adv_evidence = detect_advantage(e)
             dm_attack = e["check"][0] == "dm_attack"
-            results = list(e["results"])
-            if dm_attack and not any(r.get("kind") == "d20" for r in results):
-                results = [None] + results   # the attack itself, even when no number was said
-            results = results or [None]
             for i, r in enumerate(results):
-                key = roll_key(e0, i)
+                key = keys[i]
                 # v2.50.1: Asked for / Used set on a row under the first one change that row only (they changed the whole
                 # roll). On the first row they still apply to the whole roll.
                 own = check_from_label(self.overrides.get((key, "check"), "")) if i and not dm_attack else None
@@ -414,7 +462,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 if e.get("added_key"):
                     odd = "; ".join(p for p in ("added by you" + (f": {e['added_note']}" if e.get("added_note") else ""), odd) if p)
                 outcome = self.overrides.get((key, "outcome"), row_auto if kind == "roll" else "")
-                out.append({"type": "roll", "key": key, "key0": roll_key(e0, 0), "event": e, "result": r, "summary": summary,
+                out.append({"type": "roll", "key": key, "key0": key0, "key_old": roll_key(e0, i), "event": e, "result": r, "summary": summary,
                             "check": row_e["check"], "check_set": bool(row_e.get("check_set")), "used": row_used, "flags": [], "sid": sid if not (who_override or name) else "",
                             "player": player, "character": character, "info": info, "odd": odd, "info_only": info_only, "sheet_note": note, "kind": kind,
                             "dm_attack": dm_attack, "outcome": outcome or "", "auto": row_auto or "", "evidence": row_evidence,
@@ -810,7 +858,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def _set_field(self, key, field, value):
         """v2.44: Asked for / Used you set: kept, then the rows are worked out again."""
-        self.ctx.set_override(key, field, value)
+        self._set_choice(key, field, value)
         self._reload()
 
     def _fit_columns(self):
@@ -948,18 +996,25 @@ class RollFinderDialog(QDialog, _RowPlayback):
         by_key = {}
         for x in getattr(self, "all_rows", []):
             by_key.setdefault(x["key"], x)
+            if x.get("key_old"):
+                by_key.setdefault(x["key_old"], x)   # v2.52: a choice saved under the older key still has its row
+        raw = getattr(self, "_raw_overrides", self.overrides)
+        line_times = {s.get("_edit_id"): float(s["start"]) for s in getattr(self, "segments", []) if s.get("_edit_id")}
         items = []
-        for (key, field), value in self.overrides.items():
+        for (key, field), value in raw.items():
             if field == "reason":
                 continue
             x = by_key.get(key)
+            if x is not None and key != x["key"] and (x["key"], field) in raw:
+                continue   # the row's own (newer) choice replaces this older one
             if field == "added":
                 x = next((y for y in self.all_rows if y.get("type") == "roll" and y["event"].get("added_key") == key), None)
-            item = {"key": key, "field": field, "value": value, "row": x, "when": times.get((key, field), "")}
+            item = {"key": key, "field": field, "value": value, "row": x, "when": times.get((key, field), ""),
+                    "t": x["start"] if x else _key_time(key, line_times)}
             if x is None and field != "added" and not key.startswith("ac|"):
                 # v2.50: the roll is found differently now (2:57:23's damage is now under the 2:56:39 attack), so this
                 # choice no longer applies to any row: offer the row now at that time
-                t = _key_time(key)
+                t = _key_time(key, line_times)
                 near = sorted((y for y in self.all_rows if y.get("type") == "roll" and abs(y["start"] - t) <= 30),
                               key=lambda y: abs(y["start"] - t))
                 if near:
@@ -979,9 +1034,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 self._reload()
             return
         for key, field in undo:
-            self.ctx.set_override(key, field, "")
+            self._set_choice(key, field, "")
             if field == "outcome":
-                self.ctx.set_override(key, "reason", "")
+                self._set_choice(key, "reason", "")
         self._reload()
 
     def _toggle_row(self, r):
@@ -997,8 +1052,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             old = next((x.get("reason", "") for x in self.all_rows if x["key"] == key), "")
             reason, ok = QInputDialog.getText(self, "No roll", "Why was there no roll? (optional, e.g. \"Sam didn't call it\")", text=old)
             reason = reason.strip() if ok else old
-        self.ctx.set_override(key, "outcome", value)
-        self.ctx.set_override(key, "reason", reason if value == "none" else "")
+        self._set_choice(key, "outcome", value)
+        self._set_choice(key, "reason", reason if value == "none" else "")
         self.overrides = self.ctx.overrides()
         for x in self.all_rows:
             if x["key"] == key:
@@ -1007,7 +1062,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._save_log()
 
     def _set_adv(self, key, value):
-        self.ctx.set_override(key, "adv", value or "-")   # "-" keeps "none" apart from "not set by you"
+        self._set_choice(key, "adv", value or "-")   # "-" keeps "none" apart from "not set by you"
         self.overrides = self.ctx.overrides()
         for x in self.all_rows:
             if x["key"] == key:
@@ -1015,7 +1070,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._save_log()
 
     def _set_who(self, key, text):
-        self.ctx.set_override(key, "who", text.strip())
+        self._set_choice(key, "who", text.strip())
         self.overrides = self.ctx.overrides()
         for x in self.all_rows:
             if x["key"] == key:
@@ -1391,7 +1446,7 @@ class YourChangesDialog(QDialog):
     def __init__(self, items, fmt_time, parent=None):
         super().__init__(parent)
         import json
-        self.items = sorted(items, key=lambda i: (i["when"] or "", -_key_time(i["key"])), reverse=True)
+        self.items = sorted(items, key=lambda i: (i["when"] or "", -i.get("t", _key_time(i["key"]))), reverse=True)
         self.setWindowTitle(f"Your changes ({len(items)})")
         self.resize(1100, 520)
         lay = QVBoxLayout(self)
@@ -1425,7 +1480,7 @@ class YourChangesDialog(QDialog):
             when = str(it["when"] or "")[:19].replace("T", " ")
             said = (x["result"] or {}).get("text") if x and x.get("type") == "roll" and x.get("result") else (
                 (x["event"]["ask_text"] if x and x.get("type") == "roll" else (x or {}).get("taken", {}).get("text", "")) if x else "")
-            start = x["start"] if x else _key_time(it["key"])
+            start = x["start"] if x else it.get("t", _key_time(it["key"]))
             if x is None and it.get("move_row"):
                 y = it["move_row"]
                 said = (f"⚠ no row has this choice now: the roll is found differently. Re-attach puts it on the row at "
@@ -1470,9 +1525,13 @@ class YourChangesDialog(QDialog):
         return self._moved
 
 
-def _key_time(key):
+def _key_time(key, line_times=None):
+    """The time a choice's key points at. v2.52: "line:<edit_id>|n" keys take their line's start (line_times)."""
+    key = str(key)
+    if key.startswith("line:"):
+        return float((line_times or {}).get(key[5:].split("|")[0], 0.0))
     try:
-        return float(str(key).split("|")[1] if str(key).startswith("taken|") else str(key).split("|")[0])
+        return float(key.split("|")[1] if key.startswith("taken|") else key.split("|")[0])
     except (ValueError, IndexError):
         return 0.0
 

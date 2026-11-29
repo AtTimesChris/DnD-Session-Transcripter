@@ -2090,6 +2090,7 @@ class TranscriptEditor(QDialog):
                         spells=lambda: spells_from_books(self.name_db.reference_texts(self.campaign_id)) if hasattr(self.name_db,"reference_texts") else {},
                         overrides=lambda: self.name_db.roll_overrides(run_id),
                         set_override=lambda key,field,value: self.name_db.set_roll_override(run_id,key,field,value),
+                        copy_override=(lambda old,new,field: self.name_db.copy_roll_override(run_id,old,new,field)) if hasattr(self.name_db,"copy_roll_override") else None,
                         override_times=lambda: self.name_db.roll_override_times(run_id) if hasattr(self.name_db,"roll_override_times") else {},
                         edit_line=self._edit_line_from_roll_finder,
                         save_log=lambda rows: self.name_db.save_roll_log(run_id,rows),

@@ -113,3 +113,64 @@ def split_by_parts(seg, texts, words=None):
         out.append(first)
     out.append(rest)
     return out
+
+
+AMBIGUOUS = "?"   # v2.51: resolve_with_codes puts (AMBIGUOUS, code) where an initial fits several people
+
+
+def _initials(text):
+    return [w[0] for w in re.findall(r"[^\W\d_]+", str(text or ""))]
+
+
+def initials_lookup(people):
+    """v2.51: {code casefolded: {person: speaker id}} for initials in {name} markup ({S} for Sam, {DM}).
+    people: [{"sid", "player", "nicknames" (list), "character", "role", "lines"}]. A person is a player (or, with no
+    player, the speaker id), so one person on two speaker ids counts once: the id with the most lines is used.
+    Codes: the first letter of the player, of each nickname and of each word of the character; the character's
+    initials together ("KD" for a two-word name); "DM" for the DM."""
+    best = {}
+    for p in people:
+        key = (p.get("player") or "").strip().casefold() or p["sid"]
+        if key not in best or p.get("lines", 0) > best[key].get("lines", 0):
+            best[key] = dict(p, _codes=set(best.get(key, {}).get("_codes", set())))
+        codes = best[key]["_codes"]
+        words = [p.get("player")] + list(p.get("nicknames") or [])
+        for w in words:
+            first = _initials(w)[:1]
+            codes.update(first)
+        char = _initials(p.get("character"))
+        codes.update(char)
+        if len(char) > 1:
+            codes.add("".join(char))
+        if (p.get("role") or "") == "DM":
+            codes.add("DM")
+    out = {}
+    for key, p in best.items():
+        for code in p["_codes"]:
+            out.setdefault(code.casefold(), {})[key] = p["sid"]
+    return out
+
+
+def resolve_with_codes(parts, lookup, codes):
+    """v2.51: like resolve, then initials. A full name wins ({Jem} is the player Jem, not a J initial). An initial that
+    fits one person gives that person's speaker id; one that fits several gives (AMBIGUOUS, code); none: unknown.
+    -> (speaker ids per part, [unknown names], {code: [speaker id choices]})."""
+    sids, unknown, ambiguous = [], [], {}
+    for name, _text in parts:
+        if not name:
+            sids.append(None)
+            continue
+        key = name.casefold().strip()
+        if key in lookup:
+            sids.append(lookup[key])
+            continue
+        fits = codes.get(key) or {}
+        if len(set(fits.values())) == 1:
+            sids.append(next(iter(fits.values())))
+        elif fits:
+            ambiguous[key] = sorted(set(fits.values()))
+            sids.append((AMBIGUOUS, key))
+        else:
+            unknown.append(name)
+            sids.append(None)
+    return sids, unknown, ambiguous

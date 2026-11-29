@@ -292,3 +292,45 @@ def edit_report(run, max_items=40):
 def _hms(seconds):
     s = int(max(0, seconds))
     return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+
+class HeardWords:
+    """v2.51: Whisper's original words in time order (midpoints and words), built once for many words_as_heard calls."""
+    def __init__(self, pairs):
+        pairs = sorted(pairs, key=lambda x: x[0])
+        self.mids = [m for m, _w in pairs]
+        self.words = [w for _m, w in pairs]
+
+
+def heard_words_index(raw_segments):
+    """v2.51: HeardWords from a version's raw Whisper segments. Segments without word timings share their time out
+    evenly over their words."""
+    out = []
+    for seg in raw_segments or []:
+        words = seg.get("words") or []
+        if words:
+            for w in words:
+                try:
+                    mid = (float(w["start"]) + float(w["end"])) / 2
+                except (KeyError, TypeError, ValueError):
+                    continue
+                out += [(mid, t) for t in _words(w.get("word", ""))]
+        else:
+            toks = _words(seg.get("text", ""))
+            a, b = float(seg.get("start", 0) or 0), float(seg.get("end", 0) or 0)
+            step = (b - a) / max(1, len(toks))
+            out += [(a + step * (i + 0.5), t) for i, t in enumerate(toks)]
+    return HeardWords(out)
+
+
+def words_as_heard(seg, heard, slack=0.05):
+    """v2.51: True when the line's words (lower case, punctuation ignored) are exactly Whisper's words whose midpoints
+    fall inside the line's times: nobody corrected them. False for an empty line or one Whisper heard nothing in."""
+    import bisect
+    mine = _words(seg.get("text", ""))
+    if not mine:
+        return False
+    a, b = float(seg.get("start", 0)) - slack, float(seg.get("end", 0)) + slack
+    lo, hi = bisect.bisect_left(heard.mids, a), bisect.bisect_right(heard.mids, b)
+    return heard.words[lo:hi] == mine

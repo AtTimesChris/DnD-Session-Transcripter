@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTable
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
 from .run_import import possible_duplicates
 from .quality import looks_repetitive
-from .compare_logic import split_sentence_candidates, split_context_indexes
+from .compare_logic import split_sentence_candidates, split_context_indexes, heard_words_index, words_as_heard
 from .media import LISTEN_OPTIONS, listening_cache_path, listening_command
 from .name_review import NameIndex, lowercase_vocabulary, apply_to_text
 from .theme import tone   # v2.46.1: shared colours
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QProgressBar, QApplication
 # worked (Witchlight 07: 49 ms a page with 300 built rows, 1.2 s with 2,100).
 MAX_BUILT_ROWS = 240
 KEEP_BUILT_ROWS = 160
+SHORT_LINE_SECONDS = 1.5   # v2.51: most speaker mistakes are on lines shorter than this (measured on reviewed sessions)
 REVIEWED_TINT = "QPlainTextEdit{background-color: rgba(88,166,255,0.13);}"   # v2.47: faint blue, readable on light and dark
 
 def fmt_time(seconds):
@@ -276,6 +277,17 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.addItem("⚠ Possible duplicates", "dupes")
         self.speaker_filter.addItem("⚠ Repeating text (possible Whisper loop)", "loops")
         self.speaker_filter.addItem("⚠ Possible split sentences (same speaker, with context rows)", "split")
+        # v2.51: short lines first (most wrong speakers are there), and Reviewed lines whose words nobody corrected
+        self.speaker_filter.addItem(f"⚠ Short lines not yet Reviewed (under {SHORT_LINE_SECONDS:g} s)", "short")
+        self.speaker_filter.addItem("⚠ Reviewed, words as Whisper heard them", "heard")
+        self.speaker_filter.setItemData(self.speaker_filter.findData("short"),
+            "Lines shorter than 1.5 seconds that are not Reviewed yet. Most wrong speakers are on short lines. "
+            "Ctrl+J and Ctrl+Enter walk only these while this is chosen.", Qt.ToolTipRole)
+        self.speaker_filter.setItemData(self.speaker_filter.findData("heard"),
+            "Reviewed lines whose words are still exactly what Whisper heard (punctuation and capitals aside): the "
+            "speaker was checked, the words may not have been. A line whose words were already right stays in this list.",
+            Qt.ToolTipRole)
+        self._fixed_filters=self.speaker_filter.count()
         self.speaker_filter.currentIndexChanged.connect(self.apply_speaker_filter)
         filter_row.addWidget(self.speaker_filter)
         self.undo_btn=QPushButton("↶ Undo"); self.redo_btn=QPushButton("↷ Redo"); self.find_toggle_btn=QPushButton("🔍 Find / replace"); self.next_unreviewed_btn=QPushButton("Next unreviewed ▶")
@@ -305,7 +317,9 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+Space",self.toggle_play_segment),("Alt+Left",self.play_previous_segment),("Alt+Right",self.play_next_segment),
                         ("Ctrl+Return",self.review_and_next),("Ctrl+Enter",self.review_and_next),("F1",self.show_shortcuts),
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
-                        (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1))):
+                        (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)))+tuple(
+                        # v2.51: Alt+0 … Alt+9 set the selected line to Speaker 00 … 09 and tick Reviewed
+                        (f"Alt+{n}",lambda n=n: self.set_speaker_by_number(n)) for n in range(10)):
             QShortcut(QKeySequence(keys),self,activated=fn)
         self.play_segment_btn.setToolTip("Play the selected segment (Ctrl+Space plays or pauses it)")
         self.play_previous_btn.setToolTip("Select and play the segment before (Alt+←; Alt+→ for the one after)")
@@ -391,7 +405,7 @@ class TranscriptEditor(QDialog):
                   "Reset…":"Reset speaker assignments","Restore raw":"Restore the original Whisper transcript",
                   "Correct names…":"Find possible misspelled campaign names and fix the ones you tick (nothing changes until you apply; Reviewed segments are never changed)",
                   "Re-transcribe range…":"Run Whisper again on the selected rows' time range (or a range you type), then compare row by row and pick what to use. Reviewed segments are always kept.",
-                  "Split at | …":"Split lines where people talk over each other. Type | where a new speaker starts and {name} for who said it, e.g. {Sam} Okay! | {Alex} Yay! | {Kit} Let's go. The name can be a player, nickname or character. Shows what will change first; lines given a name are marked Reviewed. Ctrl+Z undoes it.",
+                  "Split at | …":"Split lines where people talk over each other. Type | where a new speaker starts and {name} for who said it, e.g. {Sam} Okay! | {Alex} Yay! | {Kit} Let's go. The name can be a player, nickname or character, or just an initial ({S} for Sam, {DM}); when an initial fits two people you are asked which. Shows what will change first; lines given a name are marked Reviewed. Ctrl+Z undoes it.",
                   "Alternatives…":"Re-transcribe the selected rows' stretch (up to 2 minutes) three ways: a more careful search (beam size 10), with your campaign names as a prompt, and looser (a little randomness, quieter speech kept). Shows the versions side by side; the one you pick opens in the compare window. Reviewed segments are always kept.",
                   "Roll finder…":"Find the checks asked for in this session and what people said they rolled, next to the bonus on their character's D&D Beyond snapshot. Read-only.",
                   "Suggested ranges…":"List places where Whisper may have missed or garbled speech (gaps with sound, repeated text, low confidence, very long segments), listen to them and re-transcribe the ones you choose. Nothing changes from the list itself."}
@@ -837,7 +851,7 @@ class TranscriptEditor(QDialog):
     def _refresh_filter_speakers(self):
         current=self.speaker_filter.currentData() if hasattr(self,"speaker_filter") else "all"
         self.speaker_filter.blockSignals(True)
-        while self.speaker_filter.count()>9:self.speaker_filter.removeItem(9)
+        while self.speaker_filter.count()>self._fixed_filters:self.speaker_filter.removeItem(self._fixed_filters)
         for sid in self._speaker_ids(): self.speaker_filter.addItem(self._speaker_label(sid),sid)
         idx=self.speaker_filter.findData(current); self.speaker_filter.setCurrentIndex(max(0,idx))
         self.speaker_filter.blockSignals(False)
@@ -1349,16 +1363,47 @@ class TranscriptEditor(QDialog):
         if len(dms)==1: cands.setdefault("dm",set()).add(dms[0])
         return {k:max(v,key=lambda sid:(counts.get(sid,0),sid)) for k,v in cands.items()}
 
+    def _speaker_people(self):
+        """v2.51: one entry per speaker id for initials in {name} markup (markup_split.initials_lookup)."""
+        pc=self.name_db.player_characters(self.campaign_id) if (self.name_db is not None and self.campaign_id and hasattr(self.name_db,"player_characters")) else {}
+        counts={}
+        for x in self.segments: counts[x.get('speaker_id') or ""]=counts.get(x.get('speaker_id') or "",0)+1
+        people=[]
+        for sid,m in self.speaker_map.items():
+            if str(sid).startswith("_") or not isinstance(m,dict): continue
+            player=(m.get("player") or "").strip()
+            people.append({"sid":sid,"player":player,"role":m.get("role") or "","lines":counts.get(sid,0),
+                           "nicknames":[x.strip() for x in str(m.get("player_nicknames") or "").split(",") if x.strip()],
+                           "character":(m.get("character") or "").strip() or (pc.get(player,"") if player else "")})
+        return people
+
+    def _person_label(self,sid):
+        m=self.speaker_map.get(sid,{}) if isinstance(self.speaker_map.get(sid),dict) else {}
+        player=(m.get("player") or "").strip(); character=(m.get("character") or "").strip()
+        if player and character: return f"{player} ({character})"
+        return player or character or self._speaker_label(sid)
+
     def _markup_plan(self,items):
-        """items: [(edit_id, text)] -> ([(edit_id, parts, sids)], [unknown names]) for the lines that have markup."""
-        from .markup_split import parse_markup, resolve
-        lookup=self._speaker_lookup(); plan=[]; unknown=[]
+        """items: [(edit_id, text)] -> ([(edit_id, parts, sids)], [unknown names]) for the lines that have markup.
+        v2.51: initials work too ({S}, {DM}); one that fits several people is asked once (a short list). Returns
+        (None, []) when that question is cancelled."""
+        from .markup_split import parse_markup, resolve_with_codes, initials_lookup, AMBIGUOUS
+        lookup=self._speaker_lookup(); codes=initials_lookup(self._speaker_people()); plan=[]; unknown=[]; ambiguous={}
         for edit_id,text in items:
             parts=parse_markup(text)
             if not parts: continue
-            sids,bad=resolve(parts,lookup); unknown+=bad
+            sids,bad,amb=resolve_with_codes(parts,lookup,codes); unknown+=bad; ambiguous.update(amb)
             plan.append((edit_id,parts,sids))
-        return plan,sorted(set(unknown),key=str.casefold)
+        unknown=sorted(set(unknown),key=str.casefold)
+        if ambiguous and not unknown:
+            chosen={}
+            for code,choices in sorted(ambiguous.items()):
+                labels=[self._person_label(sid) for sid in choices]
+                label,ok=QInputDialog.getItem(self,"Split at |",f"{{{code.upper()}}} could be more than one person. Who is it?",labels,0,False)
+                if not ok: return None,[]
+                chosen[code]=choices[labels.index(label)]
+            plan=[(e,parts,[chosen[x[1]] if isinstance(x,tuple) and x[0]==AMBIGUOUS else x for x in sids]) for e,parts,sids in plan]
+        return plan,unknown
 
     def _apply_markup_rows(self,plan):
         """Replace each planned line by its parts (the first keeps the line's id). Returns the number of lines added."""
@@ -1424,6 +1469,7 @@ class TranscriptEditor(QDialog):
         rows=range(self.table.rowCount()) if only is None else [r for r in (self._row_for_edit_id(e) for e in only) if r>=0]
         items=[(self._row_edit_id(r),self._row_text(r)) for r in rows]
         plan,unknown=self._markup_plan(items)
+        if plan is None: return   # v2.51: who an initial is was not chosen; nothing changed
         if not plan:
             QMessageBox.information(self,"Split at |","No line has | or {name} in it.\n\nType | where a new speaker starts and {name} for who said it, "
                                     "for example:\n{Sam} Okay, oh my God! | {Alex} Yay! | {Kit} Let's go."); return
@@ -2005,6 +2051,8 @@ class TranscriptEditor(QDialog):
             return {"events":events,"segments":rows,"taken":taken}
         def apply_texts(changes,speakers=None):
             plan,unknown=self._markup_plan(list(changes.items()))
+            if plan is None:
+                raise ValueError("No one was chosen for an initial in {…}. Nothing was changed.")
             if unknown:
                 raise ValueError("These names are not a player, nickname, character or speaker in this transcript: "+", ".join(unknown)
                                  +". Correct them (or add the nickname in the Speaker-to-player mapping). Nothing was changed.")
@@ -2261,9 +2309,37 @@ class TranscriptEditor(QDialog):
             box.setChecked(True); self._undo_capture()   # its own undo step, even when pressed quickly in a row
         self.jump_unreviewed()
 
+    def _numbered_speakers(self):
+        """v2.51: [(n, speaker id)] for the speakers Alt+n sets: SPEAKER_00 … SPEAKER_09 that are in this transcript."""
+        ids=set(self._speaker_ids())
+        return [(n,f"SPEAKER_{n:02d}") for n in range(10) if f"SPEAKER_{n:02d}" in ids]
+
+    def set_speaker_by_number(self,n):
+        """v2.51 (Alt+0 … Alt+9): set the selected line to Speaker 0n and tick Reviewed; stay on the line."""
+        row=self._selected_row()
+        if row<0 or self.table.isRowHidden(row):
+            self._notify("Select a line first."); return
+        sid=f"SPEAKER_{int(n):02d}"
+        if sid not in self._speaker_ids():
+            self._notify(f"There is no Speaker {int(n):02d} in this transcript."); return
+        combo=self._cw(row,2); box=self._cw(row,4)
+        if combo is None or box is None: return
+        index=combo.findData(sid)
+        if index<0: return
+        if combo.currentIndex()!=index:
+            combo.setCurrentIndex(index)   # _speaker_changed ticks Reviewed; the draft save records it (Ctrl+Z undoes)
+        if not box.isChecked():
+            box.setChecked(True)
+        self._undo_capture()   # its own undo step, even when pressed quickly on several lines
+        self._notify(f"{self._speaker_label(sid)}, Reviewed")
+
     def show_shortcuts(self):
         """v2.46.1 (F1): every keyboard shortcut of the editor in one small window."""
-        rows=[("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
+        numbered=self._numbered_speakers()
+        keys=" · ".join(f"Alt+{n} = {self._speaker_label(sid)}" for n,sid in numbered) or "no Speaker 00 … 09 here"
+        rows=[("Alt+0 … Alt+9",f"Set the selected line's speaker and tick Reviewed (stays on the line). Here: {keys}. "
+                               "Speakers numbered 10 and above have no key."),
+              ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
               ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),("F1","This list")]
@@ -2332,6 +2408,7 @@ class TranscriptEditor(QDialog):
         mode=self.speaker_filter.currentData()
         flagged=self._duplicate_sets()[0] if mode=="dupes" else set()
         if mode=="split": flagged=self._split_sets()
+        heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
             mapping=self.speaker_map.get(sid,{})
@@ -2345,6 +2422,12 @@ class TranscriptEditor(QDialog):
             elif mode=="dupes": visible=self._row_edit_id(row) in flagged
             elif mode=="loops": visible=looks_repetitive(self._row_text(row))
             elif mode=="split": visible=self._row_edit_id(row) in flagged
+            elif mode=="short":
+                seg=self._row_segment(row)
+                visible=not seg["speaker_confirmed"] and seg["end"]-seg["start"]<SHORT_LINE_SECONDS
+            elif mode=="heard":
+                seg=self._row_segment(row)
+                visible=seg["speaker_confirmed"] and words_as_heard(seg,heard)
             else: visible=(sid==mode)
             self.table.setRowHidden(row,not visible)
         self._schedule_visible_rows()

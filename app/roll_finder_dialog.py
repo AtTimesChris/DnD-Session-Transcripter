@@ -16,13 +16,19 @@ from .range_dialogs import _RowPlayback
 from .column_order import arrange
 from .roll_finder import (bladesong_said, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
-                          critical_said, notable_moments, context_lines, line_key, DM_ROW)
+                          critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW)
 from .theme import tone   # v2.46.1: shared colours
 
 # v2.44: Used (the weapon or spell, which you can set) and Line (the line's number in the editor) added at the end
 COLS = ["Time", "Asked for", "Asked by", "Who", "What was said", "Read as", "Sheet", "Note", "Adv / Dis", "Pass / fail", "Listen",
-        "Used", "Line"]
-C_TIME, C_CHECK, C_ASKER, C_WHO, C_SAID, C_READ, C_SHEET, C_NOTE, C_ADV, C_OUT, C_PLAY, C_USED, C_LINE = range(len(COLS))
+        "Used", "Line", "Target / by", "Result"]
+C_TIME, C_CHECK, C_ASKER, C_WHO, C_SAID, C_READ, C_SHEET, C_NOTE, C_ADV, C_OUT, C_PLAY, C_USED, C_LINE, C_TARGET, C_EFFECT = range(len(COLS))
+# v2.53: what Target / by means on each kind of row, and the Result choices
+TARGET_TIP = ("Target / by:\n• a player's attack or damage: what they hit\n• a DM attack and its damage: which creature attacked "
+              "(Who is the character attacked)\n• Damage taken: what it came from\nGrey = suggested from a name said: pick it from "
+              "the list to keep it. Set on the first row of a roll, it applies to the rows under it.")
+PLAYER_EFFECTS = [("", ""), ("Killed it", "killed")]
+DM_EFFECTS = [("", ""), ("Went down", "down"), ("Died", "died")]
 ADV = [("Normal", ""), ("Advantage", "adv"), ("Disadvantage", "dis"), ("Both (straight)", "both")]   # v2.44: "Normal" when nothing was said
 DAMAGE_OUTCOMES = [("Count", ""), ("Ignore this number", "ignore")]
 FLAG = "⚑ "   # v2.44: something for you to check; never acted on by itself
@@ -71,6 +77,7 @@ class RollContext:
     data() -> {'events', 'segments', 'taken'}; who(sid); role(sid); lookup(sid) -> (character, summary, note);
     sheet_for(character) -> (summary, note); people() -> [names for the Who lists];
     overrides() -> {(key, field): value}; set_override(key, field, value); save_log(rows);
+    targets() (optional, v2.53: names offered under Target / by: the campaign's names);
     copy_override(old_key, new_key, field) (optional, v2.52: keep a choice under its row's new key as well);
     apply_texts({edit_id: text}, speakers={edit_id: sid}) -> int; speakers() -> [(sid, label)];
     play(start, end); pause() -> bool; go_to(edit_id); edit_players() -> bool."""
@@ -145,15 +152,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
         # v2.43: the other columns have set widths (Asked for / Read as / Sheet fitted and capped in _fit_columns), so a
         # long sheet note or a wide list no longer takes the width from "What was said" (which made rows very tall).
         # Drag a header edge to change one.
-        for c in (C_CHECK, C_READ, C_SHEET, C_NOTE, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED):
+        for c in (C_CHECK, C_READ, C_SHEET, C_NOTE, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT):
             h.setSectionResizeMode(c, QHeaderView.Interactive)
         h.setSectionResizeMode(C_LINE, QHeaderView.ResizeToContents)
-        for c, w in ((C_NOTE, 260), (C_WHO, 160), (C_ADV, 120), (C_OUT, 90), (C_PLAY, 50), (C_USED, 150), (C_CHECK, 150)):
+        for c, w in ((C_NOTE, 260), (C_WHO, 160), (C_ADV, 120), (C_OUT, 90), (C_PLAY, 50), (C_USED, 150), (C_CHECK, 150),
+                     (C_TARGET, 150), (C_EFFECT, 110)):
             self.table.setColumnWidth(c, w)
         h.setSectionResizeMode(C_SAID, QHeaderView.Stretch)
         # v2.42: the controls together on the right (only the on-screen order; drag headers to change it)
-        arrange(h, "roll_finder_v244", [C_TIME, C_LINE, C_CHECK, C_ASKER, C_SAID, C_READ, C_USED, C_SHEET, C_NOTE, C_WHO, C_ADV,
-                                        C_OUT, C_PLAY])
+        arrange(h, "roll_finder_v253", [C_TIME, C_LINE, C_CHECK, C_ASKER, C_SAID, C_READ, C_USED, C_SHEET, C_NOTE, C_WHO, C_TARGET,
+                                        C_ADV, C_OUT, C_EFFECT, C_PLAY])
+        self.table.horizontalHeaderItem(C_TARGET).setToolTip(TARGET_TIP)
+        self.table.horizontalHeaderItem(C_EFFECT).setToolTip("Result: Killed it (a player's killing blow on the target), or Went down / "
+                                                              "Died (the character in Who, on a DM attack or damage taken). Counted in "
+                                                              "the summaries only when you choose it.")
         self.table.setWordWrap(True)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -247,6 +259,92 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 self.overrides[(new, field)] = value
                 self._aliased.add((new, field))
         return new
+
+    def _combat_names(self):
+        """v2.53: the names offered under Target / by (the party, the campaign's names, names typed in this window) and
+        the ones a target is suggested from (not the party)."""
+        party = list(self.ctx.people())
+        try:
+            listed = list(self.ctx.targets()) if hasattr(self.ctx, "targets") else []
+        except Exception:
+            listed = []
+        typed = sorted({v for (k, f), v in self.overrides.items() if f == "target" and v})
+        names, seen = [], set()
+        for n in party + listed + typed:
+            if n and n.casefold() not in seen:
+                seen.add(n.casefold()); names.append(n)
+        self._target_names = names
+        low_party = {n.casefold() for n in party} | {n.split()[0].casefold() for n in party if n.split()}
+        enemies = {}
+        for n in listed + typed:
+            if not n or n.casefold() in low_party:
+                continue
+            enemies.setdefault(n, n)
+            first = n.split()[0]
+            if len(first) >= 4 and first.casefold() not in low_party:
+                enemies.setdefault(first, n)   # "Agdon" said for "Agdon Longscarf"
+        self._enemy_names = enemies
+        self._seg_starts = [float(x["start"]) for x in self.segments]
+
+    def _after_text(self, t, seconds=15.0):
+        import bisect
+        lo, hi = bisect.bisect_left(self._seg_starts, t), bisect.bisect_right(self._seg_starts, t + seconds)
+        return " ".join(str(x.get("text") or "") for x in self.segments[lo:hi])
+
+    def _combat_fields(self, key, key0, e, r, side):
+        """v2.53: (target, suggested target, result, suggested result) for a row. Yours come first; Target / by set on the
+        roll's first row applies to its other rows."""
+        vs = self.overrides.get((key, "target")) or (self.overrides.get((key0, "target")) if key != key0 else "") or ""
+        effect = self.overrides.get((key, "effect"), "") if side else ""
+        vs_suggest = ""
+        if not vs and side:
+            words = " ".join(str(x or "") for x in ((r or {}).get("text"), e.get("ask_text")))   # the row's own lines only
+            vs_suggest = named(words, getattr(self, "_enemy_names", {}))
+        effect_suggest = ""
+        if side and not effect:
+            end = float((r or {}).get("end") or e.get("end") or 0)
+            effect_suggest = combat_effect(((r or {}).get("text") or "") + " " + self._after_text(end), side) or ""
+        return vs, vs_suggest, effect, effect_suggest
+
+    @staticmethod
+    def _one_suggestion_per_roll(rows, window=30.0):
+        """v2.53: the same Result suggested on an attack and on its damage (or a damage total said twice) is one kill or
+        one fall: only the last of those rows keeps the suggestion, and none does once you set a Result there."""
+        def person(y):
+            return y.get("target") if y["type"] == "taken" else (y.get("character") or y.get("player") or "")
+        for i, y in enumerate(rows):
+            if not y.get("effect_suggest"):
+                continue
+            near = [z for z in rows[i + 1:] if z.get("side") == y.get("side") and person(z) == person(y)
+                    and float(z["start"]) - float(y["start"]) <= window]
+            before = [z for z in rows[:i] if z.get("side") == y.get("side") and person(z) == person(y)
+                      and float(y["start"]) - float(z["start"]) <= window and z.get("effect")]
+            if before or any(z.get("effect") or z.get("effect_suggest") == y["effect_suggest"] for z in near):
+                y["effect_suggest"] = ""
+
+    def _set_combat(self, key, field, value, current):
+        """v2.53: Target / by or Result you chose: kept, and the rows worked out again (a target on a roll's first row
+        applies to its other rows)."""
+        if (value or "") == (current or ""):
+            return
+        self._set_choice(key, field, value)
+        self._reload()
+
+    def _use_fight_suggestions(self, x):
+        """v2.53: every suggested Target / by and Result in the fight this row is in, kept as your choices."""
+        lo, hi = fight_span(self.events, float(x["start"]))
+        n = 0
+        for y in self.all_rows:
+            if not (lo - 1 <= float(y["start"]) <= hi + 60) or not y.get("side"):
+                continue
+            if y.get("vs_suggest") and not y.get("vs"):
+                self._set_choice(y["key"], "target", y["vs_suggest"]); n += 1
+            if y.get("effect_suggest") and not y.get("effect"):
+                self._set_choice(y["key"], "effect", y["effect_suggest"]); n += 1
+        self._reload()
+        from .notices import notify
+        notify(f"{n} suggestion(s) kept in the fight from {self.fmt_time(lo)[:8]} to {self.fmt_time(hi)[:8]}." if n else
+               "No suggestions in this fight.", self)
 
     def _keep_under_new_keys(self):
         """v2.52: a choice found under a row's old key is copied to the row's new key (the old one is kept), so it stays
@@ -375,6 +473,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             except Exception:
                 self.spells = {}
         out = []
+        self._combat_names()
         by_old = {}
         for (k, f), v in getattr(self, "_raw_overrides", self.overrides).items():
             by_old.setdefault(k, []).append((f, v))
@@ -462,6 +561,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 if e.get("added_key"):
                     odd = "; ".join(p for p in ("added by you" + (f": {e['added_note']}" if e.get("added_note") else ""), odd) if p)
                 outcome = self.overrides.get((key, "outcome"), row_auto if kind == "roll" else "")
+                side = "dm" if dm_attack else ("player" if (kind == "damage" or row_e["check"][0] in ("attack", "spell_attack", "unknown"))
+                                               and kind != "dc" else "")
+                vs, vs_suggest, effect, effect_suggest = self._combat_fields(key, key0, e, r, side)
                 out.append({"type": "roll", "key": key, "key0": key0, "key_old": roll_key(e0, i), "event": e, "result": r, "summary": summary,
                             "check": row_e["check"], "check_set": bool(row_e.get("check_set")), "used": row_used, "flags": [], "sid": sid if not (who_override or name) else "",
                             "player": player, "character": character, "info": info, "odd": odd, "info_only": info_only, "sheet_note": note, "kind": kind,
@@ -470,14 +572,19 @@ class RollFinderDialog(QDialog, _RowPlayback):
                             "adv": self.overrides.get((key, "adv"), adv_auto if kind == "roll" and not dm_attack else "").strip("-"),
                             "adv_auto": adv_auto, "adv_evidence": adv_evidence, "adv_manual": (key, "adv") in self.overrides,
                             "manual": (key, "outcome") in self.overrides, "start": r["start"] if r else e["start"],
-                            "end": r["end"] if r else e["end"], "edit_id": (r or {}).get("edit_id") or e["edit_id"]})
+                            "end": r["end"] if r else e["end"], "edit_id": (r or {}).get("edit_id") or e["edit_id"],
+                            "side": side, "vs": vs, "vs_suggest": vs_suggest, "effect": effect, "effect_suggest": effect_suggest})
         for t in self.taken:
             key = f"taken|{t['start']:.1f}"
             target = self.overrides.get((key, "who"), t.get("target_guess") or t.get("target") or "")
+            vs, vs_suggest, effect, effect_suggest = self._combat_fields(key, key, {"context": t.get("text", "")},
+                                                                         {"text": t.get("text", ""), "end": t["end"]}, "dm")
             out.append({"type": "taken", "key": key, "taken": t, "target": target, "start": t["start"], "end": t["end"],
                         "edit_id": t["edit_id"], "kind": "taken", "character": target, "outcome": "", "odd": "",
-                        "manual": (key, "who") in self.overrides})
+                        "manual": (key, "who") in self.overrides, "side": "dm", "vs": vs, "vs_suggest": vs_suggest,
+                        "effect": effect, "effect_suggest": effect_suggest})
         out.sort(key=lambda x: x["start"])
+        self._one_suggestion_per_roll(out)
         self._link_and_flag(out)
         return out
 
@@ -555,7 +662,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         for x in self.all_rows:
             if x["type"] == "taken":
                 rows.append({"kind": "taken", "start": x["start"], "amount": x["taken"]["amount"], "target": x["target"],
-                             "text": x["taken"]["text"]})
+                             "text": x["taken"]["text"], "vs": x.get("vs", ""), "effect": x.get("effect", "")})
                 continue
             e, r = x["event"], x["result"]
             if not r and not x["character"] and not x["player"] and not x["dm_attack"] and x["outcome"] != "none":
@@ -566,7 +673,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "outcome": x["outcome"] if x["kind"] == "roll" else "", "outcome_source": "you" if x["manual"] else "guessed",
                          "nat": (r or {}).get("nat"), "nat_dice": (r or {}).get("nat_dice") or 1, "total": (r or {}).get("total"), "adv": x.get("adv", ""),
                          "damage": damage_total(r) if r else None, "note": x["odd"], "text": (r or {}).get("text") or e["ask_text"],
-                         "shield": bool(e.get("shield")), "context": (e.get("context") or "")[:300]})
+                         "shield": bool(e.get("shield")), "context": (e.get("context") or "")[:300],
+                         "vs": x.get("vs", ""), "effect": x.get("effect", "")})
             if x["kind"] == "damage" and rows[-1]["damage"] is not None and last_damage.get((e["start"], x["character"] or x["player"])) != x["key"]:
                 rows[-1]["kind"] = "damage_repeat"   # an earlier figure for the same roll: shown, not added up
             if x["dm_attack"]:
@@ -649,9 +757,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
                           x["info"].get("label") or ("" if not r else "—"), note]
             values[C_TIME] = self._time_text(x, values[C_TIME])
             line = rmap.get(x["edit_id"], -1)
-            values += ["", "", "", "", str(line + 1) if line is not None and line >= 0 else ""]   # Adv, Pass/fail, Listen, Used, Line
+            values += ["", "", "", "", str(line + 1) if line is not None and line >= 0 else "", "", ""]   # Adv, Pass/fail, Listen, Used, Line, Target / by, Result
             for c, v in enumerate(values):
-                if c in (C_ADV, C_OUT, C_PLAY, C_USED):
+                if c in (C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT):
                     self.table.setItem(i, c, QTableWidgetItem(""))
                     continue
                 item = QTableWidgetItem(str(v))
@@ -757,6 +865,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             else:
                 _set_widget(self.table, i, C_ADV, None)
             _set_widget(self.table, i, C_PLAY, self._listen_button(i))
+            self._combat_widgets(i, x)
         self._fit_columns()
         # v2.43: stay on the row you were working on (or the nearest one in time) when the filter changes,
         # and fill the lines panel once (it was filled twice, once by the selection signal and once here)
@@ -792,6 +901,41 @@ class RollFinderDialog(QDialog, _RowPlayback):
             text += ("\n" if text else "") + "No character set for: " + ", ".join(missing) + " (Players and characters…)."
         self.sheets.setText(text)
 
+    def _combat_widgets(self, i, x):
+        """v2.53: the Target / by list and the Result list of one row."""
+        if not x.get("side"):
+            _set_widget(self.table, i, C_TARGET, None); _set_widget(self.table, i, C_EFFECT, None)
+            return
+        tgt = QComboBox(); tgt.setEditable(True)
+        tgt.addItem(x.get("vs") or "")
+        if x.get("vs_suggest") and not x.get("vs"):
+            tgt.addItem(x["vs_suggest"])
+            tgt.lineEdit().setPlaceholderText(x["vs_suggest"])
+        for n in getattr(self, "_target_names", []):
+            if tgt.findText(n) < 0:
+                tgt.addItem(n)
+        tgt.setCurrentIndex(0)
+        tgt.setToolTip(TARGET_TIP + (f"\nSuggested: {x['vs_suggest']}" if x.get("vs_suggest") and not x.get("vs") else ""))
+        save = lambda _=None, key=x["key"], cb=tgt, cur=x.get("vs", ""): self._set_combat(key, "target", cb.currentText().strip(), cur)
+        tgt.activated.connect(save)
+        tgt.lineEdit().editingFinished.connect(save)
+        _set_widget(self.table, i, C_TARGET, tgt)
+        res = QComboBox()
+        for label, value in (PLAYER_EFFECTS if x["side"] == "player" else DM_EFFECTS):
+            res.addItem(label, value)
+        suggested = x.get("effect_suggest") and not x.get("effect")
+        if suggested:
+            res.setItemText(0, EFFECTS_LABEL.get(x["effect_suggest"], "") + "?")
+            res.setStyleSheet("QComboBox{font-style:italic; color:gray;}")
+        res.setCurrentIndex(max(0, res.findData(x.get("effect") or "")))
+        res.setToolTip(("Killed it: this player's killing blow on the target." if x["side"] == "player" else
+                        "Went down (0 hit points) or Died: the character in Who; Target / by is what did it.")
+                       + ("\nSuggested from what was said next (not counted until you choose it)." if suggested else "")
+                       + "\nRight-click a row: Use the suggestions in this fight.")
+        res.currentIndexChanged.connect(lambda _i, key=x["key"], cb=res, cur=x.get("effect", ""):
+                                        self._set_combat(key, "effect", cb.currentData() or "", cur))
+        _set_widget(self.table, i, C_EFFECT, res)
+
     # ---- v2.44: grouping ----
     def _grouped(self, rows):
         """-> (rows with each attack followed by its rows, {child key: parent key}, {parent key: [children]})."""
@@ -804,7 +948,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         for x in rows:
             if x["type"] == "roll":
                 e = x["event"]
-                if e["check"][0] in ("attack", "spell_attack", "unknown", "dm_attack") and first[e["start"]] is not x:
+                # v2.53: a damage roll's later rows (the total after the dice, the total said again) fold under it too
+                if e["check"][0] in ("attack", "spell_attack", "unknown", "dm_attack", "damage") and first[e["start"]] is not x:
                     parent[x["key"]] = first[e["start"]]["key"]
                 elif e["start"] in getattr(self, "links", {}):
                     p = first.get(self.links[e["start"]]["start"])
@@ -815,6 +960,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          and (not x["target"] or x["target"] == (d["character"] or d["player"]))]
                 if cands:
                     parent[x["key"]] = cands[-1]["key"]
+        # v2.53: one level only: a row under a damage roll that is itself under an attack goes under the attack
+        for k in list(parent):
+            seen = {k}
+            while parent[k] in parent and parent[k] not in seen:
+                seen.add(parent[k]); parent[k] = parent[parent[k]]
         children = {}
         for x in rows:
             if x["key"] in parent:
@@ -951,6 +1101,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         ac = menu.addAction(f"Set {who}'s AC for this session…") if who else None
         mine = self._ac_set(who) if who else None
         reset = menu.addAction(f"Remove the AC {mine} you set (use the sheet)") if mine else None
+        fight = menu.addAction("Use the suggestions in this fight (Target / by, Result)") if x.get("side") else None
         menu.addSeparator()
         play = menu.addAction("▶ Play this row")
         go = menu.addAction("Go to line in editor")
@@ -963,6 +1114,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._set_ac(who)
         elif chosen is reset:
             self._set_field(f"ac|{who}", "ac", "")
+        elif chosen is fight:
+            self._use_fight_suggestions(x)
         elif chosen is play:
             self._play_row_audio(r)
         elif chosen is go:
@@ -1276,7 +1429,8 @@ SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("un
                 ("nat1", "Nat 1"), ("attacks", "Attacks"), ("hits", "Hits"), ("misses", "Misses"),
                 ("damage_dealt", "Damage dealt\n(said)"), ("damage_rolls_no_total", "Damage rolls\nwithout a total"),
                 ("damage_taken", "Damage\ntaken"), ("attacked", "Attacked\nby DM"), ("hit_by_dm", "Hit\nby DM"),
-                ("missed_by_dm", "DM\nmissed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage")]
+                ("missed_by_dm", "DM\nmissed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage"),
+                ("kills", "Kills"), ("downs", "Went\ndown"), ("deaths", "Died")]   # v2.53
 
 
 def summary_label(label):
@@ -1341,6 +1495,7 @@ class SessionSummaryDialog(QDialog):
                 lst.itemDoubleClicked.connect(lambda it, ms=moments, l=lst: self.go(float(ms[l.row(it)]["start"]),
                                                                                    ms[l.row(it)].get("session", "")))
             bl.addWidget(lst); layout.addWidget(box)
+        self._combat_box(layout)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
         # v2.50.3: wide enough for every column the first time, then the size you left it.
         # v2.50.5: tall enough for every row too (it opened 360 high: two rows showed). Saved under new names so
@@ -1355,6 +1510,40 @@ class SessionSummaryDialog(QDialog):
         self.resize(max(1000, min(wanted, screen_w - 40)), min(wanted_h, screen_h - 60))
         from .window_state import remember
         remember(self, "campaign_summary_v2" if title.startswith("Campaign") else "session_summary_v2")
+
+    def _combat_box(self, layout):
+        """v2.53: who killed what, who went down or died and to what, and damage by target (from Target / by and Result)."""
+        log = combat_log(self.rows)
+        lines = []   # (text, moment or None)
+        when = lambda m: (f"{m['session']} · " if m.get("session") else "") + self.fmt_time(float(m["start"]))[:8]
+        for m in log["kills"]:
+            lines.append((f"Kill  {when(m)}  {m['killer']} → {m['target']}", m))
+        for m in log["falls"]:
+            lines.append((f"{'Died' if m['what'] == 'died' else 'Went down'}  {when(m)}  {m['who']}, to {m['cause']}", m))
+        for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
+            lines.append((f"Damage  {who} → {target}: {n}", None))
+        for (who, source), n in sorted(log["damage_from"].items(), key=lambda kv: (-kv[1], kv[0])):
+            lines.append((f"Damage taken  {who} ← {source}: {n}", None))
+        if not lines:
+            return
+        from PySide6.QtWidgets import QListWidget
+        box = QGroupBox(f"Combat ({len(log['kills'])} kill(s), {sum(1 for m in log['falls'] if m['what'] == 'down')} down, "
+                        f"{sum(1 for m in log['falls'] if m['what'] == 'died')} died)")
+        bl = QVBoxLayout(box)
+        lst = QListWidget()
+        for text, _m in lines:
+            lst.addItem(text)
+        lst.setMaximumHeight(160)
+        lst.setToolTip("From Target / by and Result in the roll finder: only what you set is counted."
+                       + (" Double-click a kill or a fall to go to it in the editor." if self.go else ""))
+        if self.go:
+            def go(it, ls=lines, l=lst):
+                m = ls[l.row(it)][1]
+                if m:
+                    self.go(float(m["start"]), m.get("session", ""))
+            lst.itemDoubleClicked.connect(go)
+        self.combat_list = lst
+        bl.addWidget(lst); layout.addWidget(box)
 
     def _details(self, table, r, c):
         """v2.44: the rolls behind one number."""
@@ -1437,7 +1626,8 @@ def _mix_up(x):
 
 
 FIELD_NAMES = {"outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
-               "ac": "AC"}
+               "ac": "AC", "target": "Target / by", "effect": "Result"}
+EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 
 
 class YourChangesDialog(QDialog):

@@ -910,6 +910,9 @@ def contributions(r):
     stat_rows lists the rows behind one number (double-click in the summary)."""
     who = r.get("character") or r.get("player")
     kind = r.get("kind")
+    effect = combat_contributions(r)
+    if effect is not None:
+        return effect + contributions(dict(r, effect=""))
     if kind in ("ignored", "damage_repeat", "dm_attack_repeat", "dm_damage"):
         return []
     if kind == "dm_attack":
@@ -968,7 +971,92 @@ def contributions(r):
 DM_ROW = "DM"   # v2.46
 
 STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hits", "misses", "damage_dealt",
-             "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage")
+             "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage",
+             "kills", "downs", "deaths")
+
+
+# ---------- v2.53: combat: targets, kills, going down, dying -------------------------------------
+EFFECTS = {"killed": "Killed it", "down": "Went down", "died": "Died"}
+_KILLED = re.compile(r"\b(?:that|this|it|which) (?:kills|killed)\b|\bkills? (?:it|him|her|them|the \w+)\b|\byou kill(?:ed)?\b"
+                     r"|\b(?:it|he|she|they) dies\b|\b(?:it|he|she|they)(?:'s| is| are|'re) dead\b|\bdead on the floor\b"
+                     r"|\bdrops? (?:dead|to the (?:ground|floor))\b|\bfalls? (?:dead|down dead)\b|\bhis head off\b", re.I)
+_DOWN = re.compile(r"\byou(?:'re| are)? (?:go(?:ing)? )?down\b|\bunconscious\b|\b(?:zero|0) (?:hit points|hp)\b|\bdeath sav"
+                   r"|\bknocked out\b|\bdropped to (?:zero|0)\b", re.I)
+_DIED = re.compile(r"\byou die\b|\byou(?:'re| are) dead\b|\bthird (?:failed )?death save\b"
+                   r"|\bfail(?:ed)? (?:three|3|your third) death saves?\b|\b(?:is|he's|she's) dead dead\b", re.I)
+
+
+def combat_effect(text, side):
+    """v2.53: what the words after a row suggest happened to its target. side 'player' (a player's attack or damage):
+    'killed' or None; side 'dm' (a DM attack, its damage, or damage taken): 'died', 'down' or None. A suggestion
+    only: nothing is counted until it is chosen."""
+    text = text or ""
+    if side == "player":
+        return "killed" if _KILLED.search(text) else None
+    if _DIED.search(text):
+        return "died"
+    return "down" if _DOWN.search(text) else None
+
+
+def fight_span(events, t, quiet=900.0):
+    """v2.53: (start, end) of the fight a row at time t is in: from the last initiative asked at or before t (else the
+    first roll after a quiet stretch of `quiet` seconds) to the next initiative or the next quiet stretch."""
+    starts = sorted(float(e["start"]) for e in events)
+    inits = sorted(float(e["start"]) for e in events if (e.get("check") or [None])[0] == "initiative")
+    before = [s for s in starts if s <= t]
+    lo = max([s for s in inits if s <= t] or [before[0] if before else t])
+    for a, b in zip(before, before[1:]):
+        if b - a > quiet and b <= t:
+            lo = max(lo, b)
+    hi = t
+    for s in starts:
+        if s <= t:
+            continue
+        if s in inits and s > t or s - hi > quiet:
+            break
+        hi = s
+    return lo, hi
+
+
+def combat_contributions(r):
+    """v2.53: the kills / downs / deaths a roll-log row adds, or None when it adds none. A kill goes to the player
+    whose row it is (the killing blow); going down and dying go to the character the row is about."""
+    effect = r.get("effect")
+    if not effect or r.get("kind") in ("ignored", "cancelled"):
+        return None
+    who = r.get("target") if r.get("kind") == "taken" else (r.get("character") or r.get("player"))
+    if not who:
+        return None
+    key = {"killed": "kills", "down": "downs", "died": "deaths"}.get(effect)
+    return [(who, key, 1)] if key else None
+
+
+def combat_log(rows):
+    """v2.53: from the roll log rows: {'kills': [{start, session, killer, target}], 'falls': [{start, session, who,
+    what ('down' / 'died'), cause}], 'damage_by_target': {(player, target): total}, 'damage_from': {(who, source): total}}.
+    Damage is counted as in the stats (repeats and ignored numbers left out)."""
+    out = {"kills": [], "falls": [], "damage_by_target": {}, "damage_from": {}}
+    for r in sorted(rows, key=lambda r: (str(r.get("session") or ""), float(r.get("start") or 0))):
+        kind = r.get("kind")
+        if kind in ("ignored", "cancelled"):
+            continue
+        base = {"start": float(r.get("start") or 0), "session": r.get("session", "")}
+        who = r.get("target") if kind == "taken" else (r.get("character") or r.get("player") or "")
+        vs = r.get("vs") or ""
+        if r.get("effect") == "killed":
+            out["kills"].append(dict(base, killer=who or "(not set)", target=vs or "(target not set)"))
+        elif r.get("effect") in ("down", "died"):
+            out["falls"].append(dict(base, who=who or "(not set)", what=r["effect"], cause=vs or "(not set)"))
+        if kind == "damage" and r.get("damage") is not None and who:
+            k = (who, vs or "(target not set)")
+            out["damage_by_target"][k] = out["damage_by_target"].get(k, 0) + int(r["damage"])
+        if kind == "taken" and who:
+            k = (who, vs or "(not set)")
+            out["damage_from"][k] = out["damage_from"].get(k, 0) + int(r.get("amount") or 0)
+        if kind == "dm_damage" and who and r.get("damage") is not None:
+            k = (who, vs or "(not set)")
+            out["damage_from"][k] = out["damage_from"].get(k, 0) + int(r["damage"])
+    return out
 
 
 def session_stats(rows):

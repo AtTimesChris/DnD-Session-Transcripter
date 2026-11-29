@@ -44,6 +44,33 @@ def row_kind(row):
     return check or "unknown"
 
 
+FOLDED_KINDS = ("attack", "spell_attack", "unknown", "dm_attack", "damage")   # v2.53: as RollFinderDialog._grouped
+
+
+def _event_start(row):
+    ev = row.get("event") or {}
+    return row.get("event_start", ev.get("start"))
+
+
+def _event_kind(row):
+    ev = row.get("event") or {}
+    return (row.get("event_check") or ev.get("check") or [None])[0]
+
+
+def folded(rows):
+    """v2.53: ids of the rows the roll finder shows folded under their roll's first row ("▸ n more rows")."""
+    first, out = {}, set()
+    for r in rows:
+        if r.get("type") != "roll":
+            continue
+        st = _event_start(r)
+        if st not in first:
+            first[st] = id(r)
+        elif _event_kind(r) in FOLDED_KINDS:
+            out.add(id(r))
+    return out
+
+
 def rejected(row):
     return row.get("outcome") in ("ignore", "none")
 
@@ -108,12 +135,14 @@ def score(answers, rows, start, end, characters=None):
             continue
         matched[ai] = ri; used.add(ri)
 
-    counts = {k: 0 for k in ("answers", "found", "missed", "rows", "duplicate", "NPC roll", "ask, no number said",
+    counts = {k: 0 for k in ("answers", "found", "missed", "rows", "rows shown", "folded under their roll", "duplicate",
+                             "NPC roll", "ask, no number said",
                              "damage piece read as a d20 roll", "not a roll", "not a roll (you rejected)",
                              "wrong who", "wrong kind", "kind not known", "wrong total", "pass/fail wrong",
-                             "pass/fail missing")}
+                             "pass/fail missing", "target wrong", "target missing", "result wrong", "result missing")}
     by_kind, items = {}, []
-    counts["answers"] = len(real); counts["rows"] = len(pool)
+    hidden = folded(pool)
+    counts["answers"] = len(real); counts["rows"] = len(pool); counts["rows shown"] = len(pool) - len(hidden)
     for ai, a in enumerate(real):
         k = by_kind.setdefault(a["kind"], {"found": 0, "missed": 0})
         label = f"{a['who']} {a['kind']} {a.get('total') if a.get('total') is not None else ''}".strip()
@@ -133,6 +162,17 @@ def score(answers, rows, start, end, characters=None):
         if a.get("total") is not None and row_total(r) is not None and row_total(r) != a["total"]:
             counts["wrong total"] += 1
             items.append(("wrong total", a["t"], f"{label}: row says {row_total(r)}"))
+        for field, row_field, name in (("target", "vs", "target"), ("effect", "effect", "result")):
+            want = a.get(field)
+            if not want:
+                continue
+            got = r.get(row_field) or ""
+            if not got:
+                counts[f"{name} missing"] += 1
+                items.append((f"{name} missing", a["t"], f"{label}: should be {want}"))
+            elif _first(got) != _first(want):
+                counts[f"{name} wrong"] += 1
+                items.append((f"{name} wrong", a["t"], f"{label}: row says {got}, should be {want}"))
         if a.get("outcome") in ("pass", "fail"):
             if not r.get("outcome"):
                 counts["pass/fail missing"] += 1
@@ -145,6 +185,9 @@ def score(answers, rows, start, end, characters=None):
             continue
         t = float(r.get("start") or 0)
         text = f"{row_kind(r)} {row_total(r) if row_total(r) is not None else ''} said '{str((r.get('result') or {}).get('said') or '')[:30]}'"
+        if id(r) in hidden and not rejected(r):
+            counts["folded under their roll"] += 1
+            items.append(("folded under their roll", t, text)); continue
         if rejected(r):
             counts["not a roll (you rejected)"] += 1
             items.append(("not a roll (you rejected)", t, text)); continue

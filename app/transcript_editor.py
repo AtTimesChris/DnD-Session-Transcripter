@@ -2085,7 +2085,16 @@ class TranscriptEditor(QDialog):
             row=self._row_for_edit_id(edit_id)
             if row>=0: self._go_to_row(row)
         run_id=self.run["id"]
-        ctx=RollContext(data=data,who=self._who,role=role,lookup=lookup,sheet_for=sheet_for,people=people,
+        def targets():   # v2.53: Target / by: the campaign's NPCs, creatures and groups (not spells, items or places)
+            keep=("npc","monster","creature","group","character / campaign name")
+            out=[]
+            for e in entries:
+                cat=str(e["category"] or "").casefold()
+                if e["canonical_name"] and any(k in cat for k in keep):
+                    out.append(e["canonical_name"])
+                    out+=[a.strip() for a in str(e["also_known_as"] or "").split(",") if a.strip()]
+            return out
+        ctx=RollContext(data=data,who=self._who,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
                         speakers=lambda: [(sid,self._who(sid)) for sid in self._speaker_ids()],
                         spells=lambda: spells_from_books(self.name_db.reference_texts(self.campaign_id)) if hasattr(self.name_db,"reference_texts") else {},
                         overrides=lambda: self.name_db.roll_overrides(run_id),

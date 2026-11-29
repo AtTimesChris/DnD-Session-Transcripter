@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.52
+# Local SessionKeeper — v2.53
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.52 (current)
+## v2.53 (current)
+
+Combat in the roll finder: a Target / by column (what a player hit, which creature attacked), a Result column (Killed it, Went down, Died), and the summaries count kills, falls and damage by target. A damage roll's rows fold into one. Details in CHANGELOG.md.
+
+## v2.52
 
 Roll finder choices stay with their roll when it is found differently or its line is corrected, and the roll finder can now be measured against known rolls. Details in CHANGELOG.md.
 

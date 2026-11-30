@@ -66,6 +66,9 @@ Tests are named by the version that added them (`tests/test_v246_*.py`); a new r
 - Roll finder choices (Pass / fail, Who, Asked for, Used, added rolls, AC) are stored in `roll_overrides` keyed by
   `roll_finder.roll_key(event, i)`, which depends on the detected event's start time and kind. Changing detection can
   orphan saved choices; `YourChangesDialog` lists them and can re-attach them.
+- Roll finder accuracy is measured, not guessed: `roll_eval.py` scores the finder's rows against hand-made answer files
+  in `data/roll_answers` (local, never uploaded) and against rows ticked ✓ Checked, which the editor saves to
+  `data/roll_answers/checked/<run_id>.json`. Re-score before keeping a detection change; DESIGN_NOTES has the numbers.
 - Book reference library (`reference_sources`, `reference_terms`) is per campaign. Book text never goes to Whisper:
   the Whisper prompt (`Database.campaign_prompt_context`, about 700 characters, Whisper keeps the end) is campaign names
   only. Book names are used after transcription by Correct names and the editor's Suggestions panel, weighted by each
@@ -73,21 +76,14 @@ Tests are named by the version that added them (`tests/test_v246_*.py`); a new r
 - Whisper decisions with evidence are in `DESIGN_NOTES.md` (hotwords off by default, a neutral punctuation sentence in
   the hotwords slot, `condition_on_previous_text=False`, faster-whisper pinned at 1.2.1). Re-test before changing them.
 - UI conventions: short notes go to the yellow bar via `notices.notify` / `self._notify` (not pop-ups); colours come
-  from `theme.tone`; working windows call `window_state.remember(self)` and `notices.attach(self)` at the end of
-  `__init__`. On a button, check box or group title a literal `&` must be written `&&` (Qt mnemonic).
+  from `theme.tone`; working windows call `window_state.remember(self)`, `window_state.separate(self)` (so Windows
+  does not keep them above the window they came from) and `notices.attach(self)` at the end of `__init__`. On a button, check box or group title a literal `&` must be written `&&` (Qt mnemonic).
 
 ## Releases and documents
 
-- A release is a zip overlay in `backups\Projects\LocalSessionKeeper_vX.YY_overlay.zip`: app/*.py, tests, the .bat
-  files, README, CHANGELOG, history and checklist documents, requirements, config.example.json. **Never config.json,
-  data/, recordings/, logs/ or book folders.**
-- Beside it, `backups\Projects\LocalSessionKeeper_vX.YY_local_backup.zip` keeps the files that are not uploaded and must
-  not be in the overlay: config.json, CLAUDE.md and SESSION_HANDOFF.md. It is a backup to restore by hand, never
-  unzipped over the folder (config.json holds this PC's paths and settings).
-- Every release: bump `APP_VERSION` and the three .bat files (keep them CRLF; no parentheses in `echo` inside `if (...)`
-  blocks), add an entry at the top of `CHANGELOG.md`, a `## vX.YY (current)` section in `README.md`, a line in
-  `PROJECT_HISTORY.md`, and a section at the top of `TESTING_CHECKLIST.md` listing what the user should test.
-- Version naming: v2.x = major feature(s), v2.x.Y = single refinement, rN = hotfix.
+- For a release, follow the `release` skill (`.claude/skills/release/SKILL.md`: overlay zip, local backup zip, version
+  bumps, document entries, version naming). A release zip **never contains config.json, data/, recordings/, logs/ or
+  book folders.**
 - Git: `.gitignore` is an allow-list (only `app/*.py`, the .bat files, README, CLAUDE.md, requirements and
   config.example.json are tracked; a new file type must be added to it to be uploaded). The GitHub repository is private. App code, tooltips and the README must not contain real player or
   character names or quoted session lines: use made-up examples.

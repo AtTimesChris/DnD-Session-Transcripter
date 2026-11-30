@@ -66,6 +66,9 @@ Tests are named by the version that added them (`tests/test_v246_*.py`); a new r
 - Roll finder choices (Pass / fail, Who, Asked for, Used, added rolls, AC) are stored in `roll_overrides` keyed by
   `roll_finder.roll_key(event, i)`, which depends on the detected event's start time and kind. Changing detection can
   orphan saved choices; `YourChangesDialog` lists them and can re-attach them.
+- Roll finder rows (`RollFinderDialog.all_rows`) have three types: `roll`, `taken` (damage taken) and `line` (v2.57: a
+  check's folder and its What for / Asked / Against / Result lines, `scene` = the folder's key). Code that walks the
+  rows must handle all three; only `roll` and `taken` rows go to the roll log and the stats.
 - Roll finder accuracy is measured, not guessed: `roll_eval.py` scores the finder's rows against hand-made answer files
   in `data/roll_answers` (local, never uploaded) and against rows ticked ✓ Checked, which the editor saves to
   `data/roll_answers/checked/<run_id>.json`. Re-score before keeping a detection change; DESIGN_NOTES has the numbers.

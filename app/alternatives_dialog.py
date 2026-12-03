@@ -119,7 +119,8 @@ class AlternativesDialog(QDialog):
         self.group.idToggled.connect(lambda *_: self.ok.setEnabled(self.group.checkedId() >= 0))
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember, separate; remember(self)   # v2.46.1: opens at the size and place you left it
+        separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 
     def _browser(self, html_text):

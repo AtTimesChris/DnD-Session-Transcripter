@@ -195,7 +195,8 @@ class TranscriptEditor(QDialog):
         if self.logger:
             self.logger.info("Transcript editor loaded | recording=%s | run=%s | segments=%s | speakers=%s | build_ms=%.1f",
                 recording_label or "unknown", self.run["id"], len(self.segments), len(self._speaker_ids()), (time.perf_counter()-build_started)*1000)
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember, separate; remember(self)   # v2.46.1: opens at the size and place you left it
+        separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 
     def _build(self):
@@ -507,13 +508,26 @@ class TranscriptEditor(QDialog):
         found=-1
         for row in range(self.table.rowCount()):
             if float(self._row_segment(row).get("start",0) or 0)<=float(start)+0.05: found=row
-        if found>=0: self._go_to_row(found)
+        if found>=0: self._go_to_row(found,focus=True)   # v2.54: and stays there when you click into the editor
         return found
 
-    def _go_to_row(self,row):
+    def _go_to_row(self,row,focus=False):
+        """v2.54: the rows around the target are built before scrolling (building a row changes its height, which moved
+        the target off centre), and focus=True also puts the keyboard focus in that line's text. The editor remembers
+        which text box had the focus: without this, clicking back into the editor gave the focus back to the old
+        line's box, and the table jumped back to that line."""
+        n=self.table.rowCount()
+        if not (0<=row<n): return
+        for r in range(max(0,row-6),min(n,row+7)):
+            if not self.table.isRowHidden(r): self._ensure_row(r)
+        index=self.table.model().index(row,3)
         self.table.setCurrentCell(row,3)
-        self.table.scrollTo(self.table.model().index(row,3),QAbstractItemView.PositionAtCenter)
+        self.table.scrollTo(index,QAbstractItemView.PositionAtCenter)
         self._materialise_visible(margin=5)
+        self.table.scrollTo(index,QAbstractItemView.PositionAtCenter)   # rows just built may have changed height
+        if focus:
+            w=self.table.cellWidget(row,3)
+            if w is not None: w.setFocus()
 
     def jump_unreviewed(self,backwards=False):
         n=self.table.rowCount(); cur=self.table.currentRow()
@@ -1500,7 +1514,7 @@ class TranscriptEditor(QDialog):
         try: seg=self._row_segment(row)
         except Exception as e: QMessageBox.warning(self,"Invalid timestamp",str(e)); return
         self._filtered_playback_queue=[]; self._end_capture_row=None
-        if not self.table.isRowHidden(row): self._go_to_row(row)
+        if not self.table.isRowHidden(row): self._go_to_row(row,focus=True)
         # Start a quarter of a second early so the first word is not clipped.
         self.segment_stop_ms=int(seg['end']*1000)+250
         self.player.setPosition(max(0,int(seg['start']*1000)-250)); self.player.play()
@@ -2083,7 +2097,11 @@ class TranscriptEditor(QDialog):
             return n
         def go_to(edit_id):
             row=self._row_for_edit_id(edit_id)
-            if row>=0: self._go_to_row(row)
+            if row<0: return
+            self._go_to_row(row,focus=True)
+            # v2.54: Go to line brings the editor to the front (it stayed behind the roll finder)
+            if self.isMinimized(): self.showNormal()
+            self.raise_(); self.activateWindow()
         run_id=self.run["id"]
         def targets():   # v2.53: Target / by: the campaign's NPCs, creatures and groups (not spells, items or places)
             keep=("npc","monster","creature","group","character / campaign name")
@@ -2094,7 +2112,17 @@ class TranscriptEditor(QDialog):
                     out.append(e["canonical_name"])
                     out+=[a.strip() for a in str(e["also_known_as"] or "").split(",") if a.strip()]
             return out
-        ctx=RollContext(data=data,who=self._who,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
+        def save_answers(answers):
+            # v2.54: rows ticked Checked in the roll finder, as answers for measuring it (local, never uploaded)
+            if not self.database_path: return
+            path=Path(self.database_path).parent/"roll_answers"/"checked"/f"{run_id}.json"
+            if not (answers.get("rolls") or answers.get("not_rolls")) and not path.exists(): return
+            try: answers["name"]=Path(str(rec["original_path"])).stem if rec else ""
+            except Exception: answers["name"]=""
+            path.parent.mkdir(parents=True,exist_ok=True)
+            tmp=path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(answers,ensure_ascii=False,indent=1),encoding="utf-8"); tmp.replace(path)
+        ctx=RollContext(data=data,who=self._who,save_answers=save_answers,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
                         speakers=lambda: [(sid,self._who(sid)) for sid in self._speaker_ids()],
                         spells=lambda: spells_from_books(self.name_db.reference_texts(self.campaign_id)) if hasattr(self.name_db,"reference_texts") else {},
                         overrides=lambda: self.name_db.roll_overrides(run_id),

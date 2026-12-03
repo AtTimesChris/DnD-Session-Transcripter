@@ -32,6 +32,7 @@ _SKILL_RX = "|".join(sorted((re.escape(k) for k in SKILLS), key=len, reverse=Tru
 _ABIL_RX = "|".join(sorted((re.escape(k) for k in ABILITIES), key=len, reverse=True))
 _CHECK = re.compile(
     r"\b(?P<spell>spell attack)s?\b"
+    r"|\b(?P<lock>lock ?pick(?:ing)?|pick(?:ing)? (?:the|that|this) lock|thieves'? tools)\b"   # v2.59: a DEX check
     rf"|\b(?P<skill>{_SKILL_RX})\b(?:\s+(?:check|roll|save))?"
     rf"|\b(?P<abil>{_ABIL_RX})\b\.?\s+(?P<kind>check|save|saving throw|saving)s?\b"
     r"|\b(?:your|a|the|that|what|my|his|her|their)\s+(?P<anysave>saving throw|save)s?\b"
@@ -39,17 +40,23 @@ _CHECK = re.compile(
     r"|\b(?P<death>death sav(?:e|ing throw))s?\b"
     r"|\b(?P<hit>to hit|attack roll|roll (?:to|for) (?:hit|attack))\b"
     r"|\b(?P<dmg>damage)\b", re.I)
+_DAMAGE_TYPE_Q = re.compile(r"\b(?:what|which)\s+(?:kind|type|sort)s?\s+of\s+damage\b|\bdamage type\b|\btype of damage\b", re.I)
 _ASK = re.compile(r"\b(roll|rolling|rolled|make|give me|do|does|did|deal|deals|check|save|saving|saving throw|fail|pass|initiative|attack roll|spell attack|how much)\b", re.I)
 _DC = re.compile(rf"\bDC\s*(?:of\s*|is\s*|=\s*)?(?:a\s*)?(?P<n>{_NUM})\b", re.I)
 
 _NAT = re.compile(r"\bnat(?:ural)?\s*(?P<n>20|twenty|1|one)\b", re.I)
 _PLUS = re.compile(rf"(?<![dD\w])(?P<die>{_NUM})\s*(?:plus|\+)\s*(?P<bonus>{_NUM})\b(?:\s*(?:=|is|equals|makes)\s*(?P<total>{_NUM}))?", re.I)
 _MINUS = re.compile(rf"(?<![dD\w])(?P<die>{_NUM})\s*(?:minus|-)\s*(?P<bonus>{_NUM})\b", re.I)
-_SAID = re.compile(rf"\b(?:rolled|got|that's|that is|it's|it is|total(?: of)?|makes|for)\s+(?:a |an )?(?P<n>{_NUM})\b(?![.,]\d)(?!\s*(?:plus|\+|minus|feet|ft|gold|damage|hit points|hp|d\d|ones|twos|times|of|in a row|more|left|people|turns?|rounds?|sides?))", re.I)
+_SAID = re.compile(rf"\b(?:rolled|got|that's|that is|it's|it is|total(?: of)?|makes|for|going to be|gonna be|(?:max(?:imum)? )?roll of)\s+(?:a |an )?(?P<n>{_NUM})\b(?![.,]\d)(?!\s*(?:plus|\+|minus)\s*\w)(?!\s*(?:feet|foot|ft|gold|damage|hit points|hp|d\d|ones|twos|times|of|in a row|more|left|people|turns?|rounds?|sides?|days?|hours?|minutes?|weeks?|months?|years?|miles?))", re.I)
+# v2.55: "6 to hit", "19 plus to hit", "23 to hit me" (the DM's roll said back by the player attacked)
+_TO_HIT = re.compile(rf"\b(?P<n>{_NUM})\s*(?:\+|plus)?\s*to hit\b(?P<me>\s+me\b)?", re.I)
+# v2.55: "11, is that 16?", "12, so that's 17": the die and the total
+_IS_THAT = re.compile(rf"(?<![\d.])\b(?P<die>{_NUM})\s*,?\s*(?:is that|isn'?t that|so that'?s|which is|which makes|makes)\s+(?P<total>{_NUM})\b", re.I)
 _DICE = re.compile(r"\b\d*\s*d\s?\d{1,3}\b", re.I)   # d20, 1d4, d 100: dice names, never a d20 result
 # damage: "1d4 plus 4 plus 2d6", "d12 plus seven", "2d6"
-_DIE_TERM = rf"(?:(?P<count>\d|a|one|two|three|four|five|six|eight|ten)\s*)?d\s?(?P<sides>4|6|8|10|12)\b"
-_DMG_EXPR = re.compile(rf"(?:{_DIE_TERM})(?P<rest>(?:\s*(?:plus|\+)\s*(?:(?:\d|a|one|two|three|four|six|eight|ten)?\s*d\s?(?:4|6|8|10|12)\b|{_NUM}\b))*)", re.I)
+# v2.55: (?<![a-z]) so the "d" of "and 4" ("4 and 4", "rolled 4") is not read as a d4
+_DIE_TERM = rf"(?<![a-z])(?:(?P<count>\d|a|one|two|three|four|five|six|eight|ten)\s*)?d\s?(?P<sides>4|6|8|10|12)\b"
+_DMG_EXPR = re.compile(rf"(?:{_DIE_TERM})(?P<rest>(?:\s*(?:plus|\+)\s*(?:(?<![a-z])(?:\d|a|one|two|three|four|six|eight|ten)?\s*d\s?(?:4|6|8|10|12)\b|{_NUM}\b))*)", re.I)
 _DMG_TOTAL = re.compile(rf"\b(?P<n>{_NUM})\s*(?:points? of\s*)?(?:\w+\s)?damage\b|\b(?:does|did|deal|deals|dealt|for)\s+(?P<m>{_NUM})\s*(?:(?:points? of\s*)?(?:\w+\s)?damage)?\b", re.I)
 
 
@@ -70,12 +77,37 @@ def number(text):
     return None
 
 
+# v2.56: skill names as Whisper writes them: "Slight. Of. Hand.", "slight of hand", "sleight-of-hand"
+_SOUNDALIKE = re.compile(r"\b(?:sleight|slight|slite)\W{0,3}of\W{0,3}hand\b", re.I)
+_SKILL_NAMED = re.compile(rf"\b(?P<skill>{_SKILL_RX})\b|\b(?P<abil>{_ABIL_RX})\b\.?\s+check\b", re.I)
+
+
+def skill_text(text):
+    """The text with sound-alike skill names written the usual way (v2.56)."""
+    return _SOUNDALIKE.sub("sleight of hand", text or "")
+
+
+def skill_named(text):
+    """('skill', 'Sleight of Hand') / ('check', 'DEX') for a skill or ability check named in the text, else None
+    (v2.56: used for the skill said straight after "beat his Perception with a…")."""
+    m = _SKILL_NAMED.search(skill_text(text))
+    if not m:
+        return None
+    if m.group("skill"):
+        return ("skill", SKILLS[m.group("skill").lower()])
+    return ("check", ABILITIES[m.group("abil").lower().rstrip(".")])
+
+
 def detect_check(text):
     """('skill', 'Stealth') / ('check', 'DEX') / ('save', 'DEX') / ('initiative', None) / ('death', None) /
     ('attack', None) / ('spell_attack', None) / ('damage', None) / ('dc', None), or None."""
-    text = text or ""
+    text = skill_text(text)
     m = _CHECK.search(text)
+    if m and m.group("dmg") and _DAMAGE_TYPE_Q.search(text):
+        m = None   # v2.59: a question about the damage type ("which type of damage is it?") is not an ask for a roll
     if m and _ASK.search(text):
+        if m.group("lock"):
+            return ("check", "DEX")
         if m.group("spell"):
             return ("spell_attack", None)
         if m.group("skill"):
@@ -129,6 +161,28 @@ _SUM_DMG = re.compile(rf"\b(?P<a>{_NUM})\s*(?:plus|\+|and)\s*(?P<b>{_NUM})\s*(?:
 _COUNT_NUM = re.compile(r"\b(\d{1,3})\b")
 
 
+_FACE = re.compile(rf"\b{_NUM}\b", re.I)
+_FACE_FILLER = {"and", "plus", "a", "an", "then", "so", "um", "uh", "i", "got", "rolled", "on", "the", "dice", "die",
+                "it", "s", "ok", "okay", "that", "is", "yeah", "oh"}   # v2.55: "4 and 4, it's ok"
+
+
+def dice_faces(text, dice, bonus=None):
+    """v2.54: the dice shown, read out after the dice were named: "3d6 plus 3" … "6, 4, and 1" -> [6, 4, 1].
+    Only when the line is just those numbers (with "and", commas and the like), as many as the dice named (two or
+    more), each one possible on its die. None otherwise."""
+    count = sum(c for c, _s in dice or [])
+    sides = max([s for _c, s in dice or []] or [0])
+    if count < 2 or not sides:
+        return None
+    nums = [number(m.group(0)) for m in _FACE.finditer(text or "")]
+    words = re.findall(r"[a-z]+", _FACE.sub(" ", text or "").lower())
+    if bonus is not None and len(nums) == count + 1 and nums[-1] == bonus:
+        nums = nums[:-1]   # v2.55: "5, 5, 3, 3" after "3d6 plus 3": the last number is the bonus
+    if len(nums) != count or any(n is None or not 1 <= n <= sides for n in nums) or any(w not in _FACE_FILLER for w in words):
+        return None
+    return nums
+
+
 def counting(text):
     """v2.46: a line counting out movement ("5, 10, 15, 20, 25": squares of 5 ft), not a roll: three or more numbers,
     all multiples of 5, never going down, reaching 15 or more."""
@@ -161,6 +215,21 @@ def read_results(text):
         two = bool(re.search(r"\b(?:double|two|both)\s+$", clean[:m.start()], re.I))
         out.append({"kind": "d20", "die": n, "bonus": None, "total": None, "nat": n, "nat_dice": 2 if two else 1,
                     "said": m.group(0)}); used.append(m.span())
+    for m in _TO_HIT.finditer(clean):   # v2.55
+        n = number(m.group("n"))
+        if (re.search(r"(?:\b(?:need|needs|needed|needing|beat|over|plus)\s+(?:a\s+|an\s+)?|\+\s*)$", clean[:m.start()], re.I)
+                or re.search(r"\baverage\b", clean, re.I)):
+            continue   # "you need 15 to hit", "+8 to hit" (a stat block read out): not a roll
+        if m.group("n").lower() in ("one", "a", "an"):
+            continue   # "bring out one to hit"
+        if free(m) and n is not None and 1 <= n <= 45:
+            out.append({"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": m.group(0),
+                        "to_hit": True, "hit_me": bool(m.group("me"))}); used.append(m.span())
+    for m in _IS_THAT.finditer(clean):   # v2.55
+        die, total = number(m.group("die")), number(m.group("total"))
+        if free(m) and die is not None and total is not None and 1 <= die <= 20 and 0 < total - die <= 15:
+            out.append({"kind": "d20", "die": die, "bonus": total - die, "total": total, "nat": None, "said": m.group(0)})
+            used.append(m.span())
     for rx, sign in ((_PLUS, 1), (_MINUS, -1)):
         for m in rx.finditer(clean):
             if not free(m):
@@ -180,6 +249,8 @@ def read_results(text):
         out.append({"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": m.group(0)}); used.append(m.span())
     if not out and not damage:   # a line that is only a number ("Seventeen.", "12")
         words = re.findall(r"[a-z0-9]+", clean.lower())
+        if len(words) >= 2 and words[0] == "number" and (number(" ".join(words[1:])) or 0) >= 8:
+            words = words[1:]   # v2.58: "Number twelve." (a low "number three" is more often a map token)
         if 1 <= len(words) <= 2:
             n = number(" ".join(words))
             if n is not None and 1 <= n <= 45:
@@ -200,7 +271,10 @@ _DM_ATTACK = re.compile(rf"\b(?:does|do|would|will|did)\s+(?:a |an )?{_NUM}\s+(?
                         r"|\b(?:attacks?|swings? at|lunges? at|bites?|claws? at|slash(?:es)? at|strikes? at|shoots? at|fires? at"
                         r"|stabs? at|lashes out at|(?:takes?|have|has) a swing at|(?:going to|gonna|will|'ll) attack"
                         r"|smash(?:es)?(?: down on)?) you\b"
-                        r"|\b(?:in for a|takes? a) swing\b", re.I)
+                        r"|\b(?:in for a|takes? a) swing\b"
+                        # v2.58: "tries to shoot you", "you're going to get shot", "he shoots you"
+                        r"|\b(?:tries|trying|try) to (?:shoot|hit|stab|attack|bite|strike|slash|claw|grab) you\b"
+                        r"|\b(?:going to|gonna|about to) get (?:shot|hit|stabbed|bitten)\b|\bshoots you\b", re.I)
 # said by a player about the DM's roll: "does it get my AC?", "does that hit me?"
 _HIT_ME = re.compile(r"\b(?:get|gets|beat|beats|meet|meets|hit|hits) my (?:AC|armou?r class)\b|\bdoes (?:it|that|he|she) hit me\b"
                      r"|\b(?:what|how much) (?:did|does) (?:it|he|she) (?:roll|get)\b", re.I)
@@ -230,9 +304,13 @@ def unasked_roll(text):
     "1d4 plus 4 plus 2d6", "Ten damage to the wolf". -> ('unknown', None) / ('damage', None) / None.
     Measurements ("five foot tall", "four hours") are left out."""
     text = text or ""
-    if _MEASURE.search(text) or text.strip().endswith("?") and not re.search(r"\bdamage\b", text, re.I):
-        return None
+    if _MEASURE.search(text) or _WOULD_HAVE.search(text):
+        return None   # v2.58: "he woulda rolled a 20 and got up anyway" is talk about what might have happened
     rs = read_results(text)
+    if any(r.get("to_hit") and not r.get("hit_me") for r in rs):
+        return ("attack", None)   # v2.55: "6 to hit"
+    if text.strip().endswith("?") and not re.search(r"\bdamage\b", text, re.I) and not _IS_THAT.search(text):
+        return None
     if any(r["kind"] == "d20" and r["die"] is not None and r["bonus"] is not None for r in rs):
         return ("unknown", None)
     if _ROLLED.search(text) and any(r["kind"] == "d20" for r in rs):
@@ -263,13 +341,123 @@ def dm_attack_check(text, speaker, dm):
     """('dm_attack', None) when the line is the DM attacking a player (said by the DM, or a player asking whether it
     gets their AC), ('attack', None) for a player asking whether their own roll hits, else None."""
     is_dm = speaker in dm
-    if is_dm and _DM_ATTACK.search(text or ""):
+    if is_dm and (_DM_ATTACK.search(text or "") or _TO_HIT.search(text or "")):   # v2.55: "19 to hit"
+        return ("dm_attack", None)
+    m = _TO_HIT.search(text or "")
+    if not is_dm and dm and m and m.group("me"):   # v2.55: "23 to hit me"
         return ("dm_attack", None)
     if not is_dm and dm and _HIT_ME.search(text or ""):
         return ("dm_attack", None)
     if not is_dm and _DOES_HIT.search(text or ""):
         return ("attack", None)
     return None
+
+
+# ---------- v2.56: contests, a roll asked for long before its number, initiative said as a joke ----------------
+# "beat his Perception with a Sleight of Hand", "against her passive Insight", "Stealth against their Perception"
+_OPPOSED = re.compile(rf"\b(?:beat|beats|against|versus|vs\.?|contest(?:ed)?\s+(?:by|against|with))\s+"
+                      rf"(?:(?:his|her|its|their|the\s+\w+'?s?|\w+'s)\s+)?(?:passive\s+)?(?P<opp>{_SKILL_RX})\b", re.I)
+# "there might be initiative soon", "if they spot us, it'll be initiative": talk about what might happen
+_HYPOTHETICAL = re.compile(r"\b(?:gonna be|going to be|there'?ll be|there will be|it'?ll be|will be|would be|might be|"
+                           r"could be|if)\b[^.?!]{0,40}\binitiative\b", re.I)
+# v2.57: the DM saying the other side rolls ("the first guard rolling against you", "aginst" as Whisper writes it)
+_AGAINST_YOU = re.compile(r"\b(?:rolling|rolls?|rolled)\s+ag(?:a)?inst\s+(?:you|him|her|them)\b|\bag(?:a)?inst you\b", re.I)
+# v2.57: the other side's advantage ("I'll give them disadvantage", "they have advantage")
+_THEY_ADV = re.compile(r"\b(?:give|gives|giving|gave)\s+(?:them|him|her|it)\s+(?P<a>dis)?advantage\b|"
+                       r"\b(?:they|he|she|it)\s+(?:have|has|get|gets|got)\s+(?P<b>dis)?advantage\b", re.I)
+_LOWER = re.compile(r"\b(?:smaller|lower|lowest|smallest)\b", re.I)
+_HIGHER = re.compile(r"\b(?:higher|highest|bigger|biggest)\b", re.I)
+_ORDINAL = re.compile(r"\b(first|second|third|fourth|fifth|other|last)\s+(?:one|guard|guy|of them)\b", re.I)
+# v2.57: the side that rolls against each skill (for the rows under a contest)
+CONTEST = {"Stealth": "Perception", "Sleight of Hand": "Perception", "Deception": "Insight", "Persuasion": "Insight",
+           "Intimidation": "Insight", "Athletics": "Athletics", "Acrobatics": "Athletics", "Performance": "Insight"}
+AGAINST_SKILLS = {"Stealth": ("Perception", "Investigation"), "Sleight of Hand": ("Perception", "Investigation"),
+                  "Deception": ("Insight", "Perception"), "Persuasion": ("Insight",), "Intimidation": ("Insight",),
+                  "Athletics": ("Athletics", "Acrobatics"), "Acrobatics": ("Athletics",), "Performance": ("Insight",)}
+_ONLY_SKILL = re.compile(rf"\W*(?:an?\s+)?(?P<s>{_SKILL_RX})(?:\s+(?:check|roll|please))?\W*", re.I)
+ASK_LONG = 100.0       # a skill check, ability check or save still waiting for its number, up to this many seconds
+CONTEST_AFTER = 20.0   # the other side's roll in a contest, said up to this many seconds after the roll
+
+
+def opposed_check(text, following=()):
+    """v2.56: a contest ("beat his Perception with a Sleight of Hand"). -> (the check rolled, or None when not heard,
+    the other side's skill), or None when the text is not a contest. following: [(seconds after, text)] of the next
+    lines, for a "with a…" that someone else finishes ("Sleight. Of. Hand.") within 15 s."""
+    t = skill_text(text)
+    m = _OPPOSED.search(t)
+    if not m:
+        return None
+    opp = SKILLS[m.group("opp").lower()]
+    own = skill_named(t[m.end():]) or skill_named(t[:m.start()])
+    if own is None:
+        for dt, nxt in following:
+            if dt > 15:
+                break
+            own = skill_named(nxt)
+            if own:
+                break
+    if own == ("skill", opp):
+        own = None
+    return own, opp
+
+
+def _strong_results(found):
+    """The numbers in a line that are surely a d20 roll (a die and bonus, a natural 20 / 1, "rolled 17", "that's a
+    25"), not a bare number: taken for an ask that is still waiting after its usual window (v2.56)."""
+    said = re.compile(r"^(?:rolled|got|total|that'?s|that is|it'?s|it is|makes|gonna be|going to be|(?:max(?:imum)? )?roll of)\b", re.I)
+    return [r for r in found if r.get("kind") == "d20" and not r.get("to_hit") and (r.get("nat") or 1 <= (r.get("total") or 0) <= 30)
+            and (r.get("bonus") is not None or r.get("nat") or said.search(str(r.get("said") or "")))]
+
+
+def pick_against(found, text, adv=""):
+    """v2.57: the other side's number in one line: with two numbers, the lower one for disadvantage ("smaller number",
+    or the DM said they have disadvantage), the higher for advantage, else a natural 20 / 1, else the last.
+    -> (result, the number not used or None)."""
+    d20 = [r for r in found if r.get("kind") == "d20" and (r.get("total") is not None or r.get("nat"))]
+    if not d20:
+        return None, None
+    if len(d20) > 1:
+        val = lambda r: r.get("total") if r.get("total") is not None else r.get("nat")
+        low = _LOWER.search(text or "") or (adv == "dis" and not _HIGHER.search(text or ""))
+        high = _HIGHER.search(text or "") and not _LOWER.search(text or "") or (adv == "adv" and not low)
+        if low or high:
+            keep = (min if low else max)(d20, key=val)
+            other = next(r for r in d20 if r is not keep)
+            return keep, val(other)
+    return next((r for r in d20 if r.get("nat")), d20[-1]), None
+
+
+def _long_open(cur, t):
+    """v2.56: a skill check, ability check, save or contest with no number yet stays open for ASK_LONG seconds
+    (the table talks for a minute, then "18 plus 7"); a contest also takes the other side's roll after it."""
+    if cur is None or t - cur["start"] > ASK_LONG:
+        return False
+    if not (cur["check"][0] in ("skill", "check", "save") or cur.get("opposed")):
+        return False
+    d20 = [r for r in cur["results"] if r.get("kind") == "d20"]
+    if not d20:
+        return True
+    return bool(cur.get("opposed")) and t - max(r["end"] for r in d20) <= CONTEST_AFTER
+
+
+def _against_value(a):
+    return a.get("total") if a.get("total") is not None else (1 if a.get("nat") == 1 else None)
+
+
+def contest_outcome(event):
+    """v2.56: a contest's pass / fail from the two sides: ('pass'|'fail', evidence) or (None, ''). v2.57: every roll
+    against it (two guards) has to be beaten. A tie is left to you (the rules keep things as they were)."""
+    against = [a for a in (event.get("against") or []) if _against_value(a) is not None]
+    own = next((r for r in reversed(event.get("results") or []) if r.get("kind") == "d20" and r.get("total") is not None), None)
+    if not against or own is None:
+        return None, ""
+    best = max(against, key=_against_value)
+    theirs = _against_value(best)
+    what = (f"{own['total']} against {event.get('opposed')} " + ", ".join(str(_against_value(a)) for a in against)
+            + (" (natural 1)" if len(against) == 1 and best.get("nat") == 1 else ""))
+    if own["total"] == theirs:
+        return None, what + ": a tie"
+    return ("pass" if own["total"] > theirs else "fail"), what
 
 
 def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=30.0, wide_lead=30.0):
@@ -284,6 +472,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
     dm = set(dm or ())
     events, current = [], None
     declared = None   # v2.46: (time, speaker, text) of "I attack the wolf"
+    last_heal = None   # v2.58: (time, amount) of the last healing said
     for i, seg in enumerate(ordered):
         text = str(seg.get("text") or "")
         speaker = seg.get("speaker_id", "")
@@ -293,24 +482,54 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
         pending = current and current.get("_pending")
         in_window = current is not None and (t - current["start"] <= window or bool(pending and t - pending["t"] <= late_total))
         if (in_window and declared and declared[1] == speaker and t - declared[0] <= 15 and speaker not in dm
-                and current["asked_by"] != speaker and not (pending and pending["speaker"] == speaker)
+                and current["asked_by"] != speaker and not (pending and pending["speaker"] == speaker and pending["t"] > declared[0])
                 and any(r["kind"] == "d20" and r["total"] is not None for r in read_results(text))):
             in_window = False   # v2.46: someone else's roll was still open, but this player just said what they attack
+        long_only = False
+        if (not in_window and _long_open(current, t) and not detect_check(text) and not dm_attack_check(text, speaker, dm)
+                and not (declared and declared[1] == speaker and t - declared[0] <= 15)):
+            # v2.56: a check still waiting for its number: a sure roll said now is its number (the other side's roll
+            # in a contest, when the DM says it); other talk is passed over and the check stays open
+            if _strong_results(read_results(text)) and (speaker not in dm or current.get("opposed")):
+                in_window = long_only = True
+            elif not unasked_roll(text) and not _NAT.search(text) and _heal_line(ordered, i, t) is None:
+                continue
         check = dm_attack_check(text, speaker, dm) if not in_window or (current and current["check"][0] != "dm_attack") else None
         if check and check[0] == "attack" and in_window:
             check = None                # "does that hit?" inside a roll already found belongs to it
         if not check:
             check = detect_check(text)
+        if not check and speaker in dm:
+            m = _ONLY_SKILL.fullmatch(skill_text(text).strip())
+            if m:   # v2.57: the DM saying only "Perception." is asking for it
+                check = ("skill", SKILLS[m.group("s").lower()])
         unasked = False   # v2.43: a row nobody asked for shows "—" under Asked by
+        heal_n = None
         if not check and not in_window and declared and declared[1] == speaker and t - declared[0] <= 15 and not counting(text):
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
             if plain:   # v2.46: "I attack the wolf." … "So, that's a 13."
                 check = ("attack", None); unasked = True
+        if not check and not in_window and speaker not in dm and _SELF_HIT.search(text) and not counting(text):
+            plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
+            if plain:   # v2.58: "I don't think I hit, because that is a 16."
+                check = ("attack", None); unasked = True
+        if not check and not in_window and dm and speaker in dm and not counting(text):
+            plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 40]
+            if plain and _hit_reply(ordered, i, t, dm):
+                check = ("dm_attack", None)   # v2.58: "Okay, that's a 17+." "It hits."
+        if not check:
+            heal_n = _heal_line(ordered, i, t)
+            if heal_n is not None and last_heal and last_heal[1] == heal_n and t - last_heal[0] <= 30:
+                last_heal, heal_n = (t, heal_n), None   # "You got that five healing." "Yes, five healing": said again
+                continue
+            if heal_n is not None:
+                last_heal = (t, heal_n)
+                check = ("healing", None); unasked = True   # v2.58: "You get seven." after "Can anyone heal him?"
         if not check and not in_window:
             check = unasked_roll(text); unasked = bool(check)
         elif not check and current["check"][0] in ("damage", "dc") and unasked_roll(text) == ("unknown", None):
             check = ("unknown", None); unasked = True   # "17 plus 6" just after someone talked about damage is a new d20 roll
-        if not check and _NAT.search(text) and not in_window:
+        if not check and _NAT.search(text) and not in_window and not _WOULD_HAVE.search(text):
             check = ("unknown", None); unasked = True   # a natural 20 / 1 said on its own is worth a row
         if check and check[0] != "dm_attack" and not unasked and read_results(text) and not _ASKED.search(text):
             unasked = True   # the line gives its own result ("Ten points of damage"): said, not asked for
@@ -318,6 +537,16 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             check = None                # "…and the damage" after an attack belongs to that attack
         if check and check[0] == "dc" and in_window:
             check = None
+        if (check == ("initiative", None) and in_window and current["check"][0] != "initiative"
+                and _HYPOTHETICAL.search(text)):
+            check = None   # v2.56: "there might be initiative soon" while a roll is open: talk, not a new roll
+        opposed = None
+        if check and check[0] in ("skill", "check") and not (in_window and current.get("opposed")):
+            oc = opposed_check(text, [(float(s["start"]) - t, str(s.get("text") or "")) for s in ordered[i + 1:i + 6]])
+            if oc:   # v2.56: "beat his Perception with a…" "Sleight of hand.": a Sleight of Hand check against Perception
+                check, opposed = (oc[0] or ("unknown", None)), oc[1]
+        elif check and check[0] in ("skill", "check") and in_window and current.get("opposed") and current["check"][0] in ("unknown",) + (check[0],):
+            check = None   # the skill named for the contest already open
         if check:
             same = current and current["check"] == check and t - current["start"] < 8
             if not same:
@@ -328,6 +557,8 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                            "check": check, "ask_text": text.strip(), "context": (before + " " + text).strip(), "results": [],
                            "target": named(text, people), "target_sid": "", "ac_said": None, "_pending": None,
                            "unasked": unasked, "_asked_roll": None}
+                if opposed:
+                    current["opposed"] = opposed
                 if check[0] == "dm_attack":
                     if speaker not in dm:
                         current["target_sid"] = speaker      # "does it get my AC?"
@@ -335,6 +566,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                         nxt = next((s for s in ordered[i + 1:] if float(s["start"]) - t <= 15
                                     and s.get("speaker_id", "") and s.get("speaker_id", "") not in dm), None)
                         current["target_sid"] = nxt.get("speaker_id", "") if nxt else ""
+                        current["target_guess"] = bool(nxt)   # v2.58: nobody said who: the first player to answer
                 events.append(current)
                 in_window = True
             elif text.strip() not in current["context"]:
@@ -351,12 +583,74 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     current["_asked_roll"] = t   # v2.46: "What did it roll?": the bare number said next is the DM's
                 if speaker not in dm and _SHIELD.search(text) and not current.get("shield"):
                     current["shield"] = {"t": t, "speaker": speaker, "text": text.strip()}
-            found = read_results(text)
+            pend0 = current.get("_pending")
+            faces = (dice_faces(text, pend0.get("dice"), pend0.get("bonus")) if pend0 and pend0.get("speaker") == speaker
+                     and t - pend0["t"] <= late_total and seg.get("_edit_id") != pend0["edit_id"] else None)
+            plus = _PLUS_ONLY.fullmatch(text.strip())
+            last20 = next((x for x in reversed(current["results"]) if x["kind"] == "d20"), None)
+            opener = current["asked_by"] == speaker or any(x.get("speaker") == speaker and x["kind"] == "d20" for x in current["results"])
+            if faces:   # v2.54: "6, 4, and 1" after "3d6 plus 3": the damage total is 6 + 4 + 1 + 3 = 14
+                found = [{"kind": "damage", "dice": [], "bonus": None, "total": sum(faces) + (pend0.get("bonus") or 0),
+                          "die": None, "nat": None, "said": text.strip(), "faces": faces}]
+            elif kind == "healing":
+                found = ([{"kind": "healing", "dice": [], "bonus": None, "total": heal_n, "die": None, "nat": None,
+                           "said": text.strip()}] if heal_n is not None else [])
+            elif (plus and kind in ("attack", "spell_attack", "dm_attack", "unknown") and last20 and last20.get("speaker") == speaker and last20["die"] is None and last20["bonus"] is None
+                  and last20["total"] is not None and not last20.get("nat") and t - last20["start"] <= 8
+                  and number(plus.group("n")) is not None and number(plus.group("n")) <= 15):
+                # v2.58: "Number twelve." … "Plus four.": one roll, 12 + 4 = 16
+                b = number(plus.group("n"))
+                last20.update(die=last20["total"], bonus=b, total=last20["total"] + b, said=f"{last20['said']} … {text.strip()}",
+                              text=f"{last20['text']} … {text.strip()}", end=float(seg["end"]))
+                current["end"] = max(current["end"], float(seg["end"]))
+                found = []
+            elif (kind in ("attack", "spell_attack", "unknown") and opener and _DIE_PLUS_OPEN.search(text)
+                  and not any(r["kind"] == "damage" for r in read_results(text))
+                  and any(x["kind"] == "d20" and ((x.get("total") or 0) >= 5 or x.get("nat") == 20) for x in current["results"])):
+                # v2.58: "Um, five plus..." after the hit: the damage die said, the bonus left for the sheet
+                n = number(_DIE_PLUS_OPEN.search(text).group("n"))
+                found = ([{"kind": "damage", "dice": [], "bonus": None, "total": None, "die": None, "nat": None,
+                           "said": text.strip(), "faces": [n], "open_bonus": True}] if n and 1 <= n <= 12 else [])
+            else:
+                found = read_results(text)
+            if long_only:
+                found = _strong_results(found)
+            if kind in ("skill", "check") and dm and speaker in dm:
+                m = _THEY_ADV.search(text)
+                if m:   # v2.57: "I'll give them disadvantage": the other side's roll
+                    current["against_adv"] = "dis" if (m.group("a") or m.group("b")) else "adv"
+                if not current.get("opposed") and _AGAINST_YOU.search(text):
+                    # v2.57: "First guard rolling against you": a contest (Stealth against Perception)
+                    current["opposed"] = CONTEST.get(current["check"][1], "the other side")
+            if current.get("opposed") and dm and speaker in dm:
+                # v2.56 / v2.57: the DM's numbers in a contest are the other side's rolls (before or after the roll),
+                # one per line: "Max roll of a 9." "Second one… rolled a 19, take the smaller… max roll of 11."
+                r, dropped = pick_against(found, text, current.get("against_adv", ""))
+                if r is not None:
+                    o = _ORDINAL.search(text)
+                    current.setdefault("against", []).append(
+                        {"total": r.get("total"), "nat": r.get("nat"), "text": text.strip(), "start": t, "end": float(seg["end"]),
+                         "edit_id": seg.get("_edit_id"), "speaker": speaker, "dropped": dropped,
+                         "label": (o.group(1).lower() + " one") if o else ""})
+                    current["opponent_roll"] = current["against"][-1]
+                    current["end"] = max(current["end"], float(seg["end"]))
+                found = [r for r in found if r.get("kind") != "d20"]
             if kind in ("dm_attack", "attack") and not any(r["kind"] == "d20" for r in found) and attack_number(text):
                 found.insert(0, attack_number(text))   # "does a 17 hit?"
             for r in found:
                 if r["kind"] == "damage" and kind not in ("attack", "spell_attack", "damage", "unknown", "dm_attack"):
                     continue   # dice during a skill check or save are something else (a loot table, a d12 …)
+                if kind == "death" and r["kind"] == "d20" and any(x["kind"] == "d20" for x in current["results"]):
+                    continue   # v2.58: a death save is one roll; numbers in the DM's story after it ("two deep cuts") are not its result
+                if (kind in ("attack", "spell_attack", "unknown") and current.get("unasked") and r.get("nat") and dm
+                        and speaker not in dm and speaker != current["asked_by"]
+                        and any(x.get("speaker") == current["asked_by"] and x["kind"] == "d20" for x in current["results"])):
+                    continue   # v2.58: someone else joking "that's a nat 20" while the roller re-rolls
+                if (kind == "dm_attack" and current.get("target_guess") and speaker in dm and r["kind"] == "d20"
+                        and not any(x["kind"] == "d20" for x in current["results"])):
+                    replier = _hit_reply(ordered, i, t, dm)
+                    if replier:   # v2.58: the one who answers "It hits" to the DM's number is the one attacked
+                        current["target_sid"] = replier
                 asked = current.get("_asked_roll")
                 if (kind == "dm_attack" and dm and speaker not in dm and asked is not None and t - asked <= 8 and r["kind"] == "d20"
                         and r["die"] is None and r["bonus"] is None and not any(x["kind"] == "d20" for x in current["results"])):
@@ -364,17 +658,23 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     # as a player (the speaker labels often get a quick answer wrong)
                     r = {**r, "dm_answer": True}
                     current["_asked_roll"] = None
+                elif (kind == "dm_attack" and dm and speaker not in dm and r.get("hit_me")
+                      and not any(x["kind"] == "d20" for x in current["results"])):
+                    r = {**r, "restated": True}   # v2.55: "23 to hit me": the DM's number said back by the one attacked
+                    if not current.get("target_sid") and not current.get("target"):
+                        current["target_sid"] = speaker
                 elif kind == "dm_attack" and dm and speaker not in dm:
                     continue   # the DM's roll is the DM's number; players answering ("16?") are not it
                 if kind == "dm_attack" and _AC_SAID.search(text) and r["kind"] == "d20" and r["die"] is None:
                     continue   # "AC 16" is not the roll
-                if kind == "damage" and r["kind"] == "d20" and r["die"] is None and r["total"] is not None:
+                if kind == "damage" and r["kind"] == "d20" and r["die"] is None and r["total"] is not None and not r.get("to_hit"):
                     r = {**r, "kind": "damage", "dice": [], "bonus": None}   # "Nine." after "roll damage"
                 extra = {"speaker": speaker, "edit_id": seg.get("_edit_id"), "start": t, "end": float(seg["end"]),
                          "text": text.strip(), "named": named(text, people),
                          "about_other": bool(r["kind"] == "damage" and _ABOUT_OTHER.search(text))}
                 pend = current["_pending"]
-                plain = r["kind"] == "d20" and r["die"] is None and r["bonus"] is None and not r["nat"] and r["total"] is not None
+                plain = (r["kind"] == "d20" and r["die"] is None and r["bonus"] is None and not r["nat"] and r["total"] is not None
+                         and not r.get("to_hit"))   # v2.55: "a 12 to hit" is never a damage total
                 said_total = r["kind"] == "damage" and not r["dice"] and r["total"] is not None
                 if pend and t - pend["t"] <= late_total and (plain or said_total) and seg.get("_edit_id") != pend["edit_id"]:
                     # the total of the damage dice said a moment ago, by the roller or read out by someone else
@@ -383,11 +683,13 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     current["_pending"] = None
                 elif r["kind"] == "damage" and r["dice"] and r["total"] is None:
                     current["_pending"] = {"t": t, "speaker": speaker, "edit_id": seg.get("_edit_id"), "said": r["said"],
-                                           "named": extra["named"]}
+                                           "named": extra["named"], "dice": r["dice"], "bonus": r.get("bonus")}
                 elif r["kind"] == "damage" and r["total"] is not None:
                     current["_pending"] = None
                 current["results"].append({**r, **extra})
                 current["end"] = max(current["end"], float(seg["end"]))
+            if kind == "healing":
+                current = None   # v2.58: a healing amount is one line; the next numbers are something else
         elif current is not None:
             current = None
     starts = [float(x["start"]) for x in ordered]
@@ -399,9 +701,12 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
         lo = bisect.bisect_left(starts, e["start"] - wide_lead)
         hi = bisect.bisect_right(starts, e["end"])
         e["wide_context"] = " ".join(str(x.get("text") or "").strip() for x in ordered[lo:hi])
-        # what the roller, the asker and the DM said from 10 s before to the last number (for advantage)
+        # what the roller, the asker and the DM said from 10 s before to 3 s after the first d20 number (for advantage).
+        # v2.54: the d20 part only: advantage is said before or with the d20 roll; up to the last damage number it took in talk
+        # about someone else ("the cleric should have had disadvantage" half a minute after the attack and its damage)
         who = {e["asked_by"]} | {r.get("speaker", "") for r in e["results"]} | dm
-        last = max([r["end"] for r in e["results"]] or [e["end"] + 10])
+        d20_ends = [r["end"] for r in e["results"] if r.get("kind") == "d20"]
+        last = (d20_ends[0] + 3) if d20_ends else max([r["end"] for r in e["results"]] or [e["end"] + 10])
         lo, hi = bisect.bisect_left(starts, e["start"] - 10), bisect.bisect_right(starts, last)
         e["adv_text"] = " ".join(str(x.get("text") or "").strip() for x in ordered[lo:hi] if x.get("speaker_id", "") in who)
         # v2.44: a roll nobody asked for with nothing about a roll in the 30 s before it: maybe a gap in the transcript
@@ -428,13 +733,103 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 if m and x.get("speaker_id", "") not in dm and number(m.group("n")) and 5 <= number(m.group("n")) <= 30:
                     e["ac_answer"] = {"n": number(m.group("n")), "speaker": x.get("speaker_id", ""), "text": str(x.get("text")).strip()}
                     break
+    for e in events:
+        hit = _unsaid_hit(e, ordered, starts, dm)
+        if hit:   # v2.58: "It does 1d8 plus 2." "That hits." "It drops.": the attack, no number said
+            e["check"] = ("attack", None)
+            e["results"].insert(0, hit)
+    extra = initiative_countdown(ordered, dm, people, events)   # v2.55
+    if extra:
+        events = sorted(events + extra, key=lambda e: e["start"])
     return events
 
 
 _LEAD = re.compile(r"\b(?:attack|attacks|hit|hits|roll|rolls|rolling|damage|swing|shoot|stab|slash|cast|spell|smit\w*|sneak|d\d{1,2}|dice)\b", re.I)
 # v2.46: a player saying what they attack ("I attack the wolf"): the number they say next is that attack
 _DECLARE = re.compile(r"\b(?:take a swing|swing at|swings? at|attack(?:ing)?|go(?:ing)? for (?:the|him|her|it|them)|shoot(?:ing)?|"
-                      r"stab(?:bing)?|slash(?:ing)?|hit (?:it|him|her|them|the \w+) with|smit(?:e|ing))\b", re.I)
+                      r"stab(?:bing)?|slash(?:ing)?|hit (?:it|him|her|them|one|that \w+|this \w+|the \w+) with|smit(?:e|ing))\b", re.I)
+# v2.58: a player saying their own number hits or misses: "I don't think I hit, because that is a 16."
+_SELF_HIT = re.compile(r"\bI (?:don'?t think I |think I |probably |might |might not |didn'?t |don'?t )?(?:hit|miss)\b", re.I)
+# v2.58: a player answering the DM's bare number: "It hits." "That meets…" "Does that hit me?"
+_HIT_REPLY = re.compile(r"\b(?:it|that) (?:hits|meets|beats|gets)\b|\bthat meets\b|\bdoes (?:it|that) hit\b|\bit hits\b"
+                        r"|\b(?:that|it) (?:misses|doesn'?t hit)\b", re.I)
+# v2.58: "Plus four." on its own: the bonus for the bare number the same person said a moment ago
+_PLUS_ONLY = re.compile(rf"\W*(?:plus|\+)\s*(?P<n>{_NUM})\W*", re.I)
+# v2.58: "Um, five plus..." after a hit: the damage die said, the bonus left unsaid (worked out from the sheet)
+_WOULD_HAVE = re.compile(r"\b(?:would(?:'ve| have)|woulda|could(?:'ve| have)|coulda|if I had|if I'd)\b", re.I)
+_HEAL_WORD = re.compile(r"\bheal(?:s|ed|ing|er)?\b|\bcure wounds\b|\bpotion\b|\bhit points? back\b|\bregain|\blay on hands\b"
+                        r"|\bgoodberr|\bspare the dying\b", re.I)
+_HEAL_SAID = re.compile(rf"\b(?:heal(?:s|ed)?(?:\s+(?:you|him|her|them|yourself|myself|it))?\s+(?:for\s+)?|regain(?:s|ed)?\s+"
+                        rf"|you get\s+|get\s+back\s+)(?:a |an )?(?P<n>{_NUM})\b(?!\s*(?:feet|foot|ft|gold|gp|damage|to hit|"
+                        rf"minutes?|hours?|turns?|rounds?|times|more|of them|people|days?)\b)", re.I)
+_HEAL_POINTS = re.compile(rf"\b(?P<n>{_NUM})\s*(?:hit points?|hp)\s*(?:back|of healing)\b|\b(?P<m>{_NUM})\s*(?:points? of\s*)?healing\b", re.I)
+
+
+def healing_said(text, before=""):
+    """v2.58: a healing amount said, or None: "I heal you for 7", "regain 5", "8 hit points back", and "You get seven."
+    when healing was talked about in the lines before (before: the text of the last 40 s)."""
+    text = text or ""
+    m = _HEAL_POINTS.search(text)
+    if m:
+        n = number(m.group("n") or m.group("m"))
+    else:
+        m = _HEAL_SAID.search(text)
+        if not m:
+            return None
+        n = number(m.group("n"))
+        if m.group(0).lower().startswith("you get") and not (_HEAL_WORD.search(text) or _HEAL_WORD.search(before or "")):
+            return None
+    return n if n is not None and 1 <= n <= 80 else None
+
+
+def _heal_line(ordered, i, t):
+    """v2.58: healing_said for line i, with the 40 s before it as the talk it follows."""
+    text = str(ordered[i].get("text") or "")
+    if not (_HEAL_SAID.search(text) or _HEAL_POINTS.search(text)):
+        return None
+    before = " ".join(str(s.get("text") or "") for s in ordered[max(0, i - 25):i] if t - float(s["start"]) <= 40)
+    return healing_said(text, before)
+
+
+_NO_NUMBER_HIT = re.compile(r"\b(?:that|it) hits\b|\bthat'?s a hit\b|\byou hit (?:it|him|her|them)\b", re.I)
+
+
+def _unsaid_hit(e, ordered, starts, dm, within=15.0):
+    """v2.58: a player's damage dice with no attack number, then "That hits" in the next few seconds (often when any
+    number would have killed it): a d20 result with no total ('unsaid'), credited to the player, or None."""
+    import bisect
+    if (e["check"][0] != "damage" or not e.get("unasked") or not dm or e["asked_by"] in dm
+            or any(r["kind"] == "d20" for r in e["results"])
+            or not any(r["kind"] == "damage" and r.get("dice") and r.get("speaker") == e["asked_by"] for r in e["results"])):
+        return None   # only the player's own damage dice ("1d6 plus 4"), not a total said about damage taken
+    for x in ordered[bisect.bisect_right(starts, e["start"]):]:
+        t = float(x["start"])
+        if t - e["start"] > within:
+            break
+        text = str(x.get("text") or "")
+        if detect_check(text) or any(r["kind"] == "d20" for r in read_results(text)):
+            return None
+        m = _NO_NUMBER_HIT.search(text)
+        if m and not text.strip().endswith("?"):
+            return {"kind": "d20", "die": None, "bonus": None, "total": None, "nat": None, "said": m.group(0), "unsaid": True,
+                    "speaker": e["asked_by"], "said_by": x.get("speaker_id", ""), "edit_id": x.get("_edit_id"), "start": t,
+                    "end": float(x["end"]), "text": text.strip(), "named": "", "about_other": False}
+    return None
+
+
+def _hit_reply(ordered, i, t, dm, within=6.0):
+    """v2.58: the speaker id of a player who answers the DM's number with "It hits" / "That meets…" in the next few
+    seconds, or ''."""
+    for s in ordered[i + 1:i + 6]:
+        if float(s["start"]) - t > within:
+            break
+        sid = s.get("speaker_id", "")
+        if sid and sid not in dm and _HIT_REPLY.search(str(s.get("text") or "")):
+            return sid
+    return ""
+
+
+_DIE_PLUS_OPEN = re.compile(rf"^\W*(?:uh|um|so|okay|ok)?\W*(?P<n>{_NUM})\s*(?:plus|\+)\s*(?:\.\.\.|…|my \w+|\W*$)", re.I)
 _WHAT_ROLL = re.compile(r"\b(?:what|how much) (?:did|does|do) (?:it|he|she|they|that|you) (?:roll|get)\b", re.I)
 _SHIELD = re.compile(r"^\W*shield\W*$|\b(?:cast(?:ing|s)?|use|using|I'?ll|I) (?:the )?shield\b|\bshield spell\b", re.I)
 _AC_ASKED = re.compile(r"\b(?:AC|armou?r class)\b", re.I)
@@ -606,6 +1001,8 @@ def detect_advantage(event):
         before = text[max(0, m.start() - 22):m.start()].casefold()
         if re.search(r"\b(?:no|not|no longer have|don'?t have|doesn'?t have|don'?t get|without|lose|lost|cancels?|cancelled)\s+(?:any\s+|the\s+|your\s+)?$", before):
             continue
+        if re.search(r"\b(?:give|gives|giving|gave)\s+(?:them|him|her|it|the\s+\w+)\s+$|\b(?:they|they've|they'll)\s+(?:have|has|get|got)\s+$", before):
+            continue   # v2.59: advantage given to "them" / "the ogre": the other side's roll, not this one
         end = re.search(r"[.!?]", text[m.end():])
         if end and end.group(0) == "?":
             continue   # asked about ("any advantage to Thunderwave?"), not had
@@ -796,7 +1193,8 @@ def check_label(check):
     kind, what = check
     return {"skill": f"{what} check", "check": f"{what} check", "save": f"{what} save", "initiative": "Initiative",
             "death": "Death save", "attack": "Attack roll", "spell_attack": "Spell attack", "damage": "Damage",
-            "dc": "Save DC said", "unknown": "Roll (check not said)", "dm_attack": "DM attack"}.get(kind, kind) \
+            "dc": "Save DC said", "unknown": "Roll (check not said)", "dm_attack": "DM attack",
+            "healing": "Healing"}.get(kind, kind) \
         if not (kind == "save" and not what) else "Saving throw"
 
 
@@ -817,11 +1215,11 @@ def snapshot_for(snapshots, when_iso):
 _FAIL = re.compile(r"\b(miss(?:es|ed)?|whiff(?:s|ed)?|bounces? off|bounced off|deflect(?:s|ed)?|glances? off|glanced off|"
                    r"doesn'?t (?:quite )?(?:hit|do enough|work|beat|make it|get the job done)|didn'?t (?:hit|work|make it|beat|get the job done)|"
                    r"(?:ain'?t|isn'?t|is not|not) (?:going to |gonna )?hit(?:ting)?|"
-                   r"you don'?t (?:see|find|notice|hit|manage)|not enough|fail(?:s|ed)?|no luck|"
+                   r"you don'?t (?:see|find|notice|hit|manage)|(?:doesn'?t|don'?t|does not|do not) believe (?:you|him|her|them)|sees? (?:right )?through|not enough|fail(?:s|ed)?|no luck|"
                    r"(?:it |he |she |they )?(?:blocks?|blocked|parr(?:y|ies|ied)|resist(?:s|ed)?)|too low|nothing happens|you see nothing)\b", re.I)
 _PASS = re.compile(r"(\b(?:it|that|you|he|she) hits?\b(?! for)|\bwell hit\b|\bthat'?s a hit\b|\bconnects?\b|\bthat'?ll do\b|\bthat works\b|"
                    r"\byou(?:'re| are) in(?=[,.!]|\s*$)|\bsucceed(?:s|ed)?\b|\bsuccess\b|\bpass(?:es|ed)?\b|\bmade it\b|"
-                   r"\byou (?:see|notice|spot|find|manage|recall|remember)\b|\b(?:we|i) (?:all )?believe you\b|\bpretty good\b|"
+                   r"\byou (?:see|notice|spot|find|manage|recall|remember)\b|\b(?:we|i|they|he|she|everyone) (?:all )?believes? (?:you|him|her|them)\b|\bpretty good\b|"
                    r"\b(?:great|good|nice) roll\b|\bbeats? (?:it|that|his|her|the)\b|\broll (?:for |me )?(?:your )?damage\b|"
                    r"\bthat kills\b|\byou kill\b|\bit dies\b)", re.I)
 _TAKEN = re.compile(rf"\b(?:take|takes|took|taking|suffer|suffers)\s+(?:a\s+)?(?P<n>{_NUM})\s*(?:points? of\s*)?(?:\w+\s)?damage\b"
@@ -833,6 +1231,9 @@ def detect_outcome(event, segments, window=20.0):
     """('pass'|'fail', evidence text, edit_id) or (None, '', None) from what is said after the roll.
     A natural 20 / 1 decides it; damage said after an attack means it hit."""
     kind = event["check"][0]
+    won, why = contest_outcome(event)   # v2.56: a contest is decided by the two rolls
+    if won:
+        return won, why, (event.get("opponent_roll") or {}).get("edit_id")
     for r in event["results"]:
         if r.get("nat") == 20:
             return "pass", r["text"], r.get("edit_id")
@@ -864,6 +1265,52 @@ def detect_outcome(event, segments, window=20.0):
         if _PASS.search(text):
             return "pass", text.strip(), seg.get("_edit_id")
     return None, "", None
+
+
+def worked_out_damage(result, info):
+    """v2.58: "Um, five plus..." (the damage die said, the bonus not): the total from the sheet's damage bonus when every
+    weapon in play has the same one. -> the result with 'total' and 'worked_out' ("5 + 2 Spear"), or unchanged."""
+    weapons = (info or {}).get("damage") or []
+    bonuses = {w.get("bonus") for w in weapons}
+    if not result.get("faces") or len(bonuses) != 1 or None in bonuses:
+        return result
+    b = bonuses.pop()
+    names = " / ".join(dict.fromkeys(w["name"] for w in weapons))
+    faces = " + ".join(str(f) for f in result["faces"])
+    return dict(result, total=sum(result["faces"]) + b, worked_out=f"{faces} {'+' if b >= 0 else '-'} {abs(b)} {names}")
+
+
+# v2.58: a death save rolled behind the screen (number not said): what is said later decides it
+_DEATH_PASS_LATER = re.compile(r"\bnat(?:ural)?\s*(?:20|twenty)\b|\b(?:I'?m|you'?re|he'?s|she'?s|they'?re) (?:back )?up\b"
+                               r"|\b(?:get|gets|got|getting|come|comes|came|coming) (?:back )?up\b|\bstabili[sz](?:e|ed|es)\b"
+                               r"|\b(?:you'?re|he'?s|she'?s|I'?m|they'?re) stable\b|\bthree (?:successes|passes)\b", re.I)
+_UP_ONLY = re.compile(r"\b(?:I'?m|you'?re|he'?s|she'?s|they'?re) (?:back )?up\b|\b(?:get|gets|got|getting|come|comes|came|coming) (?:back )?up\b", re.I)
+
+
+def death_save_later(event, segments, window=600.0):
+    """('pass'|'fail', text, time) from talk up to `window` seconds after a death save whose number was not said, or
+    None. A natural 20 / getting up / stable is a pass, dying is a fail. Getting up after healing says nothing about
+    the save, so after healing only a natural 20 or "stable" counts; the next death save stops the search."""
+    start = max([event["start"]] + [r["start"] for r in event.get("results") or []])
+    healed = False
+    ordered = sorted(segments, key=lambda s: float(s["start"]))
+    for i, seg in enumerate(ordered):
+        t = float(seg["start"])
+        if t <= start + 1:
+            continue
+        if t > start + window:
+            break
+        text = str(seg.get("text") or "")
+        if detect_check(text) == ("death", None):
+            break
+        if _HEAL_WORD.search(text) or _heal_line(ordered, i, t) is not None:
+            healed = True
+        if _DIED.search(text):
+            return "fail", text.strip(), t
+        m = _DEATH_PASS_LATER.search(text)
+        if m and not (healed and _UP_ONLY.fullmatch(m.group(0))) and not text.strip().endswith("?"):
+            return "pass", text.strip(), t
+    return None
 
 
 def find_damage_taken(segments, names=()):
@@ -915,6 +1362,9 @@ def contributions(r):
         return effect + contributions(dict(r, effect=""))
     if kind in ("ignored", "damage_repeat", "dm_attack_repeat", "dm_damage"):
         return []
+    if kind == "reroll":   # v2.56: dice re-rolled (Lucky, Halfling luck): not a roll of its own, but the natural 20 / 1 happened
+        n = r.get("nat")
+        return [(who or "(not set)", "nat20" if n == 20 else "nat1", int(r.get("nat_dice") or 1))] if n in (20, 1) else []
     if kind == "dm_attack":
         # v2.46: the DM's own row: attacks, hits, misses and natural 20s / 1s
         out = [(DM_ROW, "attacks", 1)]
@@ -944,6 +1394,8 @@ def contributions(r):
     if kind == "taken":
         return [(r["target"], "damage_taken", int(r.get("amount") or 0))] if r.get("target") else []
     who = who or "(not set)"
+    if kind == "healing":   # v2.58
+        return [(who, "healing_done", int(r["total"]))] if r.get("total") is not None else []
     if kind == "damage":
         if r.get("damage") is not None:
             return [(who, "damage_dealt", int(r["damage"]))]
@@ -972,7 +1424,7 @@ DM_ROW = "DM"   # v2.46
 
 STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hits", "misses", "damage_dealt",
              "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage",
-             "kills", "downs", "deaths")
+             "kills", "downs", "deaths", "healing_done")
 
 
 # ---------- v2.53: combat: targets, kills, going down, dying -------------------------------------
@@ -1147,3 +1599,442 @@ def line_key(event, results, i):
         return None
     n = sum(1 for x in results[:i] if x is not None and (x.get("edit_id") or event.get("edit_id")) == eid)
     return f"line:{eid}|{n}"
+
+
+# ---------- v2.55: one roll = one row ---------------------------------------------------------------
+REPEAT_SAME_TOTAL = 60.0   # the same total said again within this many seconds (as roll_eval.SAME_TOTAL)
+REPEAT_DICE_BEFORE = 45.0  # dice named without a total, then the total, within this many (roll_eval.DICE_BEFORE)
+REPEAT_OTHER_WHO = 20.0    # someone else saying the same total, or the same dice, within this many (roll_eval.DUPLICATE)
+ASK_WINDOW = 60.0          # an ask with no number heard, then the number, within this many
+ASK_WINDOW_INITIATIVE = 90.0
+
+
+def _row_who(x):
+    return str(x.get("character") or x.get("player") or "").casefold()
+
+
+def _row_total(x):
+    r = x.get("result") or {}
+    return r.get("total") if isinstance(r, dict) else None
+
+
+def _row_family(x):
+    return {"damage": "damage", "roll": "d20"}.get(x.get("kind"))
+
+
+def _kinds_fit(a, b):
+    ka, kb = (a.get("check") or (None,))[0], (b.get("check") or (None,))[0]
+    if _row_family(a) == "damage" or _row_family(b) == "damage":
+        return _row_family(a) == _row_family(b) or "damage" in (ka, kb)
+    if ka == kb and ka in ("skill", "check", "save"):   # v2.57: a Perception ask is not answered by a Deception number
+        ca, cb = (a.get("check") or (None, None))[1], (b.get("check") or (None, None))[1]
+        return not (ca and cb and ca != cb)
+    return ka == kb or "unknown" in (ka, kb)
+
+
+def repeat_rows(rows):
+    """v2.55: one roll = one row. rows: the roll finder's rows (type, key, start, kind, check, result, character,
+    player, dm_attack, manual, outcome). -> (fold, uncounted):
+      fold      {row key: key of the earlier (or, for an ask, later) row of the same roll}: shown folded under it;
+      uncounted {row keys} that the session stats leave out, as the same roll is counted on another row.
+    Same person (or no one set on one of them), same family of roll:
+      * the same total said again within 60 s ("23 damage" … "you did 23?", "17 plus 3" … "got 20" … "20?"): the later
+        row folds and is not counted; for a d20 roll only when the later row is a bare total (no die and bonus said) or
+        said by someone else, so two attacks that both came to 15 stay two rows. Credited to someone else, only a bare
+        total within 20 s (the DM's "Nine damage." … a player's "Yeah, nine damage.");
+      * the same dice named again with no total within 20 s ("2D4" … "2D4? Okay, 2D4"): the later folds, not counted;
+      * damage dice with no total, then a damage total within 45 s: the total folds under the dice (where the attack
+        is), and the dice row is not counted (the total is);
+      * an ask with no number heard, then a number for the same kind of roll within 60 s (initiative 90 s): the ask
+        folds under that row and is not counted. An ask you set Pass / fail or No roll on stays as it is.
+    The DM's attacks are left out (their rows already fold by roll)."""
+    rolls = sorted((x for x in rows if x.get("type") == "roll" and not x.get("dm_attack")), key=lambda x: float(x["start"]))
+    fold, uncounted, dice_used = {}, set(), set()
+    for i, x in enumerate(rolls):
+        r = x.get("result")
+        if not r:
+            continue
+        t, tx, fam = float(x["start"]), _row_total(x), _row_family(x)
+        if fam is None or tx is None:
+            continue
+        for y in reversed(rolls[:i]):
+            dt = t - float(y["start"])
+            if dt > REPEAT_SAME_TOTAL:
+                break
+            if not y.get("result") or _row_family(y) != fam or not _kinds_fit(x, y):
+                continue
+            ty = _row_total(y)
+            bare = r.get("die") is None and r.get("bonus") is None and not r.get("nat") and not r.get("dice")
+            if _row_who(x) and _row_who(y) and _row_who(x) != _row_who(y):
+                # someone else saying the same total straight after ("Six. Nine damage." … "Yeah, nine damage.")
+                if not (ty is not None and ty == tx and bare and dt <= REPEAT_OTHER_WHO):
+                    continue
+            if ty is not None and ty == tx:
+                other = (r.get("said_by") or r.get("speaker")) != ((y.get("result") or {}).get("said_by") or y["result"].get("speaker"))
+                if fam == "damage" or bare or other:
+                    fold[x["key"]] = y["key"]; uncounted.add(x["key"])
+                    break
+            elif (fam == "damage" and ty is None and (y.get("result") or {}).get("dice") and dt <= REPEAT_DICE_BEFORE
+                  and y["key"] not in dice_used):
+                fold[x["key"]] = y["key"]; uncounted.add(y["key"]); dice_used.add(y["key"])
+                break
+    for i, x in enumerate(rolls):   # v2.57: "19." … "19 plus 2": the bare number was the die of the same roll
+        r = x.get("result") or {}
+        if _row_family(x) != "d20" or r.get("die") is None or r.get("bonus") is None or x["key"] in fold:
+            continue
+        for y in reversed(rolls[:i]):
+            if float(x["start"]) - float(y["start"]) > REPEAT_OTHER_WHO:
+                break
+            ry = y.get("result") or {}
+            if (y["key"] not in fold and _row_family(y) == "d20" and ry.get("die") is None and ry.get("bonus") is None
+                    and not ry.get("nat") and ry.get("total") == r["die"] and _kinds_fit(x, y)
+                    and not (_row_who(x) and _row_who(y) and _row_who(x) != _row_who(y))):
+                fold[y["key"]] = x["key"]; uncounted.add(y["key"])
+                break
+    for i, x in enumerate(rolls):   # the same dice named again with no total ("2D4" … "2D4? Okay, 2D4")
+        dice = sorted((x.get("result") or {}).get("dice") or [])
+        if not dice or _row_family(x) != "damage" or _row_total(x) is not None or x["key"] in fold:
+            continue
+        for y in reversed(rolls[:i]):
+            if float(x["start"]) - float(y["start"]) > REPEAT_OTHER_WHO:
+                break
+            if (_row_family(y) == "damage" and _row_total(y) is None
+                    and sorted((y.get("result") or {}).get("dice") or []) == dice):
+                fold[x["key"]] = y["key"]; uncounted.add(x["key"])
+                break
+    for i, x in enumerate(rolls):
+        if x.get("result") or x.get("manual") or x.get("outcome") in ("none", "ignore"):
+            continue
+        window = ASK_WINDOW_INITIATIVE if (x.get("check") or (None,))[0] == "initiative" else ASK_WINDOW
+        for z in rolls[i + 1:]:
+            if float(z["start"]) - float(x["start"]) > window:
+                break
+            if not z.get("result") or _row_total(z) is None and not (z.get("result") or {}).get("dice"):
+                continue
+            if not _kinds_fit(x, z) or (_row_who(x) and _row_who(z) and _row_who(x) != _row_who(z)):
+                continue
+            fold[x["key"]] = z["key"]; uncounted.add(x["key"])
+            break
+    return fold, uncounted
+
+
+# v2.56: a roll made again: Lucky, Halfling luck ("he gets to re-roll"), "roll another one", "roll it again"
+# ("roll again for the second attack" is a new roll, and "you got lucky" is not a re-roll)
+_REROLL = re.compile(r"\bre-?\s?roll(?:s|ed|ing)?\b|\broll(?:s|ing)?\s+(?:it\s+|that\s+)?again\b(?!\s+for\s+(?:your|the|his|her)?\s*"
+                     r"(?:second|other|next|third))|\broll another (?:one|d20)\b|\bhalfling luck\b|\b(?:use|using|used|my|his|her) lucky\b|"
+                     r"\blucky (?:feat|points?)\b", re.I)
+REROLL_WINDOW = 90.0
+
+
+def reroll_rows(rows, segments):
+    """v2.56: rolls made again. -> {row key: key of the roll that was kept (the last one)}.
+    A d20 row is re-rolled when the same person's next roll of the same kind comes within 90 s and a re-roll is
+    talked about from the first roll (3 s before it) up to the next one (or written in the note of a roll you added).
+    Three natural 1s re-rolled with Halfling luck, then 18 plus 7: the three fold under the 18 plus 7."""
+    import bisect
+    texts = sorted((float(s["start"]), str(s.get("text") or "")) for s in segments)
+    starts = [a for a, _t in texts]
+    rolls = sorted((x for x in rows if x.get("type") == "roll" and not x.get("dm_attack") and x.get("kind") == "roll"
+                    and (x.get("result") or {}).get("kind") == "d20"), key=lambda x: float(x["start"]))
+    nxt = {}
+    for i, x in enumerate(rolls):
+        t = float(x["start"])
+        for y in rolls[i + 1:]:
+            if float(y["start"]) - t > REROLL_WINDOW:
+                break
+            if not _kinds_fit(x, y) or (_row_who(x) and _row_who(y) and _row_who(x) != _row_who(y)):
+                continue
+            cx, cy = tuple(x.get("check") or ()), tuple(y.get("check") or ())
+            if cx != cy and "unknown" not in (cx[:1] + cy[:1]):
+                continue   # Sleight of Hand, then Deception: two rolls
+            lo, hi = bisect.bisect_left(starts, t - 3), bisect.bisect_right(starts, float(y["start"]))
+            note = str((x.get("event") or {}).get("added_note") or "")
+            if any(_REROLL.search(s) for _a, s in texts[lo:hi]) or _REROLL.search(note):
+                nxt[x["key"]] = y["key"]
+            break   # only their next roll of that kind
+    fold = {}
+    for k in nxt:
+        top, seen = k, set()
+        while top in nxt and top not in seen:
+            seen.add(top)
+            top = nxt[top]
+        fold[k] = top
+    return fold
+
+
+# ---------- v2.55: the DM counting down initiative ------------------------------------------------------------
+_CD_NUM = r"(?:\d{1,2}|twenty|thirty|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|one|two|three|four|five|six|seven|eight|nine|zero)"
+_COUNTDOWN = re.compile(rf"\b(?P<lo>{_CD_NUM})(?:s|ies)?\s*(?:to|-|through|and)\s*(?P<hi>{_CD_NUM})(?:s|ies|'s)?\b"
+                        rf"|\b(?:anyone|anybody|any|who'?s|who has|who got)\b[^.?!]{{0,20}}?\b(?:above|over|higher than|more than|beat|beats)\s+(?:a\s+)?(?P<above>{_CD_NUM})\b", re.I)
+_INITIATIVE_WORD = re.compile(r"\binitiatives?\b", re.I)
+_CD_ANSWER_WORDS = {"me", "on", "my", "it", "its", "s", "is", "i", "got", "rolled", "a", "an", "and", "um", "uh", "so", "the",
+                    "that", "thats", "yeah", "oh", "okay", "ok", "for", "mine", "just", "did", "roll", "raven", "familiar",
+                    "bat", "cat", "owl", "hawk", "dog", "pet", "too", "same", "here"}
+
+
+def _cd_number(word):
+    w = str(word).lower()
+    n = number(w)
+    if n is None and w.endswith("ies"):
+        n = number(w[:-3] + "y")
+    if n is None and w.endswith("s"):
+        n = number(w[:-1])
+    return n
+
+
+def countdown_range(text):
+    """(low, high) when the DM counts down initiative ("20 to 25", "15 to 20s", "ten to fifteens?", "anyone above
+    15?"), else None."""
+    m = _COUNTDOWN.search(text or "")
+    if not m or _MEASURE.search(text or ""):
+        return None
+    if m.group("above"):
+        n = _cd_number(m.group("above"))
+        return (n + 1, 40) if n is not None and 1 <= n <= 30 else None
+    lo, hi = _cd_number(m.group("lo")), _cd_number(m.group("hi"))
+    if lo is None or hi is None or not (0 <= lo < hi <= 35) or hi - lo > 10:
+        return None
+    return lo, hi
+
+
+def countdown_answer(text):
+    """The numbers in a short answer to a count-down ("21.", "Me fifteen.", "Eight on me, and seven on my..."): one or two
+    numbers from 1 to 35 and nothing but a few small words. [] otherwise."""
+    words = re.findall(r"[a-z]+|\d+", (text or "").lower().replace("twenty-", "twenty "))
+    if not words or len(words) > 10 or _DICE.search(text or "") or _MEASURE.search(text or ""):
+        return []
+    nums, i = [], 0
+    while i < len(words):
+        w = words[i]
+        if w == "twenty" and i + 1 < len(words) and words[i + 1] in _WORDS and _WORDS[words[i + 1]] < 10:
+            nums.append(20 + _WORDS[words[i + 1]]); i += 2; continue
+        n = number(w)
+        if n is not None and w not in ("a", "an"):
+            nums.append(n)
+        elif w not in _CD_ANSWER_WORDS:
+            return []
+        i += 1
+    return nums if 1 <= len(nums) <= 2 and all(1 <= n <= 35 for n in nums) else []
+
+
+def initiative_countdown(ordered, dm, people=None, events=(), lead=180.0, after=30.0, link=60.0):
+    """v2.55: the DM counting down initiative and the players answering with a bare number. A count-down line is said
+    by the DM within 180 s after "initiative" was said, or is a band of 5 ("20 to 25", "10 to 15s"; with no DM set in
+    the transcript, a band said by anyone, whose own numbers are then not taken as answers); count-down lines less than 60 s apart are one count-down, which
+    takes the players' answers until 30 s after its last line. Each answer is an initiative result for whoever said it
+    (two numbers in one line, as "Eight on me, and seven on my bat", are two). A line already used by a roll found
+    otherwise is left to it, and a number outside every range counted so far (with 1 to spare) is not an answer.
+    A roll of unknown kind that nobody asked for, found during a count-down, is changed to initiative (in place).
+    -> new events (one per count-down)."""
+    dm = set(dm or ())
+    used = {r.get("edit_id") for e in events for r in e.get("results") or [] if r.get("edit_id") is not None}
+    said_initiative = [float(x["start"]) for x in ordered if _INITIATIVE_WORD.search(str(x.get("text") or ""))]
+    out, cur = [], None
+    for x in ordered:
+        t, sid, text = float(x["start"]), x.get("speaker_id", ""), str(x.get("text") or "").strip()
+        rng = countdown_range(text)
+        band = rng is not None and rng[1] - rng[0] == 5 and rng[0] % 5 == 0   # "20 to 25", "10 to 15s": initiative bands
+        # no DM set in this transcript: a band said by anyone counts, and its speaker is taken as the one counting
+        counter = sid in dm or (not dm and band and (cur is None or sid == cur["asked_by"]))
+        if cur is not None and t - cur["_last"] > after and not (counter and rng):
+            cur = None
+        if counter or (not dm and cur is not None and sid == cur["asked_by"]):
+            if rng and (band or any(0 <= t - s <= lead for s in said_initiative)):
+                if cur is not None and t - cur["_last"] <= link:
+                    cur["_last"] = t; cur["ask_text"] += " … " + text; cur["context"] += " " + text
+                    cur["_lo"], cur["_hi"] = min(cur["_lo"], rng[0]), max(cur["_hi"], rng[1])
+                else:
+                    cur = {"start": t, "end": float(x["end"]), "edit_id": x.get("_edit_id"), "asked_by": sid,
+                           "check": ("initiative", None), "ask_text": text, "context": text, "results": [],
+                           "target": "", "target_sid": "", "ac_said": None, "unasked": False, "wide_context": text,
+                           "adv_text": "", "countdown": True, "_last": t, "_lo": rng[0], "_hi": rng[1]}
+                    out.append(cur)
+            continue
+        if cur is None or not sid or x.get("_edit_id") in used:
+            continue
+        for n in countdown_answer(text):
+            if not cur["_lo"] - 1 <= n <= cur["_hi"] + 1:
+                continue   # outside every range counted so far: not an answer to it
+            cur["results"].append({"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": text,
+                                   "speaker": sid, "edit_id": x.get("_edit_id"), "start": t, "end": float(x["end"]),
+                                   "text": text, "named": named(text, people), "about_other": False, "countdown": True})
+            cur["end"] = max(cur["end"], float(x["end"]))
+        if cur["results"]:
+            cur["context"] += " " + text
+    spans = [(e["start"], e["_last"] + after) for e in out]
+    for e in events:   # a roll of unknown kind said during a count-down is an initiative roll
+        if e["check"] == ("unknown", None) and e.get("unasked") and any(a <= e["start"] <= b for a, b in spans):
+            e["check"] = ("initiative", None); e["in_countdown"] = True
+    for e in out:
+        for k in ("_last", "_lo", "_hi"):
+            e.pop(k, None)
+    return [e for e in out if e["results"]]
+
+
+# ---------- v2.55: each enemy's damage, and its AC learned from the table --------------------------------------
+_ATTACK_KINDS = ("attack", "spell_attack")
+
+
+def _r_total(r):
+    if r.get("total") is not None or "result" not in r:
+        return r.get("total")
+    res = r.get("result") or {}
+    return res.get("total") if isinstance(res, dict) else None
+
+
+def _r_nat(r):
+    if "result" in r:
+        return (r.get("result") or {}).get("nat") if isinstance(r.get("result"), dict) else None
+    return r.get("nat")
+
+
+def _r_check(r):
+    if r.get("check_kind"):
+        return r["check_kind"]
+    c = r.get("check")
+    return c[0] if isinstance(c, (tuple, list)) and c else None
+
+
+def _r_who(r):
+    return r.get("character") or r.get("player") or ""
+
+
+def enemy_tally(rows):
+    """v2.55: per enemy (Target / by on players' damage and attacks; roll-log rows, so repeats and ignored numbers are
+    already left out): [{target, session, damage, by: {who: damage}, hits, misses, first, last, killed_by, killed_at,
+    last_hit}] in the order each enemy was first attacked. killed_by comes only from a Result "Killed it" you chose;
+    last_hit is who dealt the last damage to it (shown when no kill is set)."""
+    out, index = [], {}
+    for r in sorted(rows, key=lambda r: (str(r.get("session") or ""), float(r.get("start") or 0))):
+        kind, vs = r.get("kind"), (r.get("vs") or "").strip()
+        if not vs or kind in ("ignored", "cancelled", "taken", "dm_attack", "dm_attack_repeat", "dm_damage",
+                              "damage_repeat", "roll_repeat"):
+            continue
+        is_attack = kind == "roll" and _r_check(r) in _ATTACK_KINDS
+        if kind != "damage" and not is_attack and r.get("effect") != "killed":
+            continue
+        k = (str(r.get("session") or ""), vs.casefold())
+        e = index.get(k)
+        t = float(r.get("start") or 0)
+        if e is None:
+            e = index[k] = {"target": vs, "session": r.get("session", ""), "damage": 0, "by": {}, "hits": 0, "misses": 0,
+                            "first": t, "last": t, "killed_by": "", "killed_at": None, "last_hit": ""}
+            out.append(e)
+        e["last"] = max(e["last"], t)
+        who = _r_who(r) or "(not set)"
+        if kind == "damage" and r.get("damage") is not None:
+            e["damage"] += int(r["damage"]); e["by"][who] = e["by"].get(who, 0) + int(r["damage"]); e["last_hit"] = who
+        if is_attack and r.get("outcome") == "pass":
+            e["hits"] += 1
+        elif is_attack and r.get("outcome") == "fail":
+            e["misses"] += 1
+        if r.get("effect") == "killed":
+            e["killed_by"], e["killed_at"] = who, t
+    return out
+
+
+def creature_ac_bounds(rows):
+    """v2.55: what the table's hits and misses say about each enemy's AC. rows: roll finder rows or roll-log rows with a
+    target (vs), a total and Pass / fail. A hit with 17 means AC 17 or less; a miss with 14 means AC 15 or more.
+    Natural 20s and 1s are left out (they hit or miss whatever the AC). -> {target casefold: {name, low, high,
+    hits: [(total, start)], misses: [(total, start)], clash: [(hit total, hit start, miss total, miss start)]}};
+    low / high are None when nothing bounds them. A clash is a hit lower than a miss on the same enemy: one of the
+    two is wrong, or its AC changed (cover, Shield, a spell)."""
+    out = {}
+    for r in rows:
+        vs = (r.get("vs") or "").strip()
+        if not vs or r.get("kind") not in ("roll", None) or _r_check(r) not in _ATTACK_KINDS:
+            continue
+        total, outcome = _r_total(r), r.get("outcome")
+        if total is None or outcome not in ("pass", "fail") or _r_nat(r) in (1, 20):
+            continue
+        e = out.setdefault(vs.casefold(), {"name": vs, "low": None, "high": None, "hits": [], "misses": [], "clash": []})
+        (e["hits"] if outcome == "pass" else e["misses"]).append((int(total), float(r.get("start") or 0)))
+    for e in out.values():
+        e["high"] = min((t for t, _s in e["hits"]), default=None)
+        e["low"] = (max((t for t, _s in e["misses"]), default=None) or 0) + 1 if e["misses"] else None
+        for ht, hs in e["hits"]:
+            for mt, ms in e["misses"]:
+                if ht <= mt:
+                    e["clash"].append((ht, hs, mt, ms))
+    return out
+
+
+def ac_guess(bounds, target, total):
+    """v2.55: ('pass' | 'fail' | '', why) for an attack on target with this total, from creature_ac_bounds."""
+    e = (bounds or {}).get((target or "").strip().casefold())
+    if not e or total is None or e["clash"]:
+        return "", ""
+    span = (f"AC {e['low']}–{e['high']}" if e["low"] and e["high"] and e["low"] < e["high"] else
+            f"AC {e['high']}" if e["low"] and e["high"] and e["low"] == e["high"] else
+            f"AC {e['high']} or less" if e["high"] else f"AC {e['low']} or more")
+    why = f"{e['name']}: {span} from {len(e['hits'])} hit(s) and {len(e['misses'])} miss(es) earlier"
+    if e["high"] is not None and total >= e["high"]:
+        return "pass", why
+    if e["low"] is not None and total < e["low"]:
+        return "fail", why
+    return "", ""
+
+
+# ---------- v2.57: one folder per check: what it was for, the other side, and what came of it -----------------
+# what someone sets out to do ("I'm going to try to hide", "I meant to hand it over", "Can I swap…")
+_INTENT = re.compile(r"\b(?:i(?:'m| am)?\s+(?:going to|gonna|want to|wanna|would like to|'d like to|try(?:ing)? to|try and|"
+                     r"intend(?:ing)? to|meant to|plan to|about to)|i'?ll|can i|could i|i\s+(?:try|attempt|swap|grab|take|give|hand|tell|say)|"
+                     r"my plan|intending|try and|here you go|here'?s)\b", re.I)
+# a character choosing not to resist ("It's in my character, I believe people", "I automatically fail")
+_CHOSE_TO_FAIL = re.compile(r"\bin (?:my|his|her) character\b|\b(?:i|he|she) (?:just |naturally )?believes? (?:people|him|her|you|them)\b|"
+                            r"\bnaturally (?:gonna|going to) believe\b|\b(?:automatically|deliberately|intentionally|purposely) fail\b|"
+                            r"\bfail (?:it )?on purpose\b|\bdon'?t (?:want to|need to) roll\b", re.I)
+
+
+def intent_line(segments, sids, before, window=30.0):
+    """v2.57: the line saying what a roll is for: the roller's last line in the 30 s before the roll was asked for
+    that says what they set out to do (else their last line of 4 words or more). sids: the roller's speaker ids."""
+    sids = {s for s in sids if s}
+    if not sids:
+        return None
+    lines = [s for s in segments if s.get("speaker_id", "") in sids and before - window <= float(s["start"]) < before
+             and len(re.findall(r"[a-z']+", str(s.get("text") or ""), re.I)) >= 2 and not read_results(str(s.get("text") or ""))]
+    lines.sort(key=lambda s: float(s["start"]))
+    said = [s for s in lines if _INTENT.search(str(s.get("text") or ""))]
+    if said:
+        return said[-1]
+    long_ = [s for s in lines if len(str(s.get("text") or "").split()) >= 4 and not str(s.get("text") or "").strip().endswith("?")]
+    return long_[-1] if long_ else None
+
+
+def result_lines(segments, dm, after, window=20.0, upto=3, gap=3.0):
+    """v2.57: what came of a roll, as the DM says it after the last roll of it: the first line within 20 s saying it
+    worked or not ("you're in", "we all believe you"), else the first line of 4 words or more that is not a question
+    or a number; with the DM's next lines while they keep talking (up to 3, less than 3 s apart).
+    -> (pass / fail / None, [lines])."""
+    dm = set(dm or ())
+    if not dm:
+        return None, []
+    cands = [s for s in sorted(segments, key=lambda s: float(s["start"])) if s.get("speaker_id", "") in dm
+             and after < float(s["start"]) <= after + window]
+    first, outcome = None, None
+    for s in cands:
+        text = str(s.get("text") or "").strip()
+        if text.endswith("?") or read_results(text):
+            continue
+        if _FAIL.search(text) or _PASS.search(text):
+            first, outcome = s, ("fail" if _FAIL.search(text) else "pass")
+            break
+    if first is None:
+        first = next((s for s in cands if len(str(s.get("text") or "").split()) >= 4
+                      and not str(s.get("text") or "").strip().endswith("?") and not read_results(str(s.get("text") or ""))), None)
+    if first is None:
+        return None, []
+    out = [first]
+    for s in cands[cands.index(first) + 1:]:
+        if len(out) >= upto or float(s["start"]) - float(out[-1]["end"]) > gap:
+            break
+        out.append(s)
+    return outcome, out
+
+
+def chose_to_fail(segments, start, end):
+    """v2.57: a line between start and end saying the character chose not to resist (no roll), or None."""
+    return next((s for s in sorted(segments, key=lambda s: float(s["start"])) if start <= float(s["start"]) <= end
+                 and _CHOSE_TO_FAIL.search(str(s.get("text") or ""))), None)

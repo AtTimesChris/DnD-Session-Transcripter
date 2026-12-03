@@ -18,12 +18,16 @@ DICE_BEFORE = 45.0  # ... or dice without a total said up to this long before th
 
 
 def answer_family(kind):
+    if kind == "healing":
+        return "healing"   # v2.58
     if kind in DAMAGE_KINDS:
         return "damage"
     return "d20" if kind in D20_KINDS else "other"
 
 
 def row_family(row):
+    if row.get("kind") == "healing" or (row.get("check") or [None])[0] == "healing":
+        return "healing"   # v2.58
     if row.get("kind") == "damage" or (row.get("check") or [None])[0] == "damage":
         return "damage"
     return "d20"
@@ -68,6 +72,37 @@ def folded(rows):
             first[st] = id(r)
         elif _event_kind(r) in FOLDED_KINDS:
             out.add(id(r))
+    keys = {r.get("key") for r in rows if r.get("type") == "roll"}
+    for r in rows:   # v2.55: folded as the same roll found again (RollFinderDialog: roll_finder.repeat_rows)
+        if r.get("type") == "roll" and r.get("fold_under") and r["fold_under"] in keys:
+            out.add(id(r))
+    return out
+
+
+def _tops(rows):
+    """v2.55: {id(row): key of the shown row it is folded under (its own key when shown)} as the roll finder groups
+    them: by roll (FOLDED_KINDS) and by fold_under (repeat_rows), one level."""
+    by_key = {r.get("key"): r for r in rows if r.get("type") == "roll"}
+    first = {}
+    for r in rows:
+        if r.get("type") == "roll":
+            first.setdefault(_event_start(r), r)
+    def up(r):
+        if r.get("fold_under") and r["fold_under"] in by_key:
+            return by_key[r["fold_under"]]
+        f = first.get(_event_start(r))
+        return f if f is not None and f is not r and _event_kind(r) in FOLDED_KINDS else None
+    out = {}
+    for r in rows:
+        if r.get("type") != "roll":
+            continue
+        top, seen = r, set()
+        while True:
+            nxt = up(top)
+            if nxt is None or id(nxt) in seen:
+                break
+            seen.add(id(top)); top = nxt
+        out[id(r)] = top.get("key")
     return out
 
 
@@ -135,7 +170,7 @@ def score(answers, rows, start, end, characters=None):
             continue
         matched[ai] = ri; used.add(ri)
 
-    counts = {k: 0 for k in ("answers", "found", "missed", "rows", "rows shown", "folded under their roll", "duplicate",
+    counts = {k: 0 for k in ("answers", "found", "missed", "rows", "rows shown", "folded under their roll", "shown for a roll found under it", "duplicate",
                              "NPC roll", "ask, no number said",
                              "damage piece read as a d20 roll", "not a roll", "not a roll (you rejected)",
                              "wrong who", "wrong kind", "kind not known", "wrong total", "pass/fail wrong",
@@ -180,10 +215,15 @@ def score(answers, rows, start, end, characters=None):
             elif r.get("outcome") != a["outcome"]:
                 counts["pass/fail wrong"] += 1
                 items.append(("pass/fail wrong", a["t"], f"{label}: row says {r.get('outcome')}, should be {a['outcome']}"))
+    tops = _tops(pool)   # v2.55: a shown row whose own number is folded under it stands for that roll
+    matched_tops = {tops.get(id(pool[ri])) for ri in used}
     for ri, r in enumerate(pool):
         if ri in used:
             continue
         t = float(r.get("start") or 0)
+        if id(r) not in hidden and r.get("key") and r["key"] in matched_tops and not rejected(r):
+            counts["shown for a roll found under it"] += 1
+            continue
         text = f"{row_kind(r)} {row_total(r) if row_total(r) is not None else ''} said '{str((r.get('result') or {}).get('said') or '')[:30]}'"
         if id(r) in hidden and not rejected(r):
             counts["folded under their roll"] += 1
@@ -217,3 +257,98 @@ def score(answers, rows, start, end, characters=None):
 def fmt(seconds):
     s = int(seconds)
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+# ---------- v2.54: rolls you ticked Checked in the roll finder become answers ----------------------------------------
+def _answer_kind(row):
+    """The answers' kind for a roll finder row (check is the row's (kind, what))."""
+    check = tuple(row.get("check") or (None, None))
+    if check[0] == "dm_attack":
+        return "dm_damage" if row.get("kind") == "damage" else "dm_attack"
+    if row.get("kind") == "damage" or check[0] == "damage":
+        return "damage"
+    return check[0] or "unknown"
+
+
+def _who(row):
+    return row.get("player") or row.get("character") or "?"
+
+
+def stretches(rows):
+    """[[start, end]] of the runs of rows you ticked Checked with no unticked row between them (rows in time order).
+    Only inside these is every roll known, so only there can a row with no answer be counted as "not a roll"."""
+    out, run = [], []
+    for x in sorted(rows, key=lambda y: float(y.get("start") or 0)):
+        if x.get("checked"):
+            run.append(float(x.get("start") or 0))
+        elif run:
+            out.append([run[0] - 1.0, run[-1] + 1.0]); run = []
+    if run:
+        out.append([run[0] - 1.0, run[-1] + 1.0])
+    return out
+
+
+def answers_from_checked(rows, run_id="", name=""):
+    """rows: the roll finder's rows ({type, key, start, kind, check, result, player, character, outcome, adv, vs,
+    effect, event_start, checked}). The rows you ticked Checked, as an answers file for score(): one answer per roll
+    (a damage roll's dice, its total and the total said again are one answer, with the last total, as the session
+    stats count it), rows you marked No roll or Ignore listed apart as not rolls. A row with no number said counts
+    only when you set its Pass / fail (the roll was made, the number not heard). Damage-taken lines are left out
+    (score() compares roll rows only)."""
+    done = [x for x in rows if x.get("checked") and x.get("type") == "roll"]
+    rolls, not_rolls, damage = [], [], {}
+    for x in sorted(done, key=lambda y: float(y.get("start") or 0)):
+        r = x.get("result") or {}
+        t = round(float(x.get("start") or 0), 1)
+        if x.get("repeat") and not rejected(x):
+            continue   # v2.55: the same roll, counted on another row
+        if rejected(x):
+            not_rolls.append({"t": t, "said": str(r.get("text") or r.get("said") or "")[:80], "why": x.get("outcome")})
+            if x.get("reason"):
+                not_rolls[-1]["reason"] = x["reason"]   # v2.56: why (right-click → Why is it not counted?)
+            continue
+        kind = _answer_kind(x)
+        total = r.get("total") if isinstance(r, dict) else None
+        if total is None and x.get("outcome") not in ("pass", "fail"):
+            if answer_family(kind) != "damage":
+                continue
+        entry = {"t": t, "who": _who(x), "kind": kind, "total": total,
+                 "outcome": x.get("outcome") if x.get("outcome") in ("pass", "fail") else None,
+                 "nat": r.get("nat") if isinstance(r, dict) else None, "adv": x.get("adv") or "",
+                 "note": "re-rolled" if x.get("reroll") else "", "check": True, "also": [], "target": x.get("vs") or "", "effect": x.get("effect") or ""}
+        if answer_family(kind) == "damage":
+            group = (x.get("event_start", (x.get("event") or {}).get("start")), _who(x))
+            if group in damage:
+                d = damage[group]
+                if total is not None:   # the later total stands; the earlier line is another time it was said
+                    d["also"].append(d["t"]); d.update(t=t, total=total)
+                else:
+                    d["also"].append(t)
+                for f in ("target", "effect"):
+                    d[f] = d[f] or entry[f]
+                continue
+            damage[group] = entry
+        rolls.append(entry)
+    for d in rolls:
+        d["also"] = sorted(set(d["also"]) - {d["t"]})
+    rolls = [d for d in rolls if not (answer_family(d["kind"]) == "damage" and d["total"] is None)]
+    spans = stretches([x for x in rows if x.get("type") == "roll"])
+    return {"run": run_id, "name": name, "drafted_by": "roll finder: rows ticked Checked (heard and checked by you)",
+            "checked": True, "start": spans[0][0] if spans else None, "end": spans[-1][1] if spans else None,
+            "stretches": spans, "rolls": rolls, "not_rolls": not_rolls}
+
+
+def score_stretches(answers, rows, characters=None):
+    """score() over each checked stretch of an answers file, added together (same shape as score())."""
+    total = None
+    for a, b in answers.get("stretches") or ([[answers["start"], answers["end"]]] if answers.get("start") is not None else []):
+        part = score(answers.get("rolls") or [], rows, a, b, characters)
+        if total is None:
+            total = part; continue
+        for k, v in part["counts"].items():
+            total["counts"][k] = total["counts"].get(k, 0) + v
+        for k, v in part["by_kind"].items():
+            slot = total["by_kind"].setdefault(k, {"found": 0, "missed": 0})
+            slot["found"] += v["found"]; slot["missed"] += v["missed"]
+        total["items"] += part["items"]
+    return total or {"counts": {}, "by_kind": {}, "items": []}

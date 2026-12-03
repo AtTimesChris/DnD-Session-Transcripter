@@ -689,6 +689,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(prev_b); lay.addWidget(label, 1); lay.addWidget(next_b)
         box.label, box.prev_b, box.next_b = label, prev_b, next_b
         prev_b.setEnabled(len(runs) > 1); next_b.setEnabled(len(runs) > 1)
+        for w in (box, label):   # v2.58: a double-click on the ◀ 2/3 ▶ cell opens the editor like the rest of the row
+            w.setProperty("rec_id", rec_id); w.installEventFilter(self)
         return box
 
     def _apply_stats_row(self, r, rec_id):
@@ -857,6 +859,17 @@ class MainWindow(QMainWindow):
         try:
             from PySide6.QtCore import QEvent
             table=getattr(self,"recording_table",None)
+            if table is not None and event.type()==QEvent.MouseButtonDblClick and obj is not table.viewport() and obj.property("rec_id"):
+                # v2.58: the version cell is a widget of its own, so the table never saw this double-click
+                rid=obj.property("rec_id")
+                for r in range(table.rowCount()):
+                    item=table.item(r,0)
+                    if item is not None and item.data(RECORDING_ID_ROLE)==rid:
+                        table.setCurrentCell(r,0); table.selectRow(r); break
+                self._update_recording_queue_controls()
+                if self.view_transcript_btn.isEnabled():
+                    self.view_selected_transcript()
+                return True
             if table is not None and obj is table.viewport() and event.type()==QEvent.MouseButtonPress:
                 if not table.indexAt(event.position().toPoint()).isValid():
                     self._clear_recording_selection()
@@ -1629,9 +1642,29 @@ class MainWindow(QMainWindow):
         if self._diarizing_run_id == run["id"]:
             QMessageBox.information(self, "Speaker identification running", "Speaker identification is still writing to this transcript version. Open the editor after it finishes so your edits are not overwritten.")
             return
-        if any(editor.run["id"] == run["id"] for editor in self._open_editors):
-            QMessageBox.information(self, "Already open", "This transcript version is already open in an editor window.")
+        open_one = next((editor for editor in self._open_editors if editor.run["id"] == run["id"]), None)
+        if open_one is not None:
+            # v2.58: bring the open editor forward (it may be behind this window) instead of a message box
+            open_one.showNormal() if open_one.isMinimized() else open_one.show()
+            open_one.raise_(); open_one.activateWindow()
+            self._notify("That transcript version is already open: brought its editor to the front.")
             return
+        # v2.58: opening takes a few seconds; show that it is working (it looked as if the double-click did nothing)
+        from PySide6.QtWidgets import QApplication
+        if getattr(self, "_opening_editor", False):
+            return None   # a second double-click while the first is still opening
+        self._opening_editor = True
+        self.statusBar().showMessage("Opening the transcript editor…", 10000)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            return self._build_editor(run, rid)
+        finally:
+            self._opening_editor = False
+            QApplication.restoreOverrideCursor()
+            self.statusBar().clearMessage()
+
+    def _build_editor(self, run, rid):
         rec = self.db.get_recording(rid)
         run = dict(run)
         run["recording_name"] = rec["filename"] if rec else ""
@@ -1826,7 +1859,8 @@ class MainWindow(QMainWindow):
             max_speakers=int(self.config.get('diarization_max_speakers', 0) or 0),
             speaker_map_json=run['speaker_map_json'] or "{}",
             stored_prints_json=json.dumps(self.db.voiceprints(rec['campaign_id'], exclude_run_id=run['id'], share_across=bool(self.config.get('voiceprints_share_across_campaigns', True)))),
-            match_threshold=float(self.config.get('diarization_match_threshold', 0.60) or 0.60))
+            match_threshold=float(self.config.get('diarization_match_threshold', 0.60) or 0.60),
+            timing_path=str(Path(self.config.get('data_dir', 'data')) / "diarization_timing.json"))   # v2.57.1
         self.diarization_worker.moveToThread(self.diarization_thread)
         self.diarization_thread.started.connect(self.diarization_worker.run)
         self._diarization_cancelled = False
@@ -1837,6 +1871,7 @@ class MainWindow(QMainWindow):
         self.diarization_progress.setMinimumDuration(0)
         self.diarization_progress.show()
         self.diarization_worker.progress.connect(self.on_diarization_progress)
+        self.diarization_worker.progress_detail.connect(self.on_diarization_progress_detail)   # v2.57.1
         self.diarization_worker.finished.connect(self.on_diarization_finished)
         self.diarization_worker.failed.connect(self.on_diarization_failed)
         self.diarization_worker.finished.connect(self.diarization_thread.quit)
@@ -1856,6 +1891,20 @@ class MainWindow(QMainWindow):
         if getattr(self, "diarization_progress", None):
             self.diarization_progress.setLabelText(message)
         self.logger.info("Speaker identification: %s", message)
+
+    def on_diarization_progress_detail(self, message, percent):
+        """v2.57.1: time left and a filling bar while pyannote reports its batches (the bar stays busy before that)."""
+        self.statusBar().showMessage(message)
+        dialog = getattr(self, "diarization_progress", None)
+        if dialog is not None:
+            if dialog.maximum() != 100:
+                dialog.setRange(0, 100)
+            dialog.setValue(max(0, min(99, int(percent))))
+            dialog.setLabelText(message)
+        value = int(percent) // 10
+        if value != getattr(self, "_diarization_logged_tenth", None):   # the log gets one line per 10%
+            self._diarization_logged_tenth = value
+            self.logger.info("Speaker identification: %s", message)
 
     def on_diarization_thread_finished(self):
         self._close_diarization_progress()

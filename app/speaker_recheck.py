@@ -163,6 +163,12 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
     before = {id(s): s.get("speaker_id", "") for s in todo}
     assign_speakers(todo, relabelled)
     changed = sum(1 for s in todo if s.get("speaker_id", "") != before[id(s)])
+    # v2.54: lines per speaker after the re-check. A voice group is only worth listing when lines still carry its label:
+    # when every line it covered is Reviewed (or it was only crosstalk), no line in the editor has that label.
+    lines = {}
+    for s in segments:
+        sid = s.get("speaker_id", "") or ""
+        lines[sid] = lines.get(sid, 0) + 1
 
     report = {
         "clusters": [{"cluster": c, "speaker_id": a["speaker_id"], "method": a["method"], "seconds": cluster_seconds.get(c, 0.0),
@@ -175,6 +181,7 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
         "reviewed_segments": len(segments) - len(todo),
         # v2.31: pyannote cluster -> final speaker id, so the turns can be saved in the transcript's own labels.
         "turn_labels": {c: a["speaker_id"] for c, a in assignment.items()},
+        "lines_by_speaker": lines,
     }
     return segments, updates, report
 
@@ -220,6 +227,11 @@ def summarise_report(report, speaker_map=None, settings=None):
         mark = "enough" if secs >= cfg["target_seconds"] else "needs more"
         lines.append(f"  {label(sid)}: {_mmss(secs)} · {mark}")
     needs = [c for c in report["clusters"] if c["method"] in {"new", "mixed"} and c["seconds"] >= 20]
+    lines_by = report.get("lines_by_speaker")   # v2.54 (older saved reports have none: listed as before)
+    no_lines = []
+    if lines_by is not None:
+        no_lines = [c for c in needs if not lines_by.get(c["speaker_id"])]
+        needs = [c for c in needs if lines_by.get(c["speaker_id"])]
     merged = [c for c in report["clusters"] if c["method"] in {"similar", "voiceprint"}]
     if merged:
         lines.append("")
@@ -232,7 +244,14 @@ def summarise_report(report, speaker_map=None, settings=None):
         lines.append("Still unidentified - review 2-3 clips from each, then re-check:")
         for c in needs:
             why = "contains two people" if c["method"] == "mixed" else "no reviewed clips yet"
-            lines.append(f"  {c['speaker_id']} · {_mmss(c['seconds'])} of speech · {why}")
+            count = f" · {lines_by[c['speaker_id']]} line(s) in the editor" if lines_by is not None else ""
+            lines.append(f"  {c['speaker_id']} · {_mmss(c['seconds'])} of speech{count} · {why}")
+    if no_lines:
+        lines.append("")
+        lines.append(f"{len(no_lines)} other voice group(s) the speaker identification heard ("
+                     + ", ".join(f"{c['speaker_id']} {_mmss(c['seconds'])}" for c in no_lines)
+                     + ") have no lines left in the transcript (every line there is Reviewed, or it was only "
+                     "crosstalk): nothing to do.")
     return "\n".join(lines)
 
 

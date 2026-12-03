@@ -85,3 +85,19 @@ def remember(window, key=None):
     if _settings is None: return
     restore(window, key)
     window.installEventFilter(_Keeper(window, key))
+
+
+def separate(window):
+    """v2.54: a window opened from another one (the editor from the main window, the roll finder from the editor) is
+    its own window, not kept above the window it came from. On Windows a window with a parent is "owned": it always
+    stays in front of its owner, so clicking the editor left the roll finder on top and the editor could not come to
+    the front. Its Qt parent is kept (it still closes with it and reads it); only the always-in-front link is dropped.
+    Call before the window is first shown (the link is made when it is shown, and stays dropped afterwards). Each such
+    window then has its own button on the taskbar. Modal pop-ups are left alone: they should stay in front."""
+    try:
+        window.winId()   # makes the native window, so it has a handle to change
+        handle = window.windowHandle()
+        if handle is not None:
+            handle.setTransientParent(None)
+    except Exception:
+        pass

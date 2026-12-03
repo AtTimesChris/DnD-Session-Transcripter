@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import time
 import wave
 import warnings
 from pathlib import Path
@@ -8,6 +9,7 @@ from PySide6.QtCore import QObject, Signal
 from .speaker_recheck import recheck_segments, voiceprints_to_save
 from .media import normalise_audio
 from .runtime import register_nvidia_dll_dirs
+from .diarization_progress import DiarizationProgress, load_rates, save_rates
 
 
 class _Cancelled(Exception):
@@ -17,12 +19,13 @@ class _Cancelled(Exception):
 class DiarizationWorker(QObject):
     cancelled = Signal(str)   # v2.50.1: stopped by you; nothing is saved
     progress = Signal(str)
+    progress_detail = Signal(str, float)   # v2.57.1: time left and percent while pyannote reports batches
     finished = Signal(str, str, str)
     failed = Signal(str, str)
 
     def __init__(self, run_id, recording_id, audio_path, segments_json, token, device="cpu",
                  output_root="", min_speakers=0, num_speakers=0, max_speakers=0,
-                 speaker_map_json="{}", stored_prints_json="[]", match_threshold=0.60):
+                 speaker_map_json="{}", stored_prints_json="[]", match_threshold=0.60, timing_path=""):
         super().__init__()
         self._cancel = threading.Event()
         self.run_id = run_id
@@ -39,6 +42,9 @@ class DiarizationWorker(QObject):
         self.speaker_map_json = speaker_map_json or "{}"
         self.stored_prints_json = stored_prints_json or "[]"
         self.settings = {"match_threshold": float(match_threshold or 0.60)}
+        self.timing_path = timing_path   # v2.57.1: data\diarization_timing.json, the last run's speed per device
+        self._tracker = None
+        self._last_detail = 0.0
         if self.max_speakers and self.min_speakers > self.max_speakers:
             self.min_speakers = self.max_speakers
 
@@ -47,9 +53,22 @@ class DiarizationWorker(QObject):
         self._cancel.set()
 
     def _check_cancel(self, *_args, **_kwargs):
-        """Also pyannote's progress hook, called between batches."""
+        """Stops the work when Stop was pressed (called between steps and, through _hook, between pyannote batches)."""
         if self._cancel.is_set():
             raise _Cancelled()
+
+    def _hook(self, step_name=None, _artefact=None, file=None, total=None, completed=None, **_kwargs):
+        """pyannote's progress hook: Stop is checked first, then the time left is sent (at most twice a second)."""
+        self._check_cancel()
+        if self._tracker is None or total is None:
+            return
+        update = self._tracker.update(step_name, completed, total)
+        now = time.monotonic()
+        if update and (now - self._last_detail >= 0.5 or (completed or 0) >= total):
+            self._last_detail = now
+            self.progress_detail.emit(*update)
+        if step_name == "embeddings" and (completed or 0) >= total:   # the last measured batch: clustering is next
+            self.progress_detail.emit(self._tracker.rest_message(), 99.0)
 
     def _step(self, message):
         self._check_cancel()
@@ -147,7 +166,10 @@ class DiarizationWorker(QObject):
 
             speaker_options, speaker_note = self._speaker_options()
             self._step(f"Analysing recording and identifying speakers ({speaker_note})…")
-            output = pipeline({"waveform": waveform, "sample_rate": sample_rate}, hook=self._check_cancel, **speaker_options)
+            device_key = "cuda" if use_cuda else "cpu"
+            self._tracker = DiarizationProgress(frame_count / float(sample_rate),
+                                                load_rates(self.timing_path, device_key) if self.timing_path else {})
+            output = pipeline({"waveform": waveform, "sample_rate": sample_rate}, hook=self._hook, **speaker_options)
 
             # Community-1 exposes regular diarization and an exclusive version.
             # Use exclusive turns to align transcript words; retain regular turns
@@ -192,6 +214,8 @@ class DiarizationWorker(QObject):
                 "voiceprints": voiceprints_to_save(report, centroids, merged_map),
                 "has_embeddings": bool(centroids),
             }, ensure_ascii=False)
+            if self.timing_path:
+                save_rates(self.timing_path, device_key, self._tracker.rates_for(time.monotonic()))
             self._step("Saving speaker assignments…")
             self._check_cancel()
             self.finished.emit(self.run_id, payload, "cuda" if use_cuda else "cpu")

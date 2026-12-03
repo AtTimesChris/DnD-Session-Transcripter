@@ -4,7 +4,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.53"
+APP_VERSION = "2.59"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -22,8 +22,8 @@ def default_config() -> dict:
         "allowed_extensions": [".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".mp4", ".mkv", ".webm"],
         "auto_create_campaign_folder": True,
         "whisper_model": "large-v3",
-        "whisper_device": "cpu",
-        "whisper_compute_type": "int8",
+        "whisper_device": "cuda",
+        "whisper_compute_type": "int8_float16",
         # Off: hotwords are re-sent before every 30-second window and made Whisper loop
         # and drop whole windows of speech in a full-session test (v2.29r2).
         "whisper_use_hotwords": False,

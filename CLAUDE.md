@@ -60,7 +60,8 @@ on `PYTHONPATH`; do not change the venv. No linter or build step. New tests go i
 - Releases follow the `release` skill. A release zip **never contains config.json, data/, recordings/, logs/ or book
   folders.**
 - `.gitignore` is an allow-list (a new file type must be added to it). The GitHub repository is private. App code,
-  tooltips and the README must not contain real player or character names or quoted session lines.
+  tooltips, the README and tests (uploaded since 2026-12-03) must not contain real player or character names or quoted
+  session lines: use made-up ones, even though the repository is private.
 
 ## Working with the user
 

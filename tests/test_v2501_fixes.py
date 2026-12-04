@@ -98,7 +98,8 @@ def test_the_wheel_moves_an_open_list_with_the_pointer_elsewhere(app):
     window.show(); combo.showPopup(); app.processEvents()
     if app.activePopupWidget() is None:
         pytest.skip("no popup on this platform")
-    event = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+    # v2.60: the pointer well away from the open list (over the list the wheel now scrolls it: test_v260_fixes)
+    event = QWheelEvent(QPointF(5, 5), QPointF(5000, 5000), QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
                         Qt.NoScrollPhase, False)
     QApplication.sendEvent(window.windowHandle(), event)   # as the system delivers it: Qt forwards it to the popup
     assert combo.view().currentIndex().row() == 1 and combo.currentIndex() == 0   # marked, not yet chosen

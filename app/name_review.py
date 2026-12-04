@@ -270,16 +270,17 @@ BOOK_THRESHOLD = 0.85
 
 
 def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, skip_known=False, use_books=False,
-                     book_threshold=BOOK_THRESHOLD):
+                     book_threshold=BOOK_THRESHOLD, include_reviewed=False):
     """segments: dicts with _edit_id, start, speaker_id, text, speaker_confirmed.
     v2.46: skip_known: a word spelled exactly like a known name (index.known_words) is not offered. use_books: when no
     campaign name is close, a book name at least book_threshold close is offered (kind 'book', with 'book').
 
     Returns (suggestions, skipped_reviewed). Each suggestion is a dict:
     edit_id, start, speaker_id, heard, offset, length, options, kind ('known'|'near'), score, text.
-    Reviewed segments are not searched for suggestions; matches there are only counted.
+    Reviewed segments are not searched for suggestions; matches there are only counted. v2.60: include_reviewed: they
+    are also returned, marked 'reviewed': True, after all the others (for you to check; never ticked for you).
     """
-    out, skipped = [], 0
+    out, skipped, on_reviewed = [], 0, []
     targets = index.near_targets(lower_vocab)
     # v2.41: one matcher per name, kept for the whole scan (difflib caches the second sequence); the quick upper
     # bounds skip names that cannot reach the threshold. ratio() itself is unchanged, so the results are the same.
@@ -359,14 +360,16 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
                               "options": options, "kind": "near", "score": round(score, 2)})
         if not found:
             continue
-        if seg.get("speaker_confirmed"):
+        reviewed = bool(seg.get("speaker_confirmed"))
+        if reviewed:
             skipped += len(found)
-            continue
+            if not include_reviewed:
+                continue
         for f in sorted(found, key=lambda f: f["offset"]):
             f.update({"edit_id": seg.get("_edit_id"), "start": float(seg.get("start", 0) or 0),
-                      "speaker_id": seg.get("speaker_id") or "", "text": text})
-            out.append(f)
-    return out, skipped
+                      "speaker_id": seg.get("speaker_id") or "", "text": text, "reviewed": reviewed})
+            (on_reviewed if reviewed else out).append(f)
+    return out + on_reviewed, skipped
 
 
 _PAIR = re.compile(r"(?<![\w'’])([A-Za-z]{2,})[ -]([A-Za-z]{2,})(?![\w'’])")

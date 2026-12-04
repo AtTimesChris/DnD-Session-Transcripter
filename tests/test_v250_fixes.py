@@ -70,6 +70,7 @@ def test_new_campaign_without_names_gets_voices_from_other_campaigns(tmp_path):
 
 
 def test_open_list_wheel_moves_the_marked_choice():
+    """v2.60: with the pointer off the open list (the pointer over it scrolls the list: test_v260_fixes)."""
     from PySide6.QtWidgets import QApplication, QComboBox
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtCore import QPoint, QPointF, Qt
@@ -78,7 +79,8 @@ def test_open_list_wheel_moves_the_marked_choice():
     install(app)
     combo = QComboBox(); combo.addItems(["?", "Pass", "Fail"]); combo.show(); combo.showPopup(); app.processEvents()
     view = combo.view(); view.setCurrentIndex(view.model().index(0, 0))
-    ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    off = QPointF(view.viewport().mapToGlobal(QPoint(0, 0))) + QPointF(5000, 5000)   # far off the list
+    ev = QWheelEvent(QPointF(5, 5), off, QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
     QApplication.sendEvent(view.viewport(), ev)
     assert view.currentIndex().row() == 1
     combo.hidePopup(); combo.close()

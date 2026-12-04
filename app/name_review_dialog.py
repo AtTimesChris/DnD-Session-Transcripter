@@ -56,7 +56,7 @@ class NameReviewDialog(QDialog):
         intro = QLabel("Possible misspelled campaign names. Nothing is ticked and nothing changes until you tick rows and press "
                        "“Apply ticked”. Known mishearings are exact matches of your aliases and accepted corrections; near misses "
                        "are capitalised words that are close to a name and never appear in lower case in your transcripts. "
-                       "Segments marked Reviewed are never offered. If more than the name is wrong (“Grinding Bull” for "
+                       "Lines marked Reviewed are listed last, in grey, for you to check: never ticked for you. If more than the name is wrong (“Grinding Bull” for "
                        "“Guiding Bolt”), use “Edit line…” or double-click the Context to rewrite the whole line.")
         intro.setWordWrap(True); layout.addWidget(intro)
 
@@ -168,9 +168,14 @@ class NameReviewDialog(QDialog):
                 pass
         hide = getattr(self, "hide_known", None)
         books = getattr(self, "use_books", None)
-        self.suggestions, self.skipped = find_suggestions(self.segments, self.index, self.lower_vocab, self.threshold.value(),
-                                                          skip_known=bool(hide and hide.isChecked()),
-                                                          use_books=bool(books and books.isChecked()))
+        from PySide6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.WaitCursor)   # v2.60: a long transcript takes a few seconds
+        try:
+            self.suggestions, self.skipped = find_suggestions(self.segments, self.index, self.lower_vocab, self.threshold.value(),
+                                                              skip_known=bool(hide and hide.isChecked()),
+                                                              use_books=bool(books and books.isChecked()), include_reviewed=True)
+        finally:
+            QApplication.restoreOverrideCursor()
         self.table.setRowCount(0)
         self.table._anchor = None
         self.table.setRowCount(len(self.suggestions))
@@ -192,6 +197,13 @@ class NameReviewDialog(QDialog):
             ctx = QTableWidgetItem(context_snippet(s["text"], s["offset"], s["length"]))
             ctx.setToolTip(s["text"][:600])
             self.table.setItem(r, C_CONTEXT, ctx)
+            if s.get("reviewed"):   # v2.60: a Reviewed line: listed last, in grey, only changed if you tick it
+                for c in (C_TIME, C_SPEAKER, C_HEARD, C_WHY, C_CONTEXT):
+                    it = self.table.item(r, c)
+                    it.setForeground(Qt.gray)
+                    it.setToolTip((it.toolTip() + "\n\n" if it.toolTip() else "") + "This line is marked Reviewed. Listed so you "
+                                  "can check it; it changes only if you tick it yourself.")
+                self.table.item(r, C_WHY).setText("Reviewed line · " + _why(s))
         for edit_id in list(self.line_edits):
             self._show_line_edit(edit_id)
         self._apply_filter()
@@ -241,7 +253,7 @@ class NameReviewDialog(QDialog):
             hide = bool(needle) and needle not in s["heard"].casefold() and not any(needle in o.casefold() for o in s["options"])
             self.table.setRowHidden(r, hide)
             shown += 0 if hide else 1
-        skipped = f" · {self.skipped} more in Reviewed segments, not offered" if self.skipped else ""
+        skipped = f" · {self.skipped} on Reviewed lines (last, in grey)" if self.skipped else ""
         self.status.setText(f"{len(self.suggestions)} suggestion(s), {shown} shown{skipped}.")
 
     # ---- ticking ----
@@ -249,6 +261,8 @@ class NameReviewDialog(QDialog):
         for r in range(self.table.rowCount()):
             if shown_only and self.table.isRowHidden(r):
                 continue
+            if state == Qt.Checked and self.suggestions[r].get("reviewed"):
+                continue   # v2.60: a Reviewed line is ticked only one at a time, by you
             self.table.item(r, 0).setCheckState(state)
 
     def _choice(self, r):
@@ -261,7 +275,8 @@ class NameReviewDialog(QDialog):
             return
         heard, choice = self.suggestions[r0]["heard"].casefold(), self._choice(r0)
         for r, s in enumerate(self.suggestions):
-            if not self.table.isRowHidden(r) and s["heard"].casefold() == heard and self._choice(r) == choice:
+            if (not self.table.isRowHidden(r) and s["heard"].casefold() == heard and self._choice(r) == choice
+                    and (not s.get("reviewed") or r == r0)):
                 self.table.item(r, 0).setCheckState(Qt.Checked)
 
     def _play_row(self, r):
@@ -314,8 +329,10 @@ class NameReviewDialog(QDialog):
         lines = sum(1 for c in chosen if c["kind"] == "line")
         what = f"{len(chosen) - lines} word(s)" + (f" and {lines} edited line(s)" if lines else "")
         if QMessageBox.question(self, "Apply name corrections",
-                                f"Change {what} in {segs} segment(s)?\n\nOnly the ticked words and your edited lines change. "
-                                "Reviewed segments are never changed. You can undo this in the editor (Ctrl+Z).",
+                                f"Change {what} in {segs} segment(s)?\n\nOnly the ticked words and your edited lines change"
+                                + (f", including {sum(1 for c in chosen if c.get('reviewed'))} on Reviewed lines (you ticked them; "
+                                   "they stay Reviewed)" if any(c.get("reviewed") for c in chosen) else "")
+                                + ". You can undo this in the editor (Ctrl+Z).",
                                 QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
         if self.remember.isChecked() and self.record:

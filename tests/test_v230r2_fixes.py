@@ -33,7 +33,7 @@ def test_correct_names_review_window_is_not_timed_as_a_slow_step():
     # v2.30r1 logged the whole review (window open while the user ticks) as a 163 s slow step.
     from app.transcript_editor import TranscriptEditor
     import inspect
-    src = inspect.getsource(TranscriptEditor.correct_names)
+    src = inspect.getsource(TranscriptEditor.correct_names) + inspect.getsource(TranscriptEditor._open_name_review)   # v2.60: split
     # v2.46: the window is no longer modal (show(), not exec()), so the editor can be used while it is open
     assert "_apply_name_corrections" in src and ("exec()" in src or "dlg.show()" in src)
     assert TranscriptEditor.correct_names.__code__.co_name == "correct_names"   # not wrapped

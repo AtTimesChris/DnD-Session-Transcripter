@@ -18,7 +18,8 @@ from .roll_finder import (bladesong_said, assess, check_label, sheet, detect_out
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
-                          intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later)
+                          intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later, against_with_adv,
+                          against_each_adv)
 from .theme import tone   # v2.46.1: shared colours
 from .roll_eval import answers_from_checked   # v2.54: rows ticked ✓ Checked saved as answers
 
@@ -30,7 +31,7 @@ WIDGET_COLS = (C_CHECK, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT)
 # v2.54: keyboard review (the table must have the focus; typing in a list or a line is never taken as a key)
 KEYS_HELP = ("Keys: J / K next / previous row · P pass · F fail · N no roll · I ignore this number · C or Enter checked as "
              "shown · U next row to check · Space play / pause")
-ROLE_LABELS = {"intent": "What for", "ask": "Asked", "against": "Against", "result": "Result"}   # v2.57
+ROLE_LABELS = {"intent": "What for", "ask": "Asked", "against": "Against", "result": "Result", "target": "Target"}   # v2.57 (v2.61: Target)
 DONE_TIP = ("✓ Checked: you listened and this row is right. Ticking it keeps what the row shows now as your choices "
             "(Pass / fail, Asked for, Adv / Dis, Who), so a later change to how rolls are found cannot change it. Ticking a "
             "closed attack ticks its damage rows too; any other number folded under it is shown for you to check. The rows you tick are saved as answers (data\\roll_answers\\checked), "
@@ -92,6 +93,12 @@ def read_as(r):
     if r.get("total") is not None:
         return f"{r['total']} (die or total?)"
     return ""
+
+
+def _short_flag(f):
+    """v2.60: a flag's first part ("said again 00:03 after the natural 1 at 00:39:58"); the rest is on hover."""
+    cuts = [p for p in (f.find(": "), f.find("; "), f.find(" (")) if p >= 25]
+    return f[:min(cuts)] + " …" if cuts else f
 
 
 def _side(r):
@@ -169,7 +176,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         changes = QPushButton("Your changes…"); changes.clicked.connect(self._your_changes)
         changes.setToolTip("Every choice you made in this window (Pass / fail, Who, Asked for, Used, Adv / Dis, rolls you added), "
                            "newest first, with Undo: to find one changed by accident.")
-        again = QPushButton("↻ Look again"); again.clicked.connect(self._reload)
+        again = QPushButton("↻ Look again"); again.clicked.connect(self._look_again)
         again.setToolTip("Find the rolls again from the transcript as it is now in the editor (done by itself when you come "
                          "back to this window after editing, unless you have unapplied changes in the lines panel).")
         for w in (QLabel("Show"), self.show_filter, self.kind, self.group, open_all, close_all, again, changes, players, summary, campaign):
@@ -217,7 +224,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.table.setWordWrap(True)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)   # v2.61: Ctrl / Shift-click several rows
         self.table.cellDoubleClicked.connect(self._double_clicked)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)   # v2.50: right-click in the main table too
         self.table.customContextMenuRequested.connect(self._table_menu)
@@ -310,6 +317,26 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._fill()
         self._save_log()
 
+    def _look_again(self):
+        """v2.60: Look again, then say what changed (it is the same search as when the window opens, on the transcript
+        as it is now; your choices are not touched, so there is nothing to undo)."""
+        def snap():
+            return {x["key"]: (x.get("read"), x.get("who"), x.get("character"), x.get("outcome"))
+                    for x in getattr(self, "all_rows", []) if x["type"] in ("roll", "taken")}
+        before = snap()
+        self._reload()
+        after = snap()
+        new = [k for k in after if k not in before]
+        gone = [k for k in before if k not in after]
+        changed = [k for k in after if k in before and after[k] != before[k]]
+        self._new_keys = set(new) | set(changed)
+        self._fill()
+        from .notices import notify
+        notify("Looked again: no change (same search as when the window opened; your choices are not touched)."
+               if not (new or gone or changed) else
+               f"Looked again: {len(new)} new row(s), {len(changed)} changed, {len(gone)} gone (the transcript was edited). "
+               "New and changed rows have their time marked yellow; your choices are not touched.", self)
+
     def _rebuild(self):
         """v2.59: after a choice: the rows worked out again from the rolls already found (no new search of the
         transcript, which made every Target / Result / ✓ change stutter)."""
@@ -358,7 +385,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
             enemies.setdefault(n, n)
             first = n.split()[0]
             if len(first) >= 4 and first.casefold() not in low_party:
-                enemies.setdefault(first, n)   # "Agdon" said for "Agdon Longscarf"
+                enemies.setdefault(first, n)   # "Bramwick" said for "Bramwick Tallcoat"
+            last = n.split()[-1]
+            if (len(n.split()) > 1 and len(last) >= 6 and last.casefold() not in low_party
+                    and first.rstrip(".").casefold() not in ("mr", "mrs", "ms", "miss", "dr", "sir", "lady", "lord", "madam")):
+                enemies.setdefault(last, n)   # v2.61: "the sniper" said for "Kobold Sniper"
         self._enemy_names = enemies
         self._seg_starts = [float(x["start"]) for x in self.segments]
 
@@ -375,7 +406,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         vs_suggest = ""
         if not vs and side:
             words = " ".join(str(x or "") for x in ((r or {}).get("text"), e.get("ask_text")))   # the row's own lines only
-            vs_suggest = named(words, getattr(self, "_enemy_names", {}))
+            from .context_clues import name_in
+            vs_suggest = name_in(words, getattr(self, "_enemy_names", {}))   # v2.61: a one-word name only with a capital
         effect_suggest = ""
         if side and not effect:
             end = float((r or {}).get("end") or e.get("end") or 0)
@@ -574,6 +606,18 @@ class RollFinderDialog(QDialog, _RowPlayback):
             set_check = self.overrides.get((key0, "check"))
             new_check = check_from_label(set_check) if set_check and e0["check"][0] != "dm_attack" else None
             e = dict(e0, check=new_check, check_set=True) if new_check else e0
+            if e.get("against"):
+                # v2.60: the other side's Adv / Dis on the contest (else what the DM said). v2.61: each of the DM's rolls
+                # can have its own (two guards, only one at disadvantage); the contest's is used where a roll has none
+                set_adv = self.overrides.get((key0, "against_adv"))
+                adv = ("" if set_adv == "-" else set_adv) if set_adv is not None else e.get("against_adv", "")
+                advs, own = [], []
+                for n in range(len(e["against"])):
+                    mine = self.overrides.get((f"against|{key0}|{n}", "adv"))
+                    advs.append(("" if mine == "-" else mine) if mine is not None else adv)
+                    own.append(mine is not None)
+                e = dict(e, against=[dict(a, adv_set=own[n] or set_adv is not None) for n, a in enumerate(against_each_adv(e["against"], advs))],
+                         against_adv=adv, against_adv_set=set_adv is not None)
             used = self.overrides.get((key0, "used"), "")
             auto, evidence, _eid = detect_outcome(e, self.segments)
             adv_auto, adv_evidence = detect_advantage(e)
@@ -703,6 +747,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 x["odd"] = "; ".join(p for p in (f"re-rolled: the roll at {self.fmt_time(times[kept[x['key']]])[:8]} is the one kept "
                                                  "(this one counts only as a natural 20 / 1)", x["odd"]) if p)
         self._ac_from_table(out)
+        out.extend(self._attack_scenes(out))   # v2.61: one folder per attack (before the flags are counted)
+        for x in out:   # v2.60: a flag on a row you ticked ✓ (or set Re-rolled / Ignore / No roll on) is dealt with
+            if x.get("flags") and (x.get("checked") or (x.get("manual") and x.get("outcome") in ("reroll", "ignore", "none"))):
+                x["flags_done"], x["flags"] = x["flags"], []
         out.extend(self._scenes(out))   # v2.57: one folder per check
         out.sort(key=lambda x: x["start"])
         return out
@@ -710,7 +758,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
     # ---- v2.57: one folder per check -------------------------------------------------------------------------
     def _dm_sids(self):
         try:
-            return {sid for sid, _l in (self.ctx.speakers() if hasattr(self.ctx, "speakers") else []) if self.ctx.role(sid) == "DM"}
+            sids = [sid for sid, _l in (self.ctx.speakers() if hasattr(self.ctx, "speakers") else [])]
+            if not sids:   # v2.61: no speaker list: the speakers of the lines
+                sids = sorted({s.get("speaker_id", "") for s in getattr(self, "segments", []) if s.get("speaker_id")})
+            return {sid for sid in sids if self.ctx.role(sid) == "DM"}
         except Exception:
             return set()
 
@@ -790,10 +841,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 val = a["total"] if a.get("total") is not None else a.get("nat")
                 read = (f"natural {a['nat']}" if a.get("nat") and a.get("total") is None else str(val)) + (
                     f" (the {a['dropped']} not used)" if a.get("dropped") is not None else "")
-                extra.append(self._line_row(f"against|{k0}|{n}", "against", hk, a["start"], a["end"], a.get("edit_id"),
-                                            self.ctx.who(a.get("speaker", "")) if a.get("speaker") else "DM", a["text"], e,
-                                            note=f"{e.get('opposed') or 'the other side'}" + (f", {a['label']}" if a.get("label") else ""),
-                                            read=read))
+                row = self._line_row(f"against|{k0}|{n}", "against", hk, a["start"], a["end"], a.get("edit_id"),
+                                     self.ctx.who(a.get("speaker", "")) if a.get("speaker") else "DM", a["text"], e,
+                                     note=f"{e.get('opposed') or 'the other side'}" + (f", {a['label']}" if a.get("label") else ""),
+                                     read=read)
+                # v2.61: each of the DM's rolls has its own Adv / Dis and the creature that rolled it (Target / by)
+                row.update(against_row=True, adv=a.get("adv") or "", adv_set=bool(a.get("adv_set")),
+                           vs=self.overrides.get((f"against|{k0}|{n}", "target"), ""))
+                extra.append(row)
             # what it was for
             chosen = self.overrides.get((k0, "intent"))
             first_t = min([e["start"]] + [y["event"]["start"] for y in against_rows])
@@ -832,16 +887,159 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                   main.get("character") or main.get("player") or "", label, e,
                                   note=main["odd"] if main.get("odd") and not main["odd"].startswith("added by you") else "",
                                   read=read_as(r) if r else "")
-            # v2.59: both sides in Read as: "(12 + 4 = 16) v 9, 15"
+            # v2.59: both sides in Read as. v2.60: on two lines, "1d20 12 + 4 = 16" then "v 9 & 15 (dis)"
             sides = [_side(a) for a in e.get("against") or []] + [_side(y["result"]) for y in against_rows if y.get("result")]
             sides = [x for x in sides if x]
-            if sides and r:
-                head["read"] = f"({_side(r) or read_as(r)}) v " + ", ".join(sides)
+            if sides and r:   # v2.61: their numbers under the roll, centred (each one's Adv / Dis is on its own row)
+                head["read"] = f"1d20 {_side(r) or read_as(r)}\n" + " & ".join(sides)
+                head["centre_read"] = True
             head.update(main_key=main["key"], outcome_text={"pass": "Pass", "fail": "Fail", "none": "No roll",
                                                              "ignore": "Ignored"}.get(main.get("outcome"), "?"),
                         guessed=bool(main.get("outcome") and not main.get("manual")))
             extra.append(head)
         return extra
+
+    # ---- v2.61: one folder per attack -------------------------------------------------------------------------
+    def _attack_scenes(self, out):
+        """v2.61: every attack (a player's attack or spell attack, the DM's attack) is one folder, as a check is: what it
+        was for, the line naming the target, the attack roll, its damage (also damage said as a roll of its own), the
+        damage taken from the DM's attack, and what the DM said came of it. Only the rolls count in the stats; the
+        folder row shows the roll and the damage together, with the damage explained from the sheet."""
+        from .context_clues import attack_result_lines, explain_damage, target_from_context
+        dm = self._dm_sids()
+        links = getattr(self, "links", {})
+        events = {}
+        for x in out:
+            if x["type"] == "roll" and not x.get("scene"):
+                events.setdefault(x["event"]["start"], []).append(x)
+        linked, linked_starts = {}, set()
+        for st, rows in events.items():
+            atk = links.get(st)
+            if atk is not None and atk["start"] != st and atk["start"] in events:
+                linked.setdefault(atk["start"], []).extend(rows)
+                linked_starts.add(st)
+        taken = [x for x in out if x["type"] == "taken" and not x.get("scene")]
+        used_taken, extra = set(), []
+        for st in sorted(events):
+            if st in linked_starts:
+                continue
+            rows = events[st]
+            e = rows[0]["event"]
+            kind = e["check"][0]
+            d20 = [x for x in rows if x["kind"] == "roll" and not x.get("repeat") and not x.get("reroll")
+                   and x["outcome"] not in ("ignore", "none", "reroll")]
+            dmg_rows = [x for x in rows if x["kind"] == "damage"] + linked.get(st, [])
+            if kind not in ("attack", "spell_attack", "dm_attack") and not (kind == "unknown" and d20 and dmg_rows):
+                continue
+            if kind != "dm_attack" and d20:   # a player's attack: the roller's own numbers (not someone else's said in it)
+                who0 = ((d20[0].get("result") or {}).get("speaker"), d20[0].get("character") or d20[0].get("player"))
+                d20 = [x for x in d20 if ((x.get("result") or {}).get("speaker"), x.get("character") or x.get("player")) == who0] or d20
+            main = (next((x for x in d20 if x.get("manual")), None) or next((x for x in reversed(d20) if x["result"]), None)
+                    or (d20[-1] if d20 else rows[0]))
+            k0 = rows[0]["key0"]
+            hk = f"scene|{k0}"
+            members = list(rows) + linked.get(st, [])
+            dm_attack = kind == "dm_attack"
+            if dm_attack:   # damage taken just after the DM's attack, on that character (or said as "you")
+                person = main.get("character") or main.get("player") or ""
+                end = max([y["end"] for y in rows] + [e["end"]])
+                for t in taken:
+                    if t["key"] not in used_taken and e["start"] <= t["start"] <= end + 30 and (not t["target"] or t["target"] == person):
+                        used_taken.add(t["key"]); members.append(t)
+            nums = [y for y in members if y["type"] == "roll" and y.get("result")]
+            first_t = min([y["start"] for y in nums] or [e["start"]])
+            # what it was for
+            chosen = self.overrides.get((k0, "intent"))
+            seg = None
+            if chosen and chosen != "-":
+                seg = next((s for s in self.segments if s.get("_edit_id") == chosen), None)
+            elif not chosen:
+                if dm_attack:
+                    if e.get("edit_id") and e["edit_id"] not in {(y.get("result") or {}).get("edit_id") for y in members}:
+                        seg = next((s for s in self.segments if s.get("_edit_id") == e["edit_id"]), None)
+                else:
+                    seg = intent_line(self.segments, self._sids_of(main), first_t)
+            if seg is not None:
+                extra.append(self._line_row(f"intent|{k0}", "intent", hk, seg["start"], seg["end"], seg.get("_edit_id"),
+                                            self.ctx.who(seg.get("speaker_id", "")), str(seg.get("text") or "").strip(), e,
+                                            note="chosen by you" if chosen else "guessed: right-click a line below → "
+                                                                                 "This line is what the roll is for"))
+            if not dm_attack and not e.get("unasked") and e.get("asked_by") in dm:
+                extra.append(self._line_row(f"ask|{k0}", "ask", hk, e["start"], e["start"] + 1, e.get("edit_id"),
+                                            self.ctx.who(e["asked_by"]), e["ask_text"], e))
+            # the target named before the number (v2.61: Target guessed from context)
+            vs = main.get("vs") or ""
+            guess = main.get("vs_suggest") or ""
+            if not vs and not guess and dm:
+                name, tseg = target_from_context(self.segments, first_t, getattr(self, "_enemy_names", {}),
+                                                 () if dm_attack else self._sids_of(main), dm)
+                if name:
+                    guess = name
+                    for y in members:
+                        if y.get("side") and not y.get("vs") and not y.get("vs_suggest"):
+                            y["vs_suggest"] = name
+                    if tseg is not None and tseg is not seg:
+                        extra.append(self._line_row(f"target|{k0}", "target", hk, tseg["start"], tseg["end"], tseg.get("_edit_id"),
+                                                    self.ctx.who(tseg.get("speaker_id", "")), str(tseg.get("text") or "").strip(), e,
+                                                    note=f"{'attacker' if dm_attack else 'target'} guessed from this line: "
+                                                         "pick it in Target / by to keep it", read=f"{'by' if dm_attack else '→'} {name}?"))
+            # what came of it
+            last = max([y["end"] for y in members] + [e["end"]])
+            nxt = min([s1 for s1 in events if s1 > st and s1 not in linked_starts] + [last + 20.0])
+            word, lines = attack_result_lines(self.segments, dm, last, window=max(0.0, min(20.0, nxt - last - 0.5)))
+            if lines:
+                extra.append(self._line_row(f"result|{k0}", "result", hk, lines[0]["start"], lines[-1]["end"], lines[0].get("_edit_id"),
+                                            self.ctx.who(lines[0].get("speaker_id", "")),
+                                            " ".join(str(z.get("text") or "").strip() for z in lines), e,
+                                            read={"down": "down / killed?", "hit": "hit", "miss": "missed"}.get(word, "")))
+            for y in members:
+                y["scene"] = hk
+            members.sort(key=lambda y: y["start"])
+            # the damage, explained (v2.61: Damage dice explained)
+            counted = [y for y in members if y["type"] == "roll" and y["kind"] == "damage" and y["outcome"] != "ignore"
+                       and damage_total(y["result"]) is not None]
+            dmg_text, sheet_text = "", ""
+            if counted:
+                dmg_text = f"damage {damage_total(counted[-1]['result'])}"
+            elif dm_attack and any(y["type"] == "taken" for y in members):
+                dmg_text = "damage taken " + str([y for y in members if y["type"] == "taken"][-1]["taken"]["amount"])
+            dres = [y["result"] for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("result")
+                    and y["outcome"] != "ignore"]
+            if dres and not dm_attack:
+                info = next((y["info"] for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("info")), {})
+                sheet_text, dflags = explain_damage(dres, info, e.get("wide_context") or e.get("context") or "")
+                if dflags and counted:
+                    counted[-1]["flags"].extend(dflags)
+            kids = members + [r for r in extra if r.get("scene") == hk]
+            r = main.get("result") or {}
+            label = check_label(e["check"]) + ((f" by {vs or guess + '?'}" if dm_attack else f" → {vs or guess + '?'}") if (vs or guess) else "")
+            first_line = (f"1d20 {_side(r)}" if r.get("kind") == "d20" and _side(r) else (read_as(r) if r else "no number said"))
+            head = self._line_row(hk, "check", hk, min(y["start"] for y in kids), max(y["end"] for y in kids), main["edit_id"],
+                                  main.get("character") or main.get("player") or "", label, e,
+                                  note=main["odd"] if main.get("odd") and not main["odd"].startswith("added by you") else "",
+                                  read="\n".join(p for p in (first_line, dmg_text) if p))
+            names = ({"pass": "Hit", "fail": "Miss"} if dm_attack else {"pass": "Pass", "fail": "Fail"})
+            head.update(main_key=main["key"], attack=True, sheet_text=sheet_text, folder_vs=vs, folder_vs_suggest=guess,
+                        member_keys=[y["key"] for y in members if y.get("side")],
+                        outcome_text={**names, "none": "No roll", "ignore": "Ignored"}.get(main.get("outcome"), "?"),
+                        guessed=bool(main.get("outcome") and not main.get("manual")))
+            extra.append(head)
+        return extra
+
+    def _set_folder_target(self, head, text):
+        """v2.61: Target / by typed on an attack's folder row: kept on every row of the attack that has none of its own
+        (or had the folder's old one), then the rows are worked out again."""
+        text = (text or "").strip()
+        if text == (head.get("folder_vs") or ""):
+            return
+        by_key = {x["key"]: x for x in self.all_rows}
+        for k in head.get("member_keys") or []:
+            y = by_key.get(k)
+            if y is None or (y.get("vs") and y["vs"] != head.get("folder_vs")):
+                continue
+            if y["type"] == "taken" or y["key"] == y.get("key0") or not y.get("vs"):
+                self._set_choice(k, "target", text)
+        self._rebuild()
 
     def _ac_from_table(self, out):
         """v2.55: an enemy's AC learned from the hits and misses on it (Target / by you set): a player's attack on it
@@ -943,13 +1141,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if x["type"] == "line":
                 continue   # v2.57: a folder's own lines (what for, asked, against, result) are not rolls
             if x["type"] == "taken":
-                rows.append({"kind": "taken", "start": x["start"], "amount": x["taken"]["amount"], "target": x["target"],
+                rows.append({"kind": "taken", "key": x["key"], "start": x["start"], "amount": x["taken"]["amount"], "target": x["target"],
                              "text": x["taken"]["text"], "vs": x.get("vs", ""), "effect": x.get("effect", "")})
                 continue
             e, r = x["event"], x["result"]
             if not r and not x["character"] and not x["player"] and not x["dm_attack"] and x["outcome"] != "none":
                 continue
-            rows.append({"kind": x["kind"], "start": x["start"], "check": check_label(x["check"]), "check_kind": x["check"][0],
+            rows.append({"kind": x["kind"], "key": x["key"], "start": x["start"], "check": check_label(x["check"]), "check_kind": x["check"][0],
                          "player": x["player"], "character": x["character"],
                          "role": (self.ctx.role(x["sid"]) if x["sid"] else "") or ("DM" if (x["character"] or x["player"]) in self._dm_names() else ""),
                          "outcome": x["outcome"] if x["kind"] == "roll" else "", "outcome_source": "you" if x["manual"] else "guessed",
@@ -1033,6 +1231,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 continue
             if want == "flags" and not x.get("flags"):
                 continue
+            if want == "only" and x["key"] not in getattr(self, "_only_keys", ()):
+                continue   # v2.60: the rows behind a line of the summary's Combat table
             if want == "nolead" and not (x["type"] == "roll" and x["event"].get("no_lead")):
                 continue
             if want == "ignored" and x.get("outcome") != "ignore":
@@ -1063,7 +1263,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             elif x["type"] == "line":   # v2.57
                 label = x["text"] if x["role"] == "check" else ROLE_LABELS[x["role"]]
                 values = [self.fmt_time(x["start"])[:8], label, "", "", "" if x["role"] == "check" else x["text"],
-                          x.get("read", ""), "", x["odd"]]
+                          x.get("read", ""), x.get("sheet_text", ""), x["odd"]]
             else:
                 e, r = x["event"], x["result"]
                 note = x["odd"]
@@ -1072,7 +1272,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 elif x.get("outcome") == "ignore":
                     note = ("Ignored" + (f" ({x['reason']})" if x.get("reason") else "") + ": not counted"
                             + (f"; {note}" if note else ""))
-                note = "; ".join([note] + [FLAG + f for f in flags]) if flags and note else (FLAG + "; ".join(flags) if flags else note)
+                # v2.60: flags short in the cell (the whole text on hover, or double-click the Note)
+                short = [FLAG + _short_flag(f) for f in flags] + (["✓⚑ dealt with"] if x.get("flags_done") else [])
+                note = "; ".join([p for p in [note] + short if p])
                 asker = "—" if e.get("unasked") else self.ctx.who(e["asked_by"])   # v2.43: nobody asked for it
                 values = [self.fmt_time(x["start"])[:8], check_label(x["check"]) + (" ✎" if x["check_set"] else ""), asker, "",
                           (r["text"] if r else e["ask_text"]), read_as(r) if r else "no number said",
@@ -1095,10 +1297,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 if c == C_NOTE and (x["odd"] or flags):
                     color = Qt.red if _mix_up(x) else (Qt.darkYellow if x["odd"] else QColor("#3d8bfd"))
                     item.setForeground(color)
-                    if flags:
-                        item.setToolTip("⚑ = something to check by listening. Nothing is changed or left out because of it.")
+                if c == C_NOTE and (flags or x.get("flags_done")):
+                    item.setToolTip(self._note_text(x))
                 if c == C_SHEET and x.get("sheet_note"):
                     item.setToolTip(x["sheet_note"])
+                if c == C_TIME and x["key"] in getattr(self, "_new_keys", ()):   # v2.60: new or changed at Look again
+                    item.setBackground(QColor("#fff3b0")); item.setForeground(QColor("#000000"))
+                    item.setToolTip("New or changed when you pressed Look again (until the window is closed).")
                 if c == C_LINE:
                     item.setToolTip("This line's number in the editor (it follows added and split lines). Double-click a row to go there.")
                 if x["type"] == "roll" and not x["result"] and c in (C_SAID, C_READ):
@@ -1109,6 +1314,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     f = item.font(); f.setBold(True); item.setFont(f)
                 if x["type"] == "line" and x["role"] in ("intent", "result") and c == C_SAID:
                     f = item.font(); f.setItalic(True); item.setFont(f)
+                if c == C_READ and x.get("centre_read"):   # v2.61: a contest: their numbers centred under the roll
+                    item.setTextAlignment(Qt.AlignCenter)
                 if c == C_TIME and x["key"] in self._children:   # v2.46: an attack with rows under it stands out
                     f = item.font(); f.setBold(True); item.setFont(f)
                     item.setToolTip("Click the time to open or close the rows under this attack (its damage and damage taken).")
@@ -1261,8 +1468,46 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 f = out.font(); f.setItalic(True); out.setFont(f)
             out.setToolTip("The roll's Pass / fail (set it on the roll's row, or press P / F here).")
             self.table.setItem(i, C_OUT, out)
-            self.table.item(i, C_CHECK).setToolTip("One check: what it was for, who asked, the roll, the other side and what "
-                                                   "came of it. Click the time to open or close it.")
+            self.table.item(i, C_CHECK).setToolTip(
+                "One attack: what it was for, the target, the roll, its damage and what came of it. Click the time to open or "
+                "close it. Set Target / by here for the whole attack." if x.get("attack") else
+                "One check: what it was for, who asked, the roll, the other side and what came of it. Click the time to open or close it.")
+            if x.get("attack"):   # v2.61: Target / by for the whole attack
+                tgt = QComboBox(); tgt.setEditable(True); tgt.setInsertPolicy(QComboBox.NoInsert)
+                tgt.setModel(self._target_model)
+                tgt.setCurrentIndex(-1)
+                tgt.setEditText(x.get("folder_vs") or "")
+                if x.get("folder_vs_suggest") and not x.get("folder_vs"):
+                    tgt.lineEdit().setPlaceholderText(x["folder_vs_suggest"])
+                tgt.setToolTip(TARGET_TIP + "\nOn the folder row it is kept on every row of this attack."
+                               + (f"\nSuggested: {x['folder_vs_suggest']}" if x.get("folder_vs_suggest") and not x.get("folder_vs") else ""))
+                save = lambda _=None, head=x, cb=tgt: self._set_folder_target(head, cb.currentText())
+                tgt.activated.connect(save)
+                tgt.lineEdit().editingFinished.connect(save)
+                _set_widget(self.table, i, C_TARGET, tgt)
+        if x.get("against_row"):
+            # v2.61: one of the DM's rolls for the other side: its own Adv / Dis, and which creature rolled it
+            adv = QComboBox()
+            for label, value in ADV:
+                adv.addItem(label, value)
+            adv.setCurrentIndex(max(0, adv.findData(x.get("adv") or "")))
+            adv.setToolTip("Advantage / disadvantage of this roll of the other side. Where the DM said two numbers on the "
+                           "line, the lower is used for disadvantage and the higher for advantage; with one number it is "
+                           "kept as said." + ("\nSet by you." if x.get("adv_set") else ""))
+            if x.get("adv_set"):
+                adv.setStyleSheet("QComboBox{font-weight:bold;}")
+            adv.currentIndexChanged.connect(lambda _i, key=x["key"], cb=adv: self._set_against_adv(key, cb.currentData()))
+            _set_widget(self.table, i, C_ADV, adv)
+            tgt = QComboBox(); tgt.setEditable(True); tgt.setInsertPolicy(QComboBox.NoInsert)
+            tgt.setModel(self._target_model)
+            tgt.setCurrentIndex(-1)
+            tgt.setEditText(x.get("vs") or "")
+            tgt.lineEdit().setPlaceholderText("which creature?")
+            tgt.setToolTip("Which creature made this roll (Guard 1, the bandit captain…). Kept as your choice.")
+            save = lambda _=None, key=x["key"], cb=tgt, cur=x.get("vs", ""): self._set_combat(key, "target", cb.currentText().strip(), cur)
+            tgt.activated.connect(save)
+            tgt.lineEdit().editingFinished.connect(save)
+            _set_widget(self.table, i, C_TARGET, tgt)
         _set_widget(self.table, i, C_PLAY, self._listen_button(i))
 
     def _combat_widgets(self, i, x):
@@ -1446,8 +1691,21 @@ class RollFinderDialog(QDialog, _RowPlayback):
         super().resizeEvent(event)
         self._refit_rows()
 
+    def _note_text(self, x):
+        """v2.60: the whole Note of a row, flags in full (for hover and double-click)."""
+        parts = [x["odd"]] if x.get("odd") else []
+        parts += [FLAG + f for f in x.get("flags") or []]
+        parts += ["Dealt with (you ticked ✓ or chose Re-rolled / Ignore / No roll): " + f for f in x.get("flags_done") or []]
+        return "\n".join(parts + ["⚑ = something to check by listening. Nothing is changed or left out because of it. "
+                                   "Tick ✓ when you have checked it and the flag stops counting."])
+
     def _double_clicked(self, r, c):
-        """v2.46: double-click What was said to correct that line (in the editor, one Ctrl+Z undoes it); elsewhere go to it."""
+        """v2.46: double-click What was said to correct that line (in the editor, one Ctrl+Z undoes it); elsewhere go to it.
+        v2.60: double-click a Note with a flag: the whole note in the yellow bar."""
+        if c == C_NOTE and 0 <= r < len(self.shown) and (self.shown[r].get("flags") or self.shown[r].get("flags_done")):
+            from .notices import notify
+            notify(self._note_text(self.shown[r]).replace("\n", " · "), self)
+            return
         if c == C_SAID and 0 <= r < len(self.shown) and getattr(self.ctx, "edit_line", None):
             if self._edits or self._speaker_edits:
                 QMessageBox.information(self, "Edit line", "Apply or drop your changes in the lines panel first."); return
@@ -1489,6 +1747,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
         seg = next((s for s in self.segments if s.get("_edit_id") == x["edit_id"]), None)
         who = (x.get("character") or x.get("target") or "") if x["type"] != "line" else ""
         menu = QMenu(self)
+        many = self._selected_rows()
+        bulk = {}
+        if len(many) > 1:   # v2.61: several rows at once
+            sub = menu.addMenu(f"The {len(many)} selected rows")
+            bulk[sub.addAction("Set Target / by…")] = "target"
+            bulk[sub.addAction("Set Who…")] = "who"
+            bulk[sub.addAction("Ignore these numbers (not counted)")] = "ignore"
+            bulk[sub.addAction("Tick ✓ Checked")] = "checked"
+            menu.addSeparator()
         no_intent = menu.addAction("This roll has no “What for” line") if x.get("role") == "intent" else None
         add = menu.addAction("Add roll here…") if seg else None
         ac = menu.addAction(f"Set {who}'s AC for this session…") if who else None
@@ -1513,7 +1780,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
         if chosen is None:
             return
-        if chosen is add:
+        if chosen in bulk:
+            self._bulk(many, bulk[chosen])
+        elif chosen is add:
             self._add_roll(seg)
         elif chosen is ac:
             self._set_ac(who)
@@ -1529,6 +1798,48 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._play_row_audio(r)
         elif chosen is go:
             self._go(r)
+
+    def _selected_rows(self):
+        """v2.61: the rows selected in the table (shown ones), in table order."""
+        try:
+            idx = sorted({ix.row() for ix in self.table.selectionModel().selectedRows()})
+        except Exception:
+            idx = []
+        return [self.shown[i] for i in idx if 0 <= i < len(self.shown) and not self.table.isRowHidden(i)]
+
+    def _bulk(self, rows, what):
+        """v2.61: set Target / by or Who, ignore or tick several rows at once (each kept as your choice, as when set one by
+        one). An attack's folder row counts as the attack (its Target / by goes on every row of it)."""
+        from .notices import notify
+        if what in ("target", "who"):
+            names = list(self._target_names if what == "target" else self.ctx.people())
+            label = "Target / by (what they hit, or the creature that attacked):" if what == "target" else "Who rolled:"
+            text, ok = QInputDialog.getItem(self, "Several rows", label, [""] + names, 0, True)
+            if not ok:
+                return
+            text = text.strip()
+            n = 0
+            for x in rows:
+                if what == "target" and x.get("attack"):
+                    for k in x.get("member_keys") or []:
+                        self._set_choice(k, "target", text); n += 1
+                elif what == "target" and (x.get("side") or x.get("against_row")):
+                    self._set_choice(x["key"], "target", text); n += 1
+                elif what == "who" and x["type"] in ("roll", "taken"):
+                    self._set_choice(x["key"], "who", text); n += 1
+            self._rebuild()
+            notify(f"{'Target / by' if what == 'target' else 'Who'} set to “{text or '(blank)'}” on {n} row(s). Your changes… can undo each.", self)
+        elif what == "ignore":
+            keys = [x["key"] for x in rows if x["type"] == "roll"]
+            for k in keys:
+                self._set_choice(k, "outcome", "ignore")
+            self._rebuild()
+            notify(f"Ignored {len(keys)} number(s): not counted. Your changes… can undo each.", self)
+        elif what == "checked":
+            todo = []
+            for x in rows:
+                todo += [y for y in self._with_rows_under(x) if y not in todo]
+            self._set_checked(todo, True)
 
     def _ignored_note(self, x):
         """v2.57: a short note each time a row is set to Ignore this number, so one set by accident is noticed."""
@@ -1656,6 +1967,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 x["adv"], x["adv_manual"] = value or "", True
         self._save_log()
 
+    def _set_against_adv(self, key, value):
+        """v2.61: the Adv / Dis of one of the other side's rolls in a contest (its row's key): kept, and the rows worked
+        out again (their number and the contest's Pass / fail can change)."""
+        self._set_choice(key, "adv", value or "-")
+        self._rebuild()
+
     def _set_who(self, key, text):
         self._set_choice(key, "who", text.strip())
         self.overrides = self.ctx.overrides()
@@ -1677,8 +1994,16 @@ class RollFinderDialog(QDialog, _RowPlayback):
         roll). Any other number folded under it (a second attack, a number about someone else) is not ticked with it:
         the attack is opened so that row shows, and Next to check finds it."""
         kids = getattr(self, "_children", {}).get(x["key"]) or []
-        if x.get("role") == "check":
+        if x.get("role") == "check" and not x.get("attack"):
             return [x] + kids   # v2.57: a check's folder is one thing to check
+        if x.get("role") == "check":
+            # v2.61: an attack's folder: its lines, the roll, its damage and damage taken are ticked with it; any other
+            # number in it (someone else's, a second number from the DM) is not: the folder is opened so it shows
+            ok = [y for y in kids if y["type"] in ("line", "taken") or y["key"] == x.get("main_key")
+                  or y.get("kind") == "damage" or y.get("repeat") or y.get("reroll")]
+            if any(y not in ok and not y.get("checked") for y in kids):
+                self._expanded.add(x["key"])
+            return [x] + ok
         if not kids or x["key"] in self._expanded:
             return [x]
         damage = [y for y in kids if y.get("kind") in ("damage", "taken") or y.get("repeat") or y.get("reroll")]
@@ -1740,8 +2065,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self.table.scrollToItem(self.table.item(nxt, C_TIME), QAbstractItemView.EnsureVisible)
 
     def _key_checked(self):
-        from PySide6.QtWidgets import QApplication, QLineEdit
+        from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit
         fw = QApplication.focusWidget()
+        if isinstance(fw, QComboBox) and fw.isEditable():
+            fw = fw.lineEdit()   # v2.60: Qt gives the focus to the list box, not the line inside it (Enter ticked instead)
         if isinstance(fw, QLineEdit) and self.table.isAncestorOf(fw):
             # v2.59: Enter in a Target / by or Who box you typed in saves it (it ticked the row and moved on instead)
             fw.editingFinished.emit()
@@ -1953,8 +2280,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     # ---- playback / navigation ----
     def _play_row_audio(self, i):
-        if self.play and 0 <= i < len(self.shown):
-            self.play(self.shown[i]["start"], self.shown[i]["end"])
+        """▶ on a row. v2.61: a closed folder (or a roll with rows folded under it) plays all of it; an open folder plays
+        only its roll."""
+        if not (self.play and 0 <= i < len(self.shown)):
+            return
+        x = self.shown[i]
+        kids = getattr(self, "_children", {}).get(x["key"]) or []
+        a, b = x["start"], x["end"]
+        if kids and x["key"] not in self._expanded:
+            a, b = min([a] + [k["start"] for k in kids]), max([b] + [k["end"] for k in kids])
+        elif kids and x.get("main_key"):
+            m = next((k for k in kids if k["key"] == x["main_key"]), None)
+            if m is not None:
+                a, b = m["start"], m["end"]
+        self.play(a, b)
 
     def _go(self, i):
         if not self.ctx.go_to:
@@ -1973,7 +2312,24 @@ class RollFinderDialog(QDialog, _RowPlayback):
     def _summary(self):
         SessionSummaryDialog(session_stats(self.log_rows()), self, rows=self.log_rows(), fmt_time=self.fmt_time,
                              go=self._go_time, dm_label=self._dm_label(),
-                             open_row=lambda r: self._go_time(float(r.get("start") or 0))).exec()
+                             open_row=lambda r: self._go_time(float(r.get("start") or 0)), show_only=self._show_only).exec()
+
+    def _show_only(self, keys, label):
+        """v2.60: show only these rows (double-click a Damage dealt / taken line in the summary's Combat table), as a
+        choice in the Show list: choose All rows to see everything again."""
+        self._only_keys = set(keys)
+        i = self.show_filter.findData("only")
+        text = f"From the summary: {label} ({len(self._only_keys)})"
+        if i < 0:
+            self.show_filter.addItem(text, "only"); i = self.show_filter.count() - 1
+        else:
+            self.show_filter.setItemText(i, text)
+        if self.show_filter.currentIndex() == i:
+            self._fill()
+        else:
+            self.show_filter.setCurrentIndex(i)
+        from .notices import notify
+        notify(f"Showing {label}: set Target / by on them here. Show → All rows shows everything again.", self)
 
     def _go_time(self, start, session=""):
         """v2.50: go to the row (and the editor line) at this time in this session."""
@@ -2044,8 +2400,9 @@ def campaign_rows(logs):
 
 class SessionSummaryDialog(QDialog):
     def __init__(self, stats, parent=None, title="Session summary", rows=None, fmt_time=None, go=None, dm_label="DM",
-                 open_row=None):
+                 open_row=None, show_only=None):
         super().__init__(parent)
+        self.show_only = show_only   # v2.60: double-click a damage line in the Combat table: those rows in the roll finder
         self.rows, self.fmt_time, self.go = rows or [], fmt_time or (lambda s: f"{s:.0f} s"), go
         self.dm_label, self.open_row, self._wanted = dm_label, open_row, None
         self.setWindowTitle(title)
@@ -2131,10 +2488,13 @@ class SessionSummaryDialog(QDialog):
                 parts.append(f"last damage by {e['last_hit']} (no kill set)")
             moment = {"start": e["killed_at"] if e["killed_at"] is not None else e["first"], "session": e["session"]}
             rows.append(("Enemy", when(moment), "", e["target"], " · ".join(parts), moment))
+        keys = log.get("keys", {})   # v2.60: the roll finder rows behind each damage line
         for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
-            rows.append(("Damage dealt", "", who, "no target set" if target == "(target not set)" else target, str(n), None))
+            rows.append(("Damage dealt", "", who, "no target set" if target == "(target not set)" else target, str(n), None,
+                         keys.get(("dealt", who, target), [])))
         for (who, source), n in sorted(log["damage_from"].items(), key=lambda kv: (-kv[1], kv[0])):
-            rows.append(("Damage taken", "", who, "not set" if source == "(not set)" else source, str(n), None))
+            rows.append(("Damage taken", "", who, "not set" if source == "(not set)" else source, str(n), None,
+                         keys.get(("taken", who, source), [])))
         suggested = sum(1 for r in self.rows if r.get("effect_suggest") and not r.get("effect"))
         if not rows and not suggested:
             return
@@ -2159,12 +2519,17 @@ class SessionSummaryDialog(QDialog):
                        "counts once you choose it, or right-click a row → Use the suggestions in this fight). Enemy rows: "
                        "the damage dealt to it, hits and misses on it, its AC as the hits and misses show it, and who killed it. "
                        "\"no target set\": damage with no Target / by yet."
-                       + (" Double-click a kill, a fall or an enemy to go to it in the editor." if self.go else ""))
-        if self.go:
+                       + (" Double-click a kill, a fall or an enemy to go to it in the editor." if self.go else "")
+                       + (" Double-click a Damage dealt or Damage taken line to show only those rows in the roll finder "
+                          "(to set their Target / by)." if self.show_only else ""))
+        if self.go or self.show_only:
             def go(r, _c, ls=rows):
                 m = ls[r][5]
-                if m:
+                if m and self.go:
                     self.go(float(m["start"]), m.get("session", ""))
+                elif len(ls[r]) > 6 and ls[r][6] and self.show_only:
+                    self.show_only(ls[r][6], f"{ls[r][2]}, {ls[r][0].lower()}, {ls[r][3]}")
+                    self.accept()
             tbl.cellDoubleClicked.connect(go)
         self.combat_list = tbl
         bl.addWidget(tbl); layout.addWidget(box)
@@ -2250,7 +2615,7 @@ def _mix_up(x):
 
 
 FIELD_NAMES = {"intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
-               "ac": "AC", "target": "Target / by", "effect": "Result"}
+               "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
 EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 
 

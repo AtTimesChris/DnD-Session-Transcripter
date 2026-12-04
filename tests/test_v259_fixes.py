@@ -96,6 +96,7 @@ def test_enter_in_the_target_box_saves_it_instead_of_ticking(app):
     overrides = {}
     d = _dialog(overrides)
     d.show()
+    d._expand_all(True)   # v2.61: attacks are folders
     i = next(i for i, x in enumerate(d.shown) if x.get("side") and not d.table.isRowHidden(i))
     key = d.shown[i]["key"]
     d.table.setCurrentCell(i, 0)
@@ -113,7 +114,7 @@ def test_folded_rows_get_their_lists_when_opened(app):
     from app.roll_finder_dialog import C_WHO
     d = _dialog({})
     parent = next(k for k in d._children)
-    i = next(i for i, x in enumerate(d.shown) if d._parent.get(x["key"]) == parent)
+    i = next(i for i, x in enumerate(d.shown) if d._parent.get(x["key"]) == parent and x["type"] == "roll")
     assert d.table.isRowHidden(i) and d.table.cellWidget(i, C_WHO) is None
     d._expanded.add(parent)
     d._apply_groups()

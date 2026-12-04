@@ -3,7 +3,9 @@
 Qt changes a list's choice when the wheel turns over it, so scrolling down the roll finder changed Pass / fail, Who or
 Used on whatever row passed under the pointer. Now the wheel over a closed list scrolls the table or window it is in
 instead. Click a list to open it: the wheel and the arrow keys then move the marked choice (v2.50: the wheel used to scroll the
-list without moving it), and Enter or a click picks it. Pointing at a choice moves the mark there (v2.50.3)."""
+list without moving it), and Enter or a click picks it. Pointing at a choice moves the mark there (v2.50.3).
+v2.60: with the pointer over the open list the wheel scrolls the list and the mark stays where it is (until the mouse
+moves); with the pointer off the open list the wheel moves the mark, as before."""
 from PySide6.QtCore import QObject, QEvent, Qt
 from PySide6.QtWidgets import QComboBox, QAbstractSpinBox, QAbstractScrollArea, QApplication, QAbstractItemView, QWidget
 
@@ -29,11 +31,12 @@ class WheelGuard(QObject):
             view = _open_list(obj)
             if view is not None and obj is view.viewport():
                 where = event.globalPosition().toPoint()
-                if where != self._last_pointer:   # not when only the list scrolled under a still pointer
-                    self._last_pointer = where
-                    index = view.indexAt(event.position().toPoint())
-                    if index.isValid() and (view.model().flags(index) & Qt.ItemIsEnabled):
-                        view.setCurrentIndex(index)
+                if where == self._last_pointer:
+                    return True   # v2.60: only the list scrolled under a still pointer: the mark stays (Qt would move it)
+                self._last_pointer = where
+                index = view.indexAt(event.position().toPoint())
+                if index.isValid() and (view.model().flags(index) & Qt.ItemIsEnabled):
+                    view.setCurrentIndex(index)
             return False
         if event.type() != QEvent.Wheel:
             return False
@@ -42,7 +45,12 @@ class WheelGuard(QObject):
             popup = QApplication.activePopupWidget()
             if popup is not None and popup.inherits("QComboBoxPrivateContainer"):
                 view = popup.findChild(QAbstractItemView)
-        if view is not None:   # v2.50: in an open list the wheel moves the marked choice, one step per notch
+        if view is not None:
+            vp = view.viewport()
+            if vp.rect().contains(vp.mapFromGlobal(event.globalPosition().toPoint())):
+                return False   # v2.60: the pointer is over the open list: the wheel scrolls the list (also when Qt
+                               # passes it on to the list's scroll bar), the mark stays
+        if view is not None:   # v2.50: pointer off the open list: the wheel moves the marked choice, one step per notch
             model = view.model()
             step = -1 if event.angleDelta().y() > 0 else 1
             row = view.currentIndex().row() + step

@@ -74,7 +74,7 @@ def test_target_on_the_first_row_applies_under_it_and_stays_after_a_move(app):
     d = _dialog(ov)
     rows = _rows(d)
     attack, damage = rows["line:l3|0"], rows["line:l6|0"]
-    assert d._parent[damage["key"]] == attack["key"]                     # damage folded under its attack
+    assert d._parent[damage["key"]] == attack["scene"] == d._parent[attack["key"]]   # v2.61: both in the attack's folder
     d._set_combat(attack["key"], "target", "Grik the Goblin", "")
     d._set_combat(damage["key"], "effect", "killed", "")
     rows = _rows(d)

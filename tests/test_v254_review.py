@@ -97,16 +97,23 @@ def _top(d):
     return [x for x in d.shown if x["key"] not in d._parent]
 
 
+def _main(d, head):
+    """v2.61: an attack is a folder; its roll is the row the folder names."""
+    return next(x for x in d.all_rows if x["key"] == head.get("main_key", head["key"]))
+
+
 def test_ticking_checked_keeps_what_the_row_shows_and_ticks_the_closed_rows_under_it(app):
     overrides, saved = {}, []
     d = _dialog(overrides, saved)
-    attack = _top(d)[0]
-    assert attack["check"][0] == "attack" and d._children.get(attack["key"])   # its damage is folded under it
+    head = _top(d)[0]
+    assert head.get("attack") and d._children.get(head["key"])   # v2.61: an attack's folder, its roll and damage in it
     assert "0 of" in d.progress.text()
-    d.table.setCurrentCell(d.shown.index(attack), 0)
+    d.table.setCurrentCell(d.shown.index(head), 0)
     d._key_checked()
-    attack = next(x for x in d.all_rows if x["key"] == attack["key"])
-    assert attack["checked"] and all(y["checked"] for y in d._children[attack["key"]])
+    head = next(x for x in d.all_rows if x["key"] == head["key"])
+    assert head["checked"] and all(y["checked"] for y in d._children[head["key"]])
+    attack = _main(d, head)
+    assert attack["check"][0] == "attack"
     # the guesses became your choices: a later change to how rolls are found cannot change them
     assert overrides[(attack["key"], "outcome")] == "pass" and overrides[(attack["key"], "adv")] == "-"
     assert overrides[(attack["key"], "check")] == "Attack roll"
@@ -142,10 +149,11 @@ def test_keys_set_pass_fail_tick_and_move_on(app):
 def test_unticking_keeps_your_choices_and_updates_the_answers(app):
     overrides, saved = {}, []
     d = _dialog(overrides, saved)
-    first = _top(d)[0]
-    d.table.setCurrentCell(d.shown.index(first), 0)
+    head = _top(d)[0]
+    d.table.setCurrentCell(d.shown.index(head), 0)
     d._key_checked()
-    d._set_checked([next(x for x in d.all_rows if x["key"] == first["key"])], False)
+    first = _main(d, head)
+    d._set_checked([first], False)
     assert (first["key"], "checked") not in overrides and overrides[(first["key"], "outcome")] == "pass"
     assert [r["kind"] for r in saved[-1]["rolls"]] == ["damage"]   # the damage row under it is still ticked
     d.close()
@@ -207,9 +215,9 @@ def test_recheck_report_lists_only_voice_groups_that_still_have_lines():
 def test_another_number_folded_under_an_attack_is_not_ticked_with_it_but_shown(app):
     overrides, saved = {}, []
     d = _dialog(overrides, saved, stray=True)
-    attack = _top(d)[0]
+    attack = _top(d)[0]   # v2.61: the attack's folder
     kids = d._children.get(attack["key"]) or []
-    stray = [y for y in kids if y["kind"] == "roll"]
+    stray = [y for y in kids if y["kind"] == "roll" and y["key"] != attack.get("main_key")]
     assert stray, [(y["kind"], (y["result"] or {}).get("text")) for y in kids]
     d.table.setCurrentCell(d.shown.index(attack), 0)
     d._key_checked()
@@ -235,6 +243,7 @@ def test_real_key_presses_in_the_table_and_typing_in_a_list_is_not_a_key(app):
     assert d.progress.text().startswith("✓ 1 of")
     QTest.keyClick(d.table, Qt.Key_F); QApplication.processEvents()
     assert "fail" in {v for (k, f), v in overrides.items() if f == "outcome"}
+    d._expand_all(True)   # v2.61: attacks are folders too
     row = next(i for i, x in enumerate(d.shown) if x["type"] == "roll" and not d.table.isRowHidden(i))
     d.table.setCurrentCell(row, 0); QApplication.processEvents()
     who = d.table.cellWidget(row, 3)   # Who: an editable list (v2.57: a folder's own line has none)

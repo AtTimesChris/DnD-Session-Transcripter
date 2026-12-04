@@ -1538,6 +1538,13 @@ class TranscriptEditor(QDialog):
         if open_nr is not None and open_nr.isVisible() and only_ids is None:
             open_nr.showNormal(); open_nr.raise_(); open_nr.activateWindow(); return
         from .name_review_dialog import NameReviewDialog
+        # v2.60: a long transcript takes a few seconds to search: say so, with a busy pointer
+        self._notify("Searching the transcript for names…"); QApplication.setOverrideCursor(Qt.WaitCursor); QApplication.processEvents()
+        try: return self._open_name_review(only_ids)
+        finally: QApplication.restoreOverrideCursor()
+
+    def _open_name_review(self,only_ids):
+        from .name_review_dialog import NameReviewDialog
         rows,accepted,rejected,texts=self.name_db.name_review_data(self.campaign_id)
         if not rows and not accepted:
             QMessageBox.information(self,"Correct names","This campaign has no names yet. Add them in Campaign names and terminology first."); return
@@ -1606,8 +1613,8 @@ class TranscriptEditor(QDialog):
         applied=0; changed=0; skipped=0
         for edit_id,items in by_id.items():
             row=self._row_for_edit_id(edit_id)
-            if row<0 or self._row_reviewed(row):
-                skipped+=len(items); continue  # reviewed segments are always protected
+            if row<0 or (self._row_reviewed(row) and not all(c.get('reviewed') for c in items)):
+                skipped+=len(items); continue  # reviewed segments are protected; v2.60: unless you ticked them on a Reviewed line yourself
             text=self._row_text(row)
             new_text,n=apply_to_text(text,[(c['offset'],c['length'],c['heard'],c['replacement']) for c in items])
             skipped+=len(items)-n

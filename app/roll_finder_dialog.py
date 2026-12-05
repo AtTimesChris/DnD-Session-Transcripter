@@ -197,13 +197,22 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.unsure_btn.setToolTip("Go to the unticked row most likely to be wrong: a ⚑ flag or possible mix-up first, then no Who "
                                    "or Who a guess, Pass / fail not known or a guess, kind not known, no target. The yellow bar "
                                    "says why.")
-        for w in (self.next_btn, self.unsure_btn, self.progress):
+        self.cover_btn = QPushButton("✓ No rolls up to here")   # v2.64
+        self.cover_btn.setToolTip("You went through the session up to the selected row and there were no other rolls: the "
+                                  "stretch from the last row you ticked (or stretch you marked) to just before this row counts "
+                                  "as checked. Every row in it must be ticked or set to Ignore first. Your changes… undoes it.")
+        self.cover_btn.clicked.connect(self._cover_to_current)
+        for w in (self.next_btn, self.unsure_btn, self.cover_btn, self.progress):
             review.addWidget(w)
         review.addWidget(keys, 1); layout.addLayout(review)
         # v2.46: said where you will see it (it was only in the status line at the bottom)
         self.banner = QLabel(); self.banner.setWordWrap(True); self.banner.hide()
         tone(self.banner, "notice")
         layout.addWidget(self.banner)
+        from .review_windows import SessionTimeline
+        self.timeline = SessionTimeline(self)   # v2.64: the whole session at a glance; click to go there
+        self.timeline.clicked.connect(self._jump_to_time)
+        layout.addWidget(self.timeline)
 
         split = QSplitter(Qt.Vertical)
         self.table = QTableWidget(0, len(COLS)); self.table.setHorizontalHeaderLabels(COLS)
@@ -1383,7 +1392,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if save is None:
             return
         try:
-            save(answers_from_checked(getattr(self, "all_rows", []), run_id=str(getattr(self.ctx, "run_id", "") or "")))
+            answers = answers_from_checked(getattr(self, "all_rows", []), run_id=str(getattr(self.ctx, "run_id", "") or ""))
+            if self._covered():   # v2.64: stretches you marked with no rolls are checked too
+                from .coverage import union
+                answers["stretches"] = union((answers.get("stretches") or []) + self._covered())
+                answers["start"], answers["end"] = answers["stretches"][0][0], answers["stretches"][-1][1]
+            save(answers)
         except Exception:
             pass
 
@@ -2705,7 +2719,75 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 left = sum(1 for x in top if not x.get("checked") and float(x["start"]) < upto)
                 text += (f" · up to {self.fmt_time(upto)[:8]} of {self.fmt_time(length)[:8]} ({100 * upto / length:.0f}%)"
                          + (f" · {left} unticked before that" if left else ""))
+            covered = self._covered_all()
+            if covered and length:
+                from .coverage import covered_total
+                text += f" · {100 * covered_total(covered) / length:.0f}% of the session checked"
             self.progress.setText(text)
+            self._paint_timeline(top, length)
+
+    # ---- v2.64: stretches checked with no rolls, and the timeline ----
+    def _covered(self):
+        out = []
+        for (k, f), v in getattr(self, "overrides", {}).items():
+            if f == "covered" and v:
+                try:
+                    a, b = (float(x) for x in str(v).split("-", 1))
+                    out.append([a, b])
+                except ValueError:
+                    pass
+        return out
+
+    def _covered_all(self):
+        """Your stretches with no rolls plus the runs of ticked rows (as the scoring counts them)."""
+        from .coverage import union
+        from .roll_eval import stretches
+        return union(self._covered() + stretches([x for x in getattr(self, "all_rows", []) if x["type"] in ("roll", "taken")]))
+
+    def _cover_to_current(self):
+        i = self.table.currentRow()
+        if not (0 <= i < len(getattr(self, "shown", []))):
+            from .notices import notify
+            notify("Select the row you have reached first (the stretch before it is marked).", self); return
+        self._cover_to(float(self.shown[i]["start"]) - 0.5)
+
+    def _cover_to(self, t):
+        from .coverage import covered_stretch
+        from .notices import notify
+        _o, parent, _c = self._grouped(self.all_rows)
+        top = [x for x in self.all_rows if x["key"] not in parent]
+        a, b = covered_stretch(t, self._covered(), [float(x["start"]) for x in top if x.get("checked")])
+        if b - a < 1:
+            notify("Nothing to mark: the stretch before this row is already checked.", self); return
+        open_rows = [x for x in top if a < float(x["start"]) < b and not x.get("checked") and x.get("outcome") not in ("ignore", "none")]
+        if open_rows:
+            notify(f"{len(open_rows)} row(s) between {self.fmt_time(a)[:8]} and {self.fmt_time(b)[:8]} are not ticked (first at "
+                   f"{self.fmt_time(float(open_rows[0]['start']))[:8]}): tick them or set Ignore, then try again.", self)
+            return
+        if QMessageBox.question(self, "No rolls up to here", f"Mark {self.fmt_time(a)[:8]} – {self.fmt_time(b)[:8]} as checked, with "
+                                "no rolls other than the rows ticked in it?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        n = 1 + max([int(k.split("|")[1]) for (k, f) in self.overrides if f == "covered" and k.split("|")[1].isdigit()] or [0])
+        self.ctx.set_override(f"covered|{n}", "covered", f"{a:.1f}-{b:.1f}")
+        self._rebuild()
+
+    def _paint_timeline(self, top, length):
+        if not hasattr(self, "timeline"):
+            return
+        from .coverage import fight_spans
+        kinds = ("attack", "spell_attack", "dm_attack", "initiative")
+        fights = fight_spans([x["start"] for x in self.all_rows if x["type"] == "roll" and (x.get("check") or ("",))[0] in kinds])
+        marks = [(float(x["start"]), "ticked" if x.get("checked") else ("flag" if x.get("flags") or _mix_up(x) else ""))
+                 for x in top if x["type"] in ("roll", "taken", "line")]
+        self.timeline.set_data(length, fights, self._covered(), marks)
+
+    def _jump_to_time(self, t):
+        rows = getattr(self, "shown", [])
+        if not rows:
+            return
+        i = min(range(len(rows)), key=lambda k: abs(float(rows[k]["start"]) - t))
+        self.table.setCurrentCell(i, C_TIME)
+        self.table.scrollToItem(self.table.item(i, C_TIME), QAbstractItemView.PositionAtCenter)
 
     # ---- context panel ----
     def _extend_context(self, seconds):
@@ -3243,7 +3325,8 @@ class AddRollDialog(QDialog):
                 d = list(pre.get("damage") or [])
                 want = d[0] if name == "damage" and d else (d[1] if name == "damage2" and len(d) > 1 else "")
             self._select(c, want)
-            b = QToolButton(); b.setText("◀"); b.setToolTip("Use the line selected in the editor (any time in the session).")
+            b = QToolButton(); b.setText("◀"); b.setToolTip("Use the line selected in the editor (any time in the session). In the editor, Ctrl+Shift+A / R / D / T / O "
+                         "puts its selected line in Asked / Roll / Damage / Target / What came of it.")
             b.setEnabled(editor_line is not None)
             b.clicked.connect(lambda _=False, c=c: self._take_editor_line(c))
             h.addWidget(c, 1); h.addWidget(b)
@@ -3387,6 +3470,18 @@ class AddRollDialog(QDialog):
             for cc in self._all_line_combos():
                 self._fill_lines(cc, cc.itemText(0), keep=cc.currentData())
         self._select(c, s.get("_edit_id"))
+
+    def take_editor_line_for(self, slot):
+        """v2.64 (Ctrl+Shift+A / R / D / T / O in the editor): the editor's selected line into this list."""
+        from .notices import notify
+        c = self.slot.get(slot)
+        if c is None:
+            return
+        if slot == "damage" and c.currentData() and not self._slot_rows["damage2"].isHidden():
+            c = self.slot["damage2"]
+        if self._slot_rows[slot].isHidden():
+            notify(f"This kind of roll has no “{slot}” line.", self); return
+        self._take_editor_line(c)
 
     def _refresh_lines(self):
         if self.lines_fn is None:
@@ -3556,7 +3651,7 @@ def _mix_up(x):
     return bool(x.get("odd") and not x.get("info_only") and not x["odd"].startswith(INFO_NOTES))
 
 
-FIELD_NAMES = {"note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
+FIELD_NAMES = {"covered": "No rolls here (stretch)", "note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
                "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
 EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 

@@ -199,6 +199,136 @@ class TranscriptEditor(QDialog):
         separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
         QTimer.singleShot(400,self._note_old_lines)   # v2.63
+        QTimer.singleShot(600,self._restore_listening)   # v2.64: the listening choice you used last
+        for keys,slot in (("Ctrl+Shift+A","ask"),("Ctrl+Shift+R","roll"),("Ctrl+Shift+D","damage"),("Ctrl+Shift+T","target"),("Ctrl+Shift+O","result")):
+            QShortcut(QKeySequence(keys),self,activated=lambda slot=slot: self._to_roll_slot(slot))   # v2.64: line → the open Add roll window
+
+    def _to_roll_slot(self,slot):
+        """v2.64: Ctrl+Shift+A / R / D / T / O: the selected line goes to the open Add roll window's Asked / Roll /
+        Damage / Target / Outcome (what came of it) list."""
+        rf=getattr(self,"_roll_finder",None); dlg=getattr(rf,"_add_dlg",None) if rf is not None else None
+        try: open_=dlg is not None and dlg.isVisible()
+        except RuntimeError: open_=False
+        if not open_:
+            self._notify("Open the Add roll window first (roll finder or Mark roll at line…)."); return
+        dlg.take_editor_line_for(slot)
+
+    def _listen_key(self):
+        return "listen_choice"
+
+    def _restore_listening(self):
+        if not self.audio_path: return
+        if self.name_db is None or not hasattr(self.name_db,"meta_get"):
+            i=self.boost_combo.findText("Levelled, as transcribed")
+            if i>0: self.boost_combo.setCurrentIndex(i)
+            return
+        label=self.name_db.meta_get(self._listen_key()) or "Levelled, as transcribed"   # v2.64.1: Levelled unless you chose another
+        i=self.boost_combo.findText(label) if label else -1
+        if i>0 and self.boost_combo.currentIndex()!=i: self.boost_combo.setCurrentIndex(i)
+
+    def remove_speaker(self):
+        """v2.64: take a speaker out of the lists. With no lines: removed after asking. With lines: its lines go to another
+        speaker or to no speaker (to check later); Reviewed lines are asked about. Ctrl+Z undoes it."""
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        ids=self._speaker_ids()
+        if not ids: self._notify("There are no speakers to remove."); return
+        counts={sid:sum(1 for x in current if x.get("speaker_id")==sid) for sid in ids}
+        labels=[f"{self._speaker_label(sid)} · {counts[sid]} line(s)" for sid in ids]
+        pick,ok=QInputDialog.getItem(self,"Remove speaker","Speaker to remove from the lists:",labels,0,False)
+        if not ok: return
+        sid=ids[labels.index(pick)]; n=counts[sid]
+        if n==0:
+            if QMessageBox.question(self,"Remove speaker",f"Remove {self._speaker_label(sid)} (no lines) from the speaker lists?",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
+            self.speaker_map.pop(sid,None); self._speaker_ids_cache=None
+            self._populate_speakers(); self._render_segments(); self.history.addItem(f"Removed speaker {sid} (no lines)")
+            self._schedule_draft_save(); return
+        others=[x for x in ids if x!=sid]
+        options=["No speaker (check them later)"]+[f"Move them to {self._speaker_label(x)}" for x in others]
+        dest,ok=QInputDialog.getItem(self,"Remove speaker",f"{self._speaker_label(sid)} has {n} line(s). Where should they go?",options,0,False)
+        if not ok: return
+        target="" if options.index(dest)==0 else others[options.index(dest)-1]
+        reviewed=sum(1 for x in current if x.get("speaker_id")==sid and x.get("speaker_confirmed"))
+        change_reviewed=True
+        if reviewed:
+            ans=QMessageBox.question(self,"Reviewed lines",f"{reviewed} of its lines are Reviewed. Change those too?\n\nNo: they keep {self._speaker_label(sid)}, so the speaker stays in the lists for them.",QMessageBox.Yes|QMessageBox.No|QMessageBox.Cancel)
+            if ans==QMessageBox.Cancel: return
+            change_reviewed=ans==QMessageBox.Yes
+        moved=0
+        self._undo_capture()
+        for x in current:
+            if x.get("speaker_id")!=sid or (x.get("speaker_confirmed") and not change_reviewed): continue
+            x["speaker_id"]=target; moved+=1
+            if not target: x["speaker_confirmed"]=False   # a line with no speaker is not Reviewed
+        if not any(x.get("speaker_id")==sid for x in current): self.speaker_map.pop(sid,None)
+        self.segments=current; self._speaker_ids_cache=None
+        self._populate_speakers(); self._render_segments(); self._undo_capture()
+        self.history.addItem(f"Removed speaker {sid}: {moved} line(s) → {self._speaker_label(target) if target else 'no speaker'}")
+        self._schedule_draft_save()
+
+    def review_duplicates(self):
+        """v2.64: possible duplicates side by side (DuplicateReviewDialog); remove only the lines you choose."""
+        from .run_import import duplicate_pairs
+        from .review_windows import DuplicateReviewDialog
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        pairs=duplicate_pairs(current)
+        if not pairs: self._notify("No possible duplicates in this transcript."); return
+        dlg=DuplicateReviewDialog(current,pairs,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
+        # v2.64.1: not blocking: the editor and other windows stay usable; the choices are applied by line id to the
+        # transcript as it is when you press Apply
+        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.stretches()))
+        dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); dlg.show()
+
+    def _apply_duplicate_review(self,removals,stretches):
+        gone=set(removals)
+        if not gone: return
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        rev=sum(1 for x in current if x.get("_edit_id") in gone and x.get("speaker_confirmed"))
+        stretched=sum(1 for x in current if x.get("_edit_id") in stretches)
+        if QMessageBox.question(self,"Remove the chosen lines",f"Remove {len(gone)} line(s)"+(f", {rev} of them Reviewed" if rev else "")
+                                +(f", and stretch {stretched} kept line(s) over both times" if stretched else "")+"? Ctrl+Z undoes it.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
+        self._undo_capture()
+        for x in current:
+            if x.get("_edit_id") in stretches: x["start"],x["end"]=stretches[x["_edit_id"]]
+        self.segments=sorted([x for x in current if x.get("_edit_id") not in gone],key=lambda x:(float(x["start"]),float(x["end"])))
+        self._render_segments(); self._highlighted_playback_row=-1; self._undo_capture()
+        self.history.addItem(f"Removed {len(gone)} line(s) chosen in Review duplicates")
+        self._schedule_draft_save()
+
+    def unknown_speakers(self):
+        """v2.64: give the lines of speakers with no player set to the right speaker (UnknownSpeakersDialog)."""
+        from .review_windows import UnknownSpeakersDialog
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        ids=self._speaker_ids()
+        def unknown(sid):
+            m=self.speaker_map.get(sid) or {}
+            return isinstance(m,dict) and not (m.get("player") or "").strip() and (m.get("role") or "Unknown") in ("Unknown","")
+        unk=[sid for sid in ids if unknown(sid) and any(x.get("speaker_id")==sid for x in current)]
+        if not unk and not any(not (x.get("speaker_id") or "") for x in current):
+            self._notify("Every speaker has a player set, and every line has a speaker."); return
+        dlg=UnknownSpeakersDialog(current,ids,unk,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
+        # v2.64.1: not blocking; applied by line id to the transcript as it is when you press Apply
+        dlg.accepted.connect(lambda d=dlg: self._apply_unknown_speakers(d.changes(),d.tick_reviewed()))
+        dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); dlg.show()
+
+    def _apply_unknown_speakers(self,changes,tick):
+        if not changes: return
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        if QMessageBox.question(self,"Unknown speakers",f"Give {len(changes)} line(s) their new speaker? Ctrl+Z undoes it.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
+        self._undo_capture()
+        for x in current:
+            sid=changes.get(x.get("_edit_id"))
+            if sid:
+                x["speaker_id"]=sid
+                if tick: x["speaker_confirmed"]=True
+        self.segments=current; self._speaker_ids_cache=None
+        self._populate_speakers(); self._render_segments(); self._undo_capture()
+        self.history.addItem(f"Unknown speakers: {len(changes)} line(s) given a speaker")
+        self._schedule_draft_save()
 
     def _note_old_lines(self):
         """v2.63: say (once, when the transcript opens) how many unreviewed lines repeat Reviewed lines they overlap: old
@@ -422,6 +552,9 @@ class TranscriptEditor(QDialog):
                   "Alternatives…":"Re-transcribe the selected rows' stretch (up to 2 minutes) three ways: a more careful search (beam size 10), with your campaign names as a prompt, and looser (a little randomness, quieter speech kept). Shows the versions side by side; the one you pick opens in the compare window. Reviewed segments are always kept.",
                   "Roll finder…":"Find the checks asked for in this session and what people said they rolled, next to the bonus on their character's D&D Beyond snapshot. Read-only.",
                   "Mark roll at line…":"For the selected line: add a roll the roll finder missed (who, kind, number), or show this line's roll in the roll finder. Kept with your roll finder choices.",
+                  "Review duplicates…":"v2.64: each possible duplicate pair side by side with ▶ for each line: choose Remove A, Remove B or Keep both. Nothing is removed until you apply and say yes; Ctrl+Z undoes it.",
+                  "Remove speaker…":"v2.64: take a speaker out of the lists. One with no lines goes after asking; one with lines: you choose who gets them (or no speaker, to check later). Reviewed lines are asked about.",
+                  "Unknown speakers…":"v2.64: the lines of speakers with no player set (and lines with no speaker): listen and give them to the right speaker, one by one or all at once.",
                   "Suggested ranges…":"List places where Whisper may have missed or garbled speech (gaps with sound, repeated text, low confidence, very long segments), listen to them and re-transcribe the ones you choose. Nothing changes from the list itself."}
         def action_group(title,items):
             box=QGroupBox(title); grid=QGridLayout(box); grid.setContentsMargins(8,6,8,8); grid.setHorizontalSpacing(6); grid.setVerticalSpacing(4)
@@ -432,9 +565,10 @@ class TranscriptEditor(QDialog):
         actions=QGridLayout(); actions.setSpacing(8); actions.setContentsMargins(0,0,0,0)
         actions.addWidget(action_group("Segments",[("＋ Add below",self.add_below),("Remove",self.remove_selected),
             ("Split at cursor",self.split_at_cursor),("Split at | …",self.split_markup),("Merge previous",self.merge_previous),
-            ("Remove duplicates…",self.remove_duplicates)]),0,0)
+            ("Remove duplicates…",self.remove_duplicates),("Review duplicates…",self.review_duplicates)]),0,0)
         actions.addWidget(action_group("Speakers",[("Add speaker",self.add_speaker),("Merge IDs…",self.merge_speakers),
-            ("Undo merge",self.undo_speaker_merge),("Reset…",self.reset_speaker_assignments)]),0,1)
+            ("Undo merge",self.undo_speaker_merge),("Reset…",self.reset_speaker_assignments),
+            ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers)]),0,1)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
             ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Roll finder…",self.roll_finder),
             ("Mark roll at line…",self.mark_roll)]),1,0,1,2)
@@ -2436,7 +2570,8 @@ class TranscriptEditor(QDialog):
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
-              ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),("F1","This list")]
+              ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),
+              ("Ctrl+Shift+A / R / D / T / O","With the roll finder's Add roll window open: the selected line goes to its Asked / Roll / Damage / Target / What came of it list"),("F1","This list")]
         html="<table cellspacing='0' cellpadding='4'>"+"".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k,v in rows)+"</table>"
         box=QMessageBox(self); box.setWindowTitle("Keyboard shortcuts"); box.setTextFormat(Qt.RichText); box.setText(html)
         box.setWindowModality(Qt.NonModal); box.show()
@@ -2642,6 +2777,9 @@ class TranscriptEditor(QDialog):
         self.audio_output.setVolume(value/100.0); self.volume_label.setText(f"{value}%")
 
     def _listening_changed(self,index):
+        if self.name_db is not None and hasattr(self.name_db,"meta_set"):   # v2.64: remembered for the next editor
+            try: self.name_db.meta_set(self._listen_key(),LISTEN_OPTIONS[index][0])
+            except Exception: pass
         if self._boost_process is not None:
             self._boost_process.kill(); self._boost_process=None
         audio_filter=LISTEN_OPTIONS[index][1]

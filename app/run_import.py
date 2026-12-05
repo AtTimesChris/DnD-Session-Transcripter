@@ -306,3 +306,32 @@ def summarise_import(report, target_map=None):
     lines.append("Run Identify / re-check speakers next to label the rest." if report.get("copy_text")
                  else "Text was not copied. Run Identify / re-check speakers next to label the rest.")
     return "\n".join(lines)
+
+
+def duplicate_pairs(segments):
+    """v2.64: the pairs behind Show → Possible duplicates, for the review window: lines that overlap and repeat each
+    other (overlapping_repeats), and each unreviewed line overlapping a Reviewed one (possible_duplicates) with the
+    Reviewed line it overlaps most. -> [(i, j, hint)] list indices (i starting first); hint names a line whose words
+    are all in the other ("B only repeats A") or ''."""
+    pairs = {tuple(sorted(p, key=lambda k: (float(segments[k].get("start", 0)), k))) for p in overlapping_repeats(segments)}
+    flagged, removable = possible_duplicates(segments)
+    locked = [k for k, s in enumerate(segments) if _locked(s)]
+    for i in flagged:
+        a, b = float(segments[i].get("start", 0)), float(segments[i].get("end", 0))
+        best, most = None, 0.0
+        for k in locked:
+            ov = min(b, float(segments[k].get("end", 0))) - max(a, float(segments[k].get("start", 0)))
+            if ov > most:
+                best, most = k, ov
+        if best is not None:
+            pairs.add(tuple(sorted((i, best), key=lambda k: (float(segments[k].get("start", 0)), k))))
+    out = []
+    for i, j in sorted(pairs, key=lambda p: (float(segments[p[0]].get("start", 0)), p[1])):
+        wi, wj = set(_norm(segments[i].get("text", "")).split()), set(_norm(segments[j].get("text", "")).split())
+        hint = ""
+        if wj and wj <= wi and not _locked(segments[j]):
+            hint = "B only repeats A"
+        elif wi and wi <= wj and not _locked(segments[i]):
+            hint = "A only repeats B"
+        out.append((i, j, hint))
+    return out

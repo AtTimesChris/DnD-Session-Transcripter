@@ -1108,6 +1108,15 @@ class Database:
         r = self.conn.execute("SELECT rows_json FROM roll_log WHERE run_id=?", (run_id,)).fetchone()
         return json.loads(r["rows_json"]) if r else []
 
+    def meta_get(self, key):
+        """v2.64: a small saved setting (app_metadata), e.g. the listening choice."""
+        r = self.conn.execute("SELECT value FROM app_metadata WHERE key=?", (str(key),)).fetchone()
+        return r["value"] if r else None
+
+    def meta_set(self, key, value):
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)", (str(key), str(value)))
+
     def roll_types(self, campaign_id):
         """v2.63: the roll types you added yourself in this campaign (Add roll window), kept in app_metadata."""
         r = self.conn.execute("SELECT value FROM app_metadata WHERE key=?", (f"roll_types|{campaign_id}",)).fetchone()

@@ -155,6 +155,11 @@ class RangeMergeDialog(QDialog, _RowPlayback):
             self._fill_row(r)
         self.table.resizeRowsToContents()
         layout.addWidget(self.table, 1)
+        # v2.64: rows are measured again once the window is open and when a column is resized (measured while the text
+        # columns were still narrow, short lines wrapped into very tall rows)
+        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(120)
+        self._fit_timer.timeout.connect(self.table.resizeRowsToContents)
+        self.table.horizontalHeader().sectionResized.connect(lambda *_: self._fit_timer.start())
         row = QHBoxLayout()
         holes = QPushButton("Use new where current is empty"); holes.clicked.connect(lambda: self._set(lambda s: not s["current"]))
         holes.setToolTip("Fills only the gaps: rows where the current transcript has nothing.")
@@ -354,6 +359,10 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         self._all_timer.stop()
         self.play_all_btn.setText("▶ Play all from selected")
         self.play_all_btn.clicked.disconnect(); self.play_all_btn.clicked.connect(self._play_all)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self.table.resizeRowsToContents)   # v2.64: with the columns at their real width
 
     def done(self, result):
         self._all_timer.stop()

@@ -198,6 +198,18 @@ class TranscriptEditor(QDialog):
         from .window_state import remember, separate; remember(self)   # v2.46.1: opens at the size and place you left it
         separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        QTimer.singleShot(400,self._note_old_lines)   # v2.63
+
+    def _note_old_lines(self):
+        """v2.63: say (once, when the transcript opens) how many unreviewed lines repeat Reviewed lines they overlap: old
+        lines left beside newer split lines, which also lock a re-transcribed stretch together. Nothing is changed."""
+        try:
+            from .range_merge import leftover_ids
+            n=len(leftover_ids([s for s in self.segments if isinstance(s,dict)]))
+        except Exception: return
+        if n: self._notify(f"{n} unreviewed line(s) repeat the Reviewed lines they overlap (old lines left beside newer ones). "
+                           "Show → Possible duplicates lists them. Remove duplicates takes out those with no words of their own "
+                           "(after asking); re-transcribing a stretch offers “Remove old line” for the rest.")
 
     def _build(self):
         root=QVBoxLayout(self)
@@ -409,6 +421,7 @@ class TranscriptEditor(QDialog):
                   "Split at | …":"Split lines where people talk over each other. Type | where a new speaker starts and {name} for who said it, e.g. {Sam} Okay! | {Alex} Yay! | {Kit} Let's go. The name can be a player, nickname or character, or just an initial ({S} for Sam, {DM}); when an initial fits two people you are asked which. Shows what will change first; lines given a name are marked Reviewed. Ctrl+Z undoes it.",
                   "Alternatives…":"Re-transcribe the selected rows' stretch (up to 2 minutes) three ways: a more careful search (beam size 10), with your campaign names as a prompt, and looser (a little randomness, quieter speech kept). Shows the versions side by side; the one you pick opens in the compare window. Reviewed segments are always kept.",
                   "Roll finder…":"Find the checks asked for in this session and what people said they rolled, next to the bonus on their character's D&D Beyond snapshot. Read-only.",
+                  "Mark roll at line…":"For the selected line: add a roll the roll finder missed (who, kind, number), or show this line's roll in the roll finder. Kept with your roll finder choices.",
                   "Suggested ranges…":"List places where Whisper may have missed or garbled speech (gaps with sound, repeated text, low confidence, very long segments), listen to them and re-transcribe the ones you choose. Nothing changes from the list itself."}
         def action_group(title,items):
             box=QGroupBox(title); grid=QGridLayout(box); grid.setContentsMargins(8,6,8,8); grid.setHorizontalSpacing(6); grid.setVerticalSpacing(4)
@@ -423,7 +436,8 @@ class TranscriptEditor(QDialog):
         actions.addWidget(action_group("Speakers",[("Add speaker",self.add_speaker),("Merge IDs…",self.merge_speakers),
             ("Undo merge",self.undo_speaker_merge),("Reset…",self.reset_speaker_assignments)]),0,1)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
-            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Roll finder…",self.roll_finder)]),1,0,1,2)
+            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Roll finder…",self.roll_finder),
+            ("Mark roll at line…",self.mark_roll)]),1,0,1,2)
         actions.setRowStretch(2,1)
         actions_panel=QWidget(); actions_panel.setLayout(actions)
         mapping_box=QGroupBox("Speaker-to-player mapping")
@@ -629,6 +643,11 @@ class TranscriptEditor(QDialog):
             try: segs.append(self._row_segment(r))
             except Exception: segs.append({"start":0,"end":0,"text":"","_edit_id":None})
         flagged,removable=possible_duplicates(segs)
+        # v2.62: also lines that overlap and repeat each other when both are Reviewed or neither is (only listed:
+        # Remove duplicates still removes only unreviewed lines that repeat a Reviewed one)
+        from .run_import import overlapping_repeats
+        for i,j in overlapping_repeats(segs):
+            if bool(segs[i].get('speaker_confirmed'))==bool(segs[j].get('speaker_confirmed')): flagged|={i,j}
         return {segs[i]['_edit_id'] for i in flagged},{segs[i]['_edit_id'] for i in removable}
 
     def _split_sets(self):
@@ -1978,6 +1997,33 @@ class TranscriptEditor(QDialog):
         self.history.addItem("Roll finder · line edited"); self._schedule_draft_save(); self._undo_capture()
         return True
 
+    def mark_roll(self):
+        """v2.62: mark a roll from the editor: on the selected line, add a roll the roll finder missed, or show its roll in
+        the roll finder (opened beside the editor if it is not open)."""
+        from PySide6.QtWidgets import QMenu
+        from PySide6.QtGui import QCursor
+        row=self.table.currentRow()
+        edit_id=self._row_edit_id(row) if row>=0 else None
+        if edit_id is None:
+            self._notify("Select a line first."); return
+        menu=QMenu(self)
+        add=menu.addAction("Add a roll at this line…")
+        show=menu.addAction("Show this line in the roll finder")
+        chosen=menu.exec(QCursor.pos())
+        if chosen is None: return
+        self.roll_finder()
+        rf=getattr(self,"_roll_finder",None)
+        if rf is None: return
+        if hasattr(self,"_edit_version") and hasattr(rf,"_reload") and getattr(rf,"_seen_version",None)!=self._edit_version:
+            try: rf._reload()
+            except Exception: pass
+        if chosen is add:
+            # v2.63: several lines selected: in time order they fill the Asked / Roll / Damage / Result lists
+            rows=sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+            ids=[self._row_edit_id(r) for r in rows if self._row_edit_id(r) is not None]
+            rf.add_roll_at(edit_id,selected=ids if len(ids)>1 else None)
+        else: rf.select_line(edit_id)
+
     def roll_finder(self):
         # v2.45: the roll finder stays open beside the editor; pressing the button again brings it to the front
         open_rf=getattr(self,"_roll_finder",None)
@@ -2137,6 +2183,9 @@ class TranscriptEditor(QDialog):
                         copy_override=(lambda old,new,field: self.name_db.copy_roll_override(run_id,old,new,field)) if hasattr(self.name_db,"copy_roll_override") else None,
                         override_times=lambda: self.name_db.roll_override_times(run_id) if hasattr(self.name_db,"roll_override_times") else {},
                         edit_line=self._edit_line_from_roll_finder,
+                        editor_line=lambda: self._row_edit_id(self.table.currentRow()) if self.table.currentRow()>=0 else None,
+                        roll_types=lambda: self.name_db.roll_types(self.campaign_id) if hasattr(self.name_db,"roll_types") else [],
+                        set_roll_types=lambda names: self.name_db.set_roll_types(self.campaign_id,names) if hasattr(self.name_db,"set_roll_types") else None,
                         save_log=lambda rows: self.name_db.save_roll_log(run_id,rows),
                         campaign_logs=lambda: self.name_db.campaign_roll_logs(self.campaign_id),
                         apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,

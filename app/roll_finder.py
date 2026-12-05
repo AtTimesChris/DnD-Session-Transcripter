@@ -483,7 +483,8 @@ def _against_value(a):
 
 def contest_outcome(event):
     """v2.56: a contest's pass / fail from the two sides: ('pass'|'fail', evidence) or (None, ''). v2.57: every roll
-    against it (two guards) has to be beaten. A tie is left to you (the rules keep things as they were)."""
+    against it (two guards) has to be beaten. v2.61.1: a tie goes to the roller (the table's rule: "if it meets, it
+    beats"; the AC and DC comparisons already count a meet as a hit / pass)."""
     against = [a for a in (event.get("against") or []) if _against_value(a) is not None]
     own = next((r for r in reversed(event.get("results") or []) if r.get("kind") == "d20" and r.get("total") is not None), None)
     if not against or own is None:
@@ -493,7 +494,7 @@ def contest_outcome(event):
     what = (f"{own['total']} against {event.get('opposed')} " + ", ".join(str(_against_value(a)) for a in against)
             + (" (natural 1)" if len(against) == 1 and best.get("nat") == 1 else ""))
     if own["total"] == theirs:
-        return None, what + ": a tie"
+        return "pass", what + ": a tie, and if it meets it beats (your table's rule)"
     return ("pass" if own["total"] > theirs else "fail"), what
 
 
@@ -1020,6 +1021,10 @@ def repeat_flags(rows, window=120.0):
     return out
 
 
+# v2.63: roll types you added yourself (Add roll window), set by the roll finder from the campaign's list
+EXTRA_TYPES = []
+
+
 # v2.44: what "Asked for" can be set to (label, check)
 def check_choices():
     out = [("Attack roll", ("attack", None)), ("Spell attack", ("spell_attack", None)), ("Damage", ("damage", None)),
@@ -1030,7 +1035,9 @@ def check_choices():
         out.append((f"{code} check", ("check", code)))
     for name in sorted(set(SKILLS.values())):
         out.append((f"{name} check", ("skill", name)))
-    out += [("Save DC said", ("dc", None)), ("Roll (check not said)", ("unknown", None))]
+    out += [("Save DC said", ("dc", None)), ("Roll (check not said)", ("unknown", None)), ("Loot", ("loot", None))]
+    out += [(f"Passive {s}", ("passive", s)) for s in ("Perception", "Insight", "Investigation")]   # v2.63.1: a score, no die
+    out += [(name, ("other", name)) for name in EXTRA_TYPES if name and name not in {l for l, _c in out}]   # v2.63: your own types
     return out
 
 
@@ -1331,7 +1338,7 @@ def check_label(check):
     return {"skill": f"{what} check", "check": f"{what} check", "save": f"{what} save", "initiative": "Initiative",
             "death": "Death save", "attack": "Attack roll", "spell_attack": "Spell attack", "damage": "Damage",
             "dc": "Save DC said", "unknown": "Roll (check not said)", "dm_attack": "DM attack",
-            "healing": "Healing"}.get(kind, kind) \
+            "healing": "Healing", "loot": "Loot", "passive": f"Passive {what}"}.get(kind, what if kind == "other" and what else kind) \
         if not (kind == "save" and not what) else "Saving throw"
 
 

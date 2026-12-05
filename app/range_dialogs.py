@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, Q
                                QCheckBox, QDoubleSpinBox, QDialogButtonBox, QMessageBox, QTableWidget,
                                QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QWidget, QListWidget)
 
-from .range_merge import build_slots_multi, can_use_new, preview_speakers, split_segment, KEEP, NEW
+from .range_merge import (build_slots_multi, can_use_new, can_replace_reviewed, can_remove, preview_speakers, split_segment,
+                          KEEP, NEW, NEW_ALL, REMOVE)
 
 
 class RangeSetupDialog(QDialog):
@@ -134,7 +135,9 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         layout = QVBoxLayout(self)
         where = (f"{fmt_time(start)} – {fmt_time(end)}" if len(self.ranges) == 1 else f"{len(self.ranges)} ranges")
         info = QLabel(f"{where} · {settings_text}\nEvery row starts on “Keep current”. Pick “Use new” where the new text is better, "
-                      "then press Apply. Rows with a Reviewed segment are locked and always kept. New segments are unreviewed; "
+                      "then press Apply. Rows with a Reviewed segment are kept unless you pick “Use new, replace Reviewed lines too” "
+                      "for that row. An old line that repeats Reviewed lines is a row of its own (“Remove old line”). "
+                      "New segments are unreviewed; "
                       "check their speakers. If two people speak in one new line, select the row and press “Split new line…”.")
         info.setWordWrap(True); layout.addWidget(info)
         self.table = QTableWidget(len(self.slots), len(COLUMNS))
@@ -200,6 +203,8 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         self.table.setCellWidget(r, C_PLAY, self._listen_button(r))
         cur_text = "\n".join(f"[{self._who(s)}{' · Reviewed' if s.get('speaker_confirmed') else ''}] {s['text']}"
                              for s in slot["current"]) or "— nothing here —"
+        if slot.get("leftover"):   # v2.63
+            cur_text = "[old line: repeats Reviewed lines beside it] " + cur_text
         many = len(slot["new"]) > 1
         new_text = "\n".join((f"{k + 1}. " if many else "") + s["text"] for k, s in enumerate(slot["new"])) or "— nothing —"
         cur, nw = QTableWidgetItem(cur_text), QTableWidgetItem(new_text)
@@ -212,8 +217,16 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         if can_use_new(slot):
             combo.addItem("Use new", NEW)
         elif slot["locked"]:
-            combo.setToolTip("Contains a Reviewed segment: always kept.")
+            combo.setToolTip("Contains a Reviewed segment: kept unless you pick “Use new, replace Reviewed lines too” "
+                             "(this row only; you are asked again before anything changes).")
             combo.setItemText(0, "Keep (Reviewed)")
+            if can_replace_reviewed(slot):   # v2.63
+                combo.addItem("Use new, replace Reviewed lines too", NEW_ALL)
+        if can_remove(slot):   # v2.63: an old line left beside the reviewed ones
+            combo.setItemText(0, "Keep old line")
+            combo.addItem("Remove old line", REMOVE)
+            combo.setToolTip("This unreviewed line repeats the Reviewed lines it overlaps (an old line left beside them). "
+                             "Remove old line takes it out; the Reviewed lines stay.")
         combo.setEnabled(combo.count() > 1)
         if choice is not None and combo.findData(choice) >= 0:
             combo.setCurrentIndex(combo.findData(choice))
@@ -231,7 +244,7 @@ class RangeMergeDialog(QDialog, _RowPlayback):
                 spk.addItem((f"{k + 1}. " if many else "") + f"{sid} · {self.speaker_label(sid)}", sid)
             spk.setToolTip("Automatic uses the saved speaker turns if there are any, otherwise the speaker of the line it "
                            "replaces (or the nearest line). Pick a speaker to give this new line to them. New lines are unreviewed either way.")
-            spk.setEnabled(can_use_new(slot))
+            spk.setEnabled(can_use_new(slot) or can_replace_reviewed(slot))
             lay.addWidget(spk); box.combos.append(spk)
         self.table.setCellWidget(r, C_SPK, box)
 
@@ -270,8 +283,8 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         r = self.table.currentRow()
         if r < 0 or not self.slots[r]["new"]:
             QMessageBox.information(self, "Split new line", "Select a row that has new text first."); return
-        if not can_use_new(self.slots[r]):
-            QMessageBox.information(self, "Split new line", "This row contains a Reviewed segment, so its new text is not used."); return
+        if not (can_use_new(self.slots[r]) or can_replace_reviewed(self.slots[r])):
+            QMessageBox.information(self, "Split new line", "This row has no new text to use."); return
         dlg = SplitLineDialog(self.slots[r]["new"], self)
         if dlg.exec() != QDialog.Accepted or dlg.result_split is None:
             return
@@ -349,7 +362,7 @@ class RangeMergeDialog(QDialog, _RowPlayback):
     # ---- status / apply ----
     def _update_status(self, *_):
         picks = self.choices()
-        used = sum(1 for c in picks if c == NEW)
+        used = sum(1 for c in picks if c in (NEW, NEW_ALL, REMOVE))
         locked = sum(1 for s in self.slots if s["locked"])
         holes = sum(1 for s in self.slots if s["new"] and not s["current"])
         self.status.setText(f"{len(self.slots)} row(s) · {used} set to “Use new” · {holes} where the current transcript has nothing"
@@ -357,14 +370,21 @@ class RangeMergeDialog(QDialog, _RowPlayback):
 
     def _apply(self):
         picks = self.choices()
-        used = sum(1 for c in picks if c == NEW)
+        used = sum(1 for c in picks if c in (NEW, NEW_ALL, REMOVE))
         if not used:
             QMessageBox.information(self, "Re-transcribe range", "No row is set to “Use new”. Pick the rows to replace first."); return
-        old = sum(len([s for s in slot["current"] if not s.get("speaker_confirmed")]) for slot, c in zip(self.slots, picks) if c == NEW)
-        new = sum(len(slot["new"]) for slot, c in zip(self.slots, picks) if c == NEW)
+        old = sum(len([s for s in slot["current"] if not s.get("speaker_confirmed") or c == NEW_ALL])
+                  for slot, c in zip(self.slots, picks) if c in (NEW, NEW_ALL, REMOVE))
+        new = sum(len(slot["new"]) for slot, c in zip(self.slots, picks) if c in (NEW, NEW_ALL))
+        reviewed = sum(len([s for s in slot["current"] if s.get("speaker_confirmed")]) for slot, c in zip(self.slots, picks) if c == NEW_ALL)
+        if reviewed and QMessageBox.warning(
+                self, "Replace Reviewed lines", f"{reviewed} Reviewed line(s) will be replaced by new, unreviewed text in the rows "
+                f"set to “Use new, replace Reviewed lines too”. Only those rows change; Ctrl+Z in the editor undoes it. Go on?",
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
         if QMessageBox.question(self, "Apply re-transcribed rows",
                                 f"Replace {old} current segment(s) with {new} new segment(s) in {used} row(s)?\n\n"
-                                "Reviewed segments are never changed. "
+                                + ("" if reviewed else "Reviewed segments are not changed. ")
                                 + ("New lines whose speaker you picked will be marked Reviewed; the rest are unreviewed. "
                                    if self.review_box.isChecked() else "New segments are unreviewed. ")
                                 + "Ctrl+Z in the editor undoes this.",

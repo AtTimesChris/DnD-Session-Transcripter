@@ -1,0 +1,319 @@
+"""Manual rolls (v2.63, Qt-free): a roll you add yourself with everything that goes with it.
+
+A roll you add is kept as one choice ("added|n" -> JSON) and turned here into the same kind of event the roll finder
+finds, so it becomes a folder like the finder's own: the line it was asked for on, what it was for, the roll, the
+damage, the line naming the target, what came of it. What you set (Who, Adv / Dis, Pass / fail, Target, Result, the
+weapon used) becomes the row's choices; anything you change later in the roll finder wins over them.
+
+- manual_check(label): the check a type name stands for (the finder's own names, DM attack, Healing, Loot, or a type
+  of your own: ("other", name)).
+- family(check): which fields the window shows for it.
+- assign_selected(ids): lines selected in the editor, in time order, given to Asked / Roll / Damage / Result.
+- event_from_manual(a, key, segments): the event for the roll finder.
+- presets(a): the choices it sets, for the roll's first row, its last row and the other side's rows.
+"""
+from .roll_finder import check_choices, check_from_label
+
+BASE_TYPES = ["Attack roll", "Spell attack", "DM attack", "Damage", "Healing", "Loot"]
+PASSIVE = ["Passive Perception", "Passive Insight", "Passive Investigation"]   # v2.63.1: a score, no die
+DICE = [4, 6, 8, 10, 12, 20, 100]
+
+
+def type_names(custom=()):
+    """Every type offered in the window, the most used first, then the finder's checks, then your own types."""
+    out = list(BASE_TYPES)
+    for label, _c in check_choices():
+        if label not in out:
+            out.append(label)
+    out += [p for p in PASSIVE if p not in out]
+    for c in custom or ():
+        c = str(c or "").strip()
+        if c and c not in out:
+            out.append(c)
+    return out
+
+
+def manual_check(label):
+    label = str(label or "").strip()
+    if label == "DM attack":
+        return ("dm_attack", None)
+    if label == "Healing":
+        return ("healing", None)
+    if label.casefold().startswith("passive "):
+        return ("passive", label[8:].strip().title())
+    return check_from_label(label) or (("other", label) if label else ("unknown", None))
+
+
+def family(check):
+    """attack / dm_attack / damage / healing / loot / other / passive / check"""
+    kind = (check or ("unknown", None))[0]
+    if kind in ("attack", "spell_attack", "unknown"):
+        return "attack"
+    if kind in ("dm_attack", "damage", "healing", "loot", "other", "passive"):
+        return kind
+    return "check"
+
+
+def assign_selected(ids):
+    """ids: the edit ids of the lines selected in the editor, in time order -> {slot: id}. One line is the roll; two are
+    the ask and the roll; three add what came of it; four and more put the damage in between."""
+    ids = [i for i in ids or [] if i]
+    n = len(ids)
+    if n == 0:
+        return {}
+    if n == 1:
+        return {"roll": ids[0]}
+    if n == 2:
+        return {"ask": ids[0], "roll": ids[1]}
+    if n == 3:
+        return {"ask": ids[0], "roll": ids[1], "result": ids[2]}
+    if n == 4:
+        return {"ask": ids[0], "roll": ids[1], "damage": [ids[2]], "result": ids[3]}
+    return {"ask": ids[0], "roll": ids[1], "damage": ids[2:-1][:2], "result": ids[-1]}
+
+
+def lines_near(segments, t, before=180.0, after=180.0):
+    """The lines from `before` seconds before t to `after` seconds after, in time order (for the window's line lists)."""
+    return sorted([s for s in segments if t - before <= float(s.get("start") or 0) <= t + after],
+                  key=lambda s: float(s.get("start") or 0))
+
+
+def _seg(segments, eid):
+    return next((s for s in segments if eid and s.get("_edit_id") == eid), None) if eid else None
+
+
+def _result(kind, total, seg, a, nat=None, extra=None):
+    st = float(seg["start"]) + 0.3
+    r = {"kind": kind, "die": nat, "bonus": None, "total": total, "nat": nat, "nat_dice": 1, "said": "added by you",
+         "speaker": "", "edit_id": seg.get("_edit_id"), "start": st, "end": max(float(seg["end"]), st),
+         "text": str(seg.get("text") or ""), "named": "" if a.get("check") == "DM attack" else a.get("who", ""),
+         "about_other": False}
+    if kind == "damage":
+        r["dice"] = []
+    r.update(extra or {})
+    return r
+
+
+def event_from_manual(a, key, segments):
+    """a: the saved JSON of a roll you added (v2.46 rolls have only check / total / nat / who / note and their line).
+    -> the event the roll finder builds its rows from."""
+    lines = dict(a.get("lines") or {})
+    anchor = {"_edit_id": a.get("edit_id"), "start": float(a.get("start") or 0), "end": float(a.get("end") or a.get("start") or 0),
+              "text": a.get("text", ""), "speaker_id": ""}
+    roll = _seg(segments, lines.get("roll") or a.get("edit_id")) or anchor
+    ask = _seg(segments, lines.get("ask"))
+    dmg = [s for s in (_seg(segments, i) for i in (lines.get("damage") or [])) if s is not None]
+    res_line = _seg(segments, lines.get("result"))
+    tgt_line = _seg(segments, lines.get("target"))
+    check = manual_check(a.get("check"))
+    fam = family(check)
+    total, nat = a.get("total"), a.get("nat")
+    results = []
+    if fam == "healing":
+        if total is not None:
+            results.append(_result("healing", total, roll, a))
+    elif fam == "damage":
+        if total is not None:
+            results.append(_result("damage", total, dmg[-1] if dmg else roll, a))
+    elif fam == "passive":   # v2.63.1: the passive score itself, no die
+        if total is not None:
+            results.append(_result("passive", total, roll, a))
+    elif fam in ("loot", "other"):
+        die = int(a.get("die") or (100 if fam == "loot" else 20))
+        count = int(a.get("dice") or 1)
+        one_d20 = die == 20 and count == 1   # several dice (loot tables: 2d6, 3d4…) are not a d20 roll for the stats
+        if total is not None or nat:
+            results.append(_result("d20" if one_d20 else "other", total, roll, a, nat=nat if one_d20 else None,
+                                   extra={"die_size": die, "dice_count": count}))
+    else:
+        if total is not None or nat:
+            results.append(_result("d20", total, roll, a, nat=nat))
+        if a.get("damage") is not None and fam in ("attack", "dm_attack"):
+            where = dmg[-1] if dmg else (res_line or roll)
+            r = _result("damage", a["damage"], where, a)
+            if where is roll or (results and r["start"] <= results[-1]["start"]):
+                r["start"] = r["end"] = max(r["start"], results[-1]["start"] if results else r["start"]) + 0.05
+            results.append(r)
+    for x in a.get("rerolls") or []:   # v2.63.1: numbers re-rolled (Lucky, Halfling luck): kept apart, only a nat counts
+        if x.get("total") is None and not x.get("nat"):
+            continue
+        s = _seg(segments, x.get("line")) or roll
+        rr = _result("d20", x.get("total"), s, a, nat=x.get("nat"), extra={"rerolled": True})
+        if s is roll:
+            rr["start"] = rr["end"] = rr["start"] - 0.05
+        results.append(rr)
+    first = ask or roll
+    all_lines = [s for s in [ask, _seg(segments, lines.get("intent")), roll, *dmg, tgt_line, res_line] if s is not None]
+    words = " ".join(str(s.get("text") or "").strip() for s in all_lines)
+    st = float(first["start"]) + 0.3
+    against = []
+    for n, x in enumerate(a.get("against") or []):
+        if x.get("total") is None:
+            continue
+        s = _seg(segments, x.get("line")) or roll
+        against.append({"total": x["total"], "nat": None, "dropped": None, "adv": x.get("adv") or "", "label": "",
+                        "start": float(s["start"]), "end": float(s["end"]), "edit_id": s.get("_edit_id"),
+                        "text": str(s.get("text") or ""), "speaker": ""})
+    e = {"start": st, "end": max([st] + [float(s["end"]) for s in all_lines]), "edit_id": first.get("_edit_id"),
+         "asked_by": (ask or {}).get("speaker_id", "") if ask else "", "check": check,
+         "ask_text": str(first.get("text") or ""), "context": words or str(roll.get("text") or ""),
+         "wide_context": words or str(roll.get("text") or ""), "adv_text": "", "results": results,
+         "target": a.get("who", "") if fam == "dm_attack" else "", "target_sid": "",
+         "ac_said": a.get("ac") or None, "unasked": ask is None, "added_key": key, "added_note": _note(a),
+         "manual": True, "who_named": "" if fam == "dm_attack" else a.get("who", "")}
+    if a.get("shield"):
+        e["shield"] = {"speaker": "", "text": "set by you"}
+    if against:
+        e["against"] = against
+        e["opposed"] = ", ".join(x.get("by") for x in a.get("against") or [] if x.get("by")) or "the other side"
+    if res_line is not None:
+        e["result_eid"] = res_line.get("_edit_id")
+    if tgt_line is not None:
+        e["target_eid"] = tgt_line.get("_edit_id")
+    if a.get("link_to") is not None:
+        e["link_to"] = float(a["link_to"])
+    return e
+
+
+def _note(a):
+    parts = [a.get("note") or ""]
+    if a.get("found"):
+        parts.append(f"found: {a['found']}")
+    if a.get("dc"):
+        parts.append(f"DC {a['dc']}")
+    if a.get("check") == "Healing" and a.get("target"):
+        parts.append(f"healed {a['target']}")
+    return "; ".join(p for p in parts if p)
+
+
+def outcome_from_numbers(a):
+    """Pass / fail from the numbers when you did not set it: the total against a DC or the other side's best roll.
+    Ties: "if it meets it beats" (your table's rule)."""
+    total = a.get("total")
+    if total is None:
+        return ""
+    if a.get("dc"):
+        return "pass" if total >= int(a["dc"]) else "fail"
+    theirs = [x["total"] for x in a.get("against") or [] if x.get("total") is not None]
+    if theirs:
+        return "pass" if total >= max(theirs) else "fail"
+    return ""
+
+
+def presets(a):
+    """-> {"first": {field: value}, "last": {field: value}, "against": [{field: value}]}: the choices a roll you added
+    sets (the roll finder's own fields: outcome, adv, target, effect, used, intent, checked)."""
+    first, last = {}, {}
+    outcome = a.get("outcome") or outcome_from_numbers(a)
+    if outcome:
+        first["outcome"] = outcome
+    if a.get("adv"):
+        first["adv"] = a["adv"]
+    if a.get("target"):
+        first["target"] = a["target"]
+    if a.get("used"):
+        first["used"] = a["used"]
+    intent = (a.get("lines") or {}).get("intent")
+    if intent:
+        first["intent"] = intent
+    if a.get("effect"):
+        last["effect"] = a["effect"]
+    tick = bool(a.get("checked", True))   # v2.63.1: the whole folder is ticked (its row and every row in it)
+    if tick:
+        first["checked"] = "1"
+        last["checked"] = "1"
+    against = [{k: v for k, v in (("target", x.get("by")), ("adv", x.get("adv"))) if v}
+               for x in a.get("against") or [] if x.get("total") is not None]
+    return {"first": first, "last": last, "against": against, "tick_all": tick}
+
+
+def _n(v):
+    return "" if v is None else str(v)
+
+
+def compose_note(a):
+    """v2.63.1: the roll's details in one sentence for the Note ("Mira attacks Grik the Goblin with a Rapier: 19 to hit,
+    hits, 7 damage; Grik the Goblin is killed")."""
+    fam = family(manual_check(a.get("check")))
+    who, tgt, tot = a.get("who") or "someone", a.get("target") or "", a.get("total")
+    hit = {"pass": "hits", "fail": "misses"}.get(a.get("outcome") or "", "")
+    eff = {"killed": "is killed", "down": "goes down", "died": "dies"}.get(a.get("effect") or "", "")
+    parts = []
+    if fam == "attack":
+        parts.append(f"{who} attacks" + (f" {tgt}" if tgt else "") + (f" with {a['used']}" if a.get("used") else ""))
+        detail = ", ".join(p for p in ((f"{tot} to hit" if tot is not None else ""), hit,
+                                       (f"{a['damage']} damage" if a.get("damage") is not None else "")) if p)
+        if detail:
+            parts[-1] += ": " + detail
+        if eff:
+            parts.append(f"{tgt or 'the target'} {eff}")
+    elif fam == "dm_attack":
+        ac = f" vs AC {a['ac']}" + (" + Shield" if a.get("shield") else "") if a.get("ac") else (" vs Shield" if a.get("shield") else "")
+        parts.append((tgt or "the DM's creature") + f" attacks {who}")
+        detail = ", ".join(p for p in ((f"{tot}{ac}" if tot is not None else ""), hit,
+                                       (f"{a['damage']} damage taken" if a.get("damage") is not None else "")) if p)
+        if detail:
+            parts[-1] += ": " + detail
+        if eff:
+            parts.append(f"{who} {eff}")
+    elif fam == "damage":
+        parts.append(f"{who} deals {_n(tot) or 'some'} damage" + (f" to {tgt}" if tgt else ""))
+    elif fam == "healing":
+        parts.append(f"{who} heals {tgt or 'someone'}" + (f" for {tot}" if tot is not None else ""))
+    elif fam == "loot":
+        dice = f"{a.get('dice') or 1}d{a.get('die') or 100}"
+        parts.append(f"{who} rolls for loot" + (f": {tot} on {dice}" if tot is not None else ""))
+        if a.get("found"):
+            parts.append(f"found {a['found']}")
+    else:
+        what = a.get("check") or "a roll"
+        vs = [f"DC {a['dc']}"] if a.get("dc") else []
+        vs += [f"{x.get('by') or 'them'} {x['total']}" + (f" ({x['adv']})" if x.get("adv") else "")
+               for x in a.get("against") or [] if x.get("total") is not None]
+        res = {"pass": "passes", "fail": "fails"}.get(a.get("outcome") or outcome_from_numbers(a), "")
+        parts.append(f"{who}: {what}" + (f" {tot}" if tot is not None else "") + (f" vs {', '.join(vs)}" if vs else "")
+                     + (f", {res}" if res else ""))
+        if a.get("found"):
+            parts.append(f"found {a['found']}")
+    rr = [str(x.get("total") or f"natural {x.get('nat')}") for x in a.get("rerolls") or []]
+    if rr:
+        parts.append("re-rolled " + ", ".join(rr))
+    return "; ".join(parts)
+
+
+__all__ = ["BASE_TYPES", "DICE", "type_names", "manual_check", "family", "assign_selected", "lines_near",
+           "event_from_manual", "presets", "outcome_from_numbers", "compose_note", "PASSIVE", "damage_said", "LABELS"]
+
+
+def damage_said(text):
+    """v2.63.1: the damage number said on a line ("Nine damage", "that's 9"), for the window's guess, or None."""
+    from .roll_finder import read_results, number
+    import re
+    for r in reversed(read_results(str(text or ""))):
+        if r.get("total") is not None:
+            return r["total"]
+    for w in reversed(re.findall(r"[A-Za-z\-]+|\d+", str(text or ""))):
+        n = number(w)
+        if n is not None and w.casefold() not in ("a", "an", "one"):
+            return n
+    return None
+
+
+# v2.63.1: the window's line names for each kind of roll (None: not shown for it)
+LABELS = {
+    "attack": {"ask": "Asked for on", "intent": "What they try (said on)", "roll": "To-hit said on", "damage": "Damage said on",
+               "damage2": "More damage on", "target": "Target named on", "result": "What came of it"},
+    "dm_attack": {"ask": "Attack said on", "intent": None, "roll": "Number said on", "damage": "Damage said on",
+                  "damage2": "More damage on", "target": "Attacker named on", "result": "What came of it"},
+    "damage": {"ask": None, "intent": None, "roll": "Damage said on", "damage": None, "damage2": None, "target": None,
+               "result": "What came of it"},
+    "healing": {"ask": "Asked for on", "intent": None, "roll": "Healing said on", "damage": None, "damage2": None,
+                "target": None, "result": "What came of it"},
+    "loot": {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None, "target": None,
+             "result": "What was found (said on)"},
+    "passive": {"ask": "Described / asked on", "intent": None, "roll": "Score said on", "damage": None, "damage2": None,
+                "target": None, "result": "What came of it"},
+    "check": {"ask": "Asked for on", "intent": "What it was for", "roll": "Roll said on", "damage": None, "damage2": None,
+              "target": None, "result": "What came of it"},
+}
+LABELS["other"] = LABELS["check"]

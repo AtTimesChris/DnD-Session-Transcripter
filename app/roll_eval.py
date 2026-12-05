@@ -30,6 +30,8 @@ def row_family(row):
         return "healing"   # v2.58
     if row.get("kind") == "damage" or (row.get("check") or [None])[0] == "damage":
         return "damage"
+    if row.get("kind") == "other" or (row.get("check") or [None])[0] in ("loot", "other", "passive"):
+        return "other"   # v2.63: loot, a type of your own
     return "d20"
 
 
@@ -352,3 +354,105 @@ def score_stretches(answers, rows, characters=None):
             slot["found"] += v["found"]; slot["missed"] += v["missed"]
         total["items"] += part["items"]
     return total or {"counts": {}, "by_kind": {}, "items": []}
+
+
+def finder_rows(rows):
+    """v2.63: the rows the roll finder found itself: a roll you added (Add roll window) is left out, as it is one of
+    the answers, not something found."""
+    return [x for x in rows if x.get("type") in ("roll", "taken") and not (x.get("event") or {}).get("added_key")]
+
+
+# ---- v2.62: one command to score every answers file (#44) ---------------------------------------------------------
+def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_dir="data/roll_answers", items=False, out=print):
+    """Score the roll finder against every answers file (and the checked ones). Opens each transcript version in the
+    real roll finder, off-screen, on a COPY of the database (the real one is never written). -> {file: counts}."""
+    import glob, os, shutil, sys, tempfile, json
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if code_dir not in sys.path:
+        sys.path.insert(0, code_dir)
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from app.database import Database
+    import app.transcript_editor as te
+    tmp = tempfile.mkdtemp(prefix="lsk_score_")
+    copy = os.path.join(tmp, "db.sqlite3")
+    shutil.copy(db_path, copy)
+    db = Database(copy)
+    files = sorted(glob.glob(os.path.join(answers_dir, "*.json"))) + sorted(glob.glob(os.path.join(answers_dir, "checked", "*.json")))
+    results, total = {}, {}
+    for f in files:
+        try:
+            answers = json.load(open(f, encoding="utf-8"))
+        except Exception as exc:
+            out(f"{os.path.basename(f)}: not read ({exc})"); continue
+        row = db.conn.execute("select t.*, rec.campaign_id cid from transcript_runs t join recordings rec on rec.id=t.recording_id "
+                              "where t.id=?", (answers.get("run"),)).fetchone()
+        if not row:
+            out(f"{os.path.basename(f)}: its transcript version is not in the database"); continue
+        run = dict(row)
+        ed = te.TranscriptEditor(run, None, None, [], [], {}, os.path.join(tmp, "b"), None, None, None, name_db=db, campaign_id=run["cid"])
+        ed.roll_finder()
+        d = getattr(ed, "_roll_finder", None)
+        if d is None:
+            out(f"{os.path.basename(f)}: no rolls found"); ed._discard_unsaved = True; ed.reject(); continue
+        # the answers name players ("Robin"); rows name characters: Players and characters, then the speaker map, link them
+        characters = {p: c for p, c in (db.player_characters(run["cid"]) or {}).items() if p and c}
+        for k, m in (getattr(ed, "speaker_map", {}) or {}).items():
+            if isinstance(m, dict) and (m.get("player") or "").strip() and (m.get("character") or "").strip():
+                characters.setdefault(m["player"].strip(), m["character"].strip())
+        # v2.63: rolls you added are answers (ticked ✓), never something the finder found
+        res = score_stretches(answers, finder_rows(d.all_rows), characters)
+        c = res["counts"]
+        results[os.path.basename(f)] = c
+        for k, v in c.items():
+            total[k] = total.get(k, 0) + v
+        name = answers.get("name") or os.path.basename(f)
+        out(f"{name[:30]:30} found {c.get('found', 0)}/{c.get('answers', 0)} | missed {c.get('missed', 0)} | not a roll {c.get('not a roll', 0)}"
+            f" | wrong who {c.get('wrong who', 0)} | wrong kind {c.get('wrong kind', 0)} | wrong total {c.get('wrong total', 0)}"
+            f" | pass/fail wrong {c.get('pass/fail wrong', 0)}")
+        if items:
+            for it in res["items"]:
+                if it[0] != "match":
+                    out(f"    {it[0]} | {fmt(it[1])} | {it[2]}")
+        d.close(); ed._discard_unsaved = True; ed.reject()
+    out(f"{'TOTAL':30} found {total.get('found', 0)}/{total.get('answers', 0)} | missed {total.get('missed', 0)} | not a roll "
+        f"{total.get('not a roll', 0)} | wrong who {total.get('wrong who', 0)} | wrong kind {total.get('wrong kind', 0)} | wrong total "
+        f"{total.get('wrong total', 0)} | pass/fail wrong {total.get('pass/fail wrong', 0)}")
+    results["TOTAL"] = total
+    shutil.rmtree(tmp, ignore_errors=True)
+    return results
+
+
+def _main(argv=None):
+    """python -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--db PATH] [--answers DIR]
+    --save keeps the counts in data/roll_answers/scores/NAME.json; --compare shows what changed since a saved NAME."""
+    import argparse, json, os
+    p = argparse.ArgumentParser(prog="python -m app.roll_eval", description="Score the roll finder against the answer files.")
+    p.add_argument("--items", action="store_true", help="list every answer missed and every row that is wrong")
+    p.add_argument("--save", help="save the counts under this name")
+    p.add_argument("--compare", help="compare with counts saved under this name")
+    p.add_argument("--db", default="data/localsessionkeeper.sqlite3")
+    p.add_argument("--answers", default="data/roll_answers")
+    a = p.parse_args(argv)
+    res = score_all(".", a.db, a.answers, items=a.items)
+    folder = os.path.join(a.answers, "scores")
+    if a.compare:
+        old = json.load(open(os.path.join(folder, a.compare + ".json"), encoding="utf-8"))
+        print(f"\nChanges since '{a.compare}':")
+        same = True
+        for f in sorted(set(old) | set(res)):
+            for k in sorted(set(old.get(f, {})) | set(res.get(f, {}))):
+                o, n = old.get(f, {}).get(k, 0), res.get(f, {}).get(k, 0)
+                if o != n:
+                    same = False
+                    print(f"  {f[:30]:30} {k}: {o} -> {n}")
+        if same:
+            print("  no change")
+    if a.save:
+        os.makedirs(folder, exist_ok=True)
+        json.dump(res, open(os.path.join(folder, a.save + ".json"), "w", encoding="utf-8"), indent=1)
+        print(f"\nSaved as '{a.save}' ({folder}).")
+
+
+if __name__ == "__main__":
+    _main()

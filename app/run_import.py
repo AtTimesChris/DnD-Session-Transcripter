@@ -95,6 +95,31 @@ def possible_duplicates(segments, min_overlap_s=0.3, min_overlap_share=0.25):
     return flagged, removable
 
 
+def overlapping_repeats(segments, min_overlap_s=0.5, min_shared=2):
+    """v2.62: pairs of lines that overlap in time and repeat the same words, whether or not either is Reviewed: an
+    old merged line left beside the newer split lines, or the same words under two speakers ("Speaker 10: Six." and
+    "Robin: 6"). -> [(i, j)] list indices, i starting first. A one-word line counts when its word is in the other."""
+    from .roll_finder import number
+    order = sorted(range(len(segments)), key=lambda k: float(segments[k].get("start", 0)))
+    num = lambda w: str(number(w)) if number(w) is not None and w not in ("a", "an") else w   # "Six." and "6" are the same
+    words = {k: [num(w) for w in _norm(segments[k].get("text", "")).split()] for k in order}
+    out = []
+    for n, i in enumerate(order):
+        a0, a1 = float(segments[i].get("start", 0)), float(segments[i].get("end", 0))
+        for j in order[n + 1:n + 8]:
+            b0, b1 = float(segments[j].get("start", 0)), float(segments[j].get("end", 0))
+            if b0 >= a1:
+                break
+            short = min(a1 - a0, b1 - b0)
+            if min(a1, b1) - b0 < min(min_overlap_s, 0.5 * short) or not words[i] or not words[j]:
+                continue
+            shared = set(words[i]) & set(words[j])
+            need = min(min_shared, len(set(words[i])), len(set(words[j])))
+            if len(shared) >= max(1, need) and (need > 1 or set(words[j]) <= set(words[i]) or set(words[i]) <= set(words[j])):
+                out.append((i, j))
+    return out
+
+
 def _locked(seg):
     return bool(seg.get("speaker_confirmed") and seg.get("speaker_id"))
 

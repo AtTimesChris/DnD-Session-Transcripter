@@ -191,4 +191,50 @@ def attack_result_lines(segments, dm, after, window=20.0, upto=3, gap=3.0):
     return word, out
 
 
-__all__ = ["target_from_context", "explain_damage", "attack_result_lines", "name_in", "weapon_cantrip", "number"]
+# ---- v2.62: whose turn it is (evidence for Who) ----------------------------------------------------------------------
+_NAME = r"(?P<n>[A-Z][a-zA-Z'\-]{1,20}(?:\s+[A-Z][a-zA-Z'\-]{1,20})?)"
+_TURN = [re.compile(p) for p in (
+    _NAME + r"\s*,?\s+(?i:you'?re|you are)\s+(?i:up)\b",
+    _NAME + r"\s*,?\s+(?i:(?:it'?s\s+)?your\s+(?:turn|go))\b",
+    r"(?i:\b(?:it'?s|its))\s+" + _NAME + r"(?i:'s\s+(?:turn|go))\b",
+    r"(?i:\b(?:over|back|round|back round|back over|on|onto|on)\s+to)\s+" + _NAME + r"\b",
+    r"(?i:\bnext\s+(?:up\s+)?(?:is|we have|it'?s))\s+" + _NAME + r"\b",
+    r"(?i:\b(?:up next|next up)\s*(?:is|,)?)\s+" + _NAME + r"\b",
+    _NAME + r"\s*,\s*(?i:what\s+(?:do|are|would)\s+you\s+(?:do|doing|want|like))\b",
+)]
+
+
+def turn_handoffs(segments, dm, names):
+    """The DM handing the turn to someone: "Robin, you're up", "it's Mira's turn", "back round to Robin", "Mira, what do
+    you do?". names: {spoken name (player or character, any case): character}. -> [(time, character, line)] in time order."""
+    low = {str(k).casefold(): v for k, v in (names or {}).items() if k}
+    out = []
+    for s in sorted(segments, key=lambda x: float(x.get("start") or 0)):
+        if s.get("speaker_id", "") not in dm:
+            continue
+        text = str(s.get("text") or "")
+        for rx in _TURN:
+            m = rx.search(text)
+            if not m:
+                continue
+            who = m.group("n")
+            parts = who.split()
+            hit = next((low[k.casefold()] for k in [who] + parts[::-1] if k.casefold() in low), "")
+            if hit:
+                out.append((float(s["start"]), hit, s))
+                break
+    return out
+
+
+def turn_at(handoffs, t, max_age=120.0):
+    """Whose turn it is at time t: (character, line) of the last hand-off up to `max_age` seconds before (turns often pass unannounced), or ('', None)."""
+    best = ("", None)
+    for when, who, line in handoffs:
+        if when > t:
+            break
+        if t - when <= max_age:
+            best = (who, line)
+    return best
+
+
+__all__ = ["turn_handoffs", "turn_at", "target_from_context", "explain_damage", "attack_result_lines", "name_in", "weapon_cantrip", "number"]

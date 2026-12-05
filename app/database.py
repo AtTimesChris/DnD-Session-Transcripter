@@ -1108,6 +1108,20 @@ class Database:
         r = self.conn.execute("SELECT rows_json FROM roll_log WHERE run_id=?", (run_id,)).fetchone()
         return json.loads(r["rows_json"]) if r else []
 
+    def roll_types(self, campaign_id):
+        """v2.63: the roll types you added yourself in this campaign (Add roll window), kept in app_metadata."""
+        r = self.conn.execute("SELECT value FROM app_metadata WHERE key=?", (f"roll_types|{campaign_id}",)).fetchone()
+        try:
+            return [str(x) for x in json.loads(r["value"])] if r else []
+        except Exception:
+            return []
+
+    def set_roll_types(self, campaign_id, names):
+        names = [str(n).strip() for n in names or [] if str(n).strip()]
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
+                              (f"roll_types|{campaign_id}", json.dumps(names, ensure_ascii=False)))
+
     def campaign_roll_logs(self, campaign_id):
         """[(run_id, recording filename, rows)] for every transcript version in the campaign that has a roll log."""
         out = []

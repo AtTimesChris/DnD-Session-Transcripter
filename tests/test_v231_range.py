@@ -38,7 +38,7 @@ def test_use_new_replaces_unreviewed_and_fills_holes_but_never_reviewed():
     merged, summary = apply_choices(CURRENT, slots, [NEW, NEW, NEW], new_id=lambda: next(ids))
     texts = [s["text"] for s in merged]
     assert texts == ["before the range", "Guiding Bolt on the gleam", "kept by review", "speech the first run lost", "after the range"]
-    assert summary == {"rows_used": 2, "removed": 1, "added": 2, "words_before": 3, "words_after": 10,
+    assert summary == {"rows_used": 2, "removed": 1, "reviewed_removed": 0, "added": 2, "words_before": 3, "words_after": 10,
                        "speakers_from": "replaced segments (please check)", "new_ids": ["n1", "n2"], "picked_ids": []}
     new = [s for s in merged if s["_edit_id"] in ("n1", "n2")]
     assert all(not s["speaker_confirmed"] for s in new)

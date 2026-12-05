@@ -5,6 +5,10 @@ Rules:
 - Nothing is replaced unless the user picks "Use new" for that row.
 - A row that contains a Reviewed segment is locked: it is always kept, and new text that overlaps
   it is not inserted.
+- v2.63: an unreviewed line that repeats overlapping Reviewed lines (an old long line left beside the newer split
+  lines) does not join rows together: it is a row of its own that can be removed ("Remove old line").
+- v2.63: a locked row can still take the new text if you choose "Use new, replace Reviewed lines too" for that row
+  (asked again before applying); no other row is unlocked.
 - New segments are unreviewed. Their speaker comes from the saved speaker-identification turns if
   there are any, otherwise from the current segment they replace (a guess for the user to check).
 """
@@ -14,6 +18,7 @@ from .alignment import TurnIndex, assign_speakers
 from .compare_logic import align_slots
 
 KEEP, NEW = "keep", "new"
+REMOVE, NEW_ALL = "remove", "new_all"   # v2.63: remove an old repeated line; use new text in a row with Reviewed lines
 
 
 def _overlaps(seg, a, b):
@@ -30,16 +35,50 @@ def build_slots(current, new, range_start, range_end, max_span=30.0):
     a, b = float(range_start), float(range_end)
     cur = [s for s in current if _overlaps(s, a, b)]
     nw = [s for s in new if a <= (float(s["start"]) + float(s["end"])) / 2 <= b and str(s.get("text", "")).strip()]
+    old_ids = leftover_ids([s for s in current if _overlaps(s, a - 60.0, b + 60.0)])
+    leftovers = [s for s in cur if s.get("_edit_id") in old_ids]
+    cur = [s for s in cur if s.get("_edit_id") not in old_ids]
     slots = []
     for slot in align_slots([cur, nw], max_span=max_span):
         old, fresh = slot["per"]
         slots.append({"start": slot["start"], "end": slot["end"], "current": old, "new": fresh,
                       "locked": any(bool(s.get("speaker_confirmed")) for s in old)})
+    for s in leftovers:
+        slots.append({"start": float(s["start"]), "end": float(s["end"]), "current": [s], "new": [], "locked": False,
+                      "leftover": True})
+    slots.sort(key=lambda x: (x["start"], bool(x.get("leftover"))))
     return slots
+
+
+def leftover_ids(segments):
+    """v2.63: edit ids of unreviewed lines that overlap and repeat a Reviewed line (an old merged line left beside the
+    newer split, reviewed lines)."""
+    from .run_import import overlapping_repeats
+    out = set()
+    for i, j in overlapping_repeats(segments):
+        ra, rb = bool(segments[i].get("speaker_confirmed")), bool(segments[j].get("speaker_confirmed"))
+        if ra != rb:
+            out.add((segments[j] if ra else segments[i]).get("_edit_id"))
+    out.discard(None)
+    return out
 
 
 def can_use_new(slot):
     return bool(slot["new"]) and not slot["locked"]
+
+
+def can_replace_reviewed(slot):
+    """v2.63: a locked row with new text: you may choose to replace its Reviewed lines too (this row only)."""
+    return bool(slot["new"]) and bool(slot["locked"])
+
+
+def can_remove(slot):
+    return bool(slot.get("leftover"))
+
+
+def _used(slot, choice):
+    return ((choice == NEW and can_use_new(slot)) or (choice == NEW_ALL and can_replace_reviewed(slot))
+            or (choice == REMOVE and can_remove(slot)))
 
 
 def _guess_speaker(seg, replaced, all_segments):
@@ -90,13 +129,16 @@ def apply_choices(all_segments, slots, choices, turns=None, new_id=None, speaker
     new_id = new_id or (lambda: str(uuid.uuid4()))
     speakers = list(speakers or [])
     remove, replaced, auto, added, picked = set(), [], [], [], 0
-    picked_ids = []
+    picked_ids, reviewed_gone = [], 0
     for i, (slot, choice) in enumerate(zip(slots, choices)):
-        if choice != NEW or not can_use_new(slot):
+        if not _used(slot, choice):
             continue
         for old in slot["current"]:
-            if not old.get("speaker_confirmed"):
+            if not old.get("speaker_confirmed") or choice == NEW_ALL:   # v2.63: Reviewed lines only when you chose so
                 remove.add(old["_edit_id"]); replaced.append(old)
+                reviewed_gone += bool(old.get("speaker_confirmed"))
+        if choice == REMOVE:
+            continue
         forced = speakers[i] if i < len(speakers) else None
         for k, n in enumerate(slot["new"]):
             seg = _new_segment(n, new_id)
@@ -112,8 +154,8 @@ def apply_choices(all_segments, slots, choices, turns=None, new_id=None, speaker
     source = "speaker turns" if turns else "replaced segments (please check)"
     if picked:
         source = "your choice" if picked == len(added) else f"your choice ({picked}) and {source}"
-    summary = {"rows_used": sum(1 for s, c in zip(slots, choices) if c == NEW and can_use_new(s)),
-               "removed": len(remove), "added": len(added),
+    summary = {"rows_used": sum(1 for s, c in zip(slots, choices) if _used(s, c)),
+               "removed": len(remove), "reviewed_removed": reviewed_gone, "added": len(added),
                "words_before": sum(len(str(s.get("text", "")).split()) for s in replaced),
                "words_after": sum(len(s["text"].split()) for s in added),
                "speakers_from": source,

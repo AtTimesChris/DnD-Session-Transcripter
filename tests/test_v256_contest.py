@@ -48,7 +48,7 @@ def test_contest_found_as_one_roll_with_the_other_side():
 
 def test_contest_tie_and_loss():
     e = {"opposed": "Insight", "results": [{"kind": "d20", "total": 14}], "against": [{"total": 14, "nat": None}]}
-    assert contest_outcome(e)[0] is None
+    assert contest_outcome(e)[0] == "pass"   # v2.61.1: the table's rule, if it meets it beats
     e["against"] = [{"total": 17, "nat": None}]
     assert contest_outcome(e)[0] == "fail"
 

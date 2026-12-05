@@ -18,10 +18,14 @@ The user runs `INSTALL.bat`, `RUN.bat` (log in `logs\LocalSessionKeeper.log`) an
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests                  # whole suite
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_levels   # one area
 .venv/Scripts/python.exe -m py_compile app/*.py                                        # quick syntax check
+.venv/Scripts/python.exe -m app.roll_eval [--items] [--save NAME] [--compare NAME]      # score the roll finder (copies the DB)
 ```
 
 Qt must be offscreen (GUI tests build real widgets). If pytest is missing from the venv, install it to a scratch folder
 on `PYTHONPATH`; do not change the venv. No linter or build step. New tests go in `tests/test_vNNN_*.py`.
+Patch scripts written through a Bash heredoc lose backslashes (`\\` becomes `\`, a backslash at a line end joins lines):
+use the Edit tool for lines with backslashes, and re-check with grep. Score detection changes with `app.roll_eval`
+(baselines in `data/roll_answers/scores`) before keeping them.
 
 ## Architecture
 
@@ -38,8 +42,12 @@ on `PYTHONPATH`; do not change the venv. No linter or build step. New tests go i
 - Windows opened from the editor (roll finder, Correct names, Alternatives) are non-modal, read the editor through
   callbacks, and close with it.
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
-  `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`). Put new logic
-  in these.
+  `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
+  `manual_roll`, `coverage`, `roll_eval`). Put new logic in these. Review windows (duplicates, Unknown speakers) are in
+  `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
+- Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);
+  their choices are set in memory with setdefault, so a choice made later in the roll finder wins. They are answers
+  (ticked), never counted as found by `roll_eval`.
 - Roll finder: rows are of three types (`roll`, `taken`, `line`); only `roll` / `taken` reach the roll log and stats.
   Choices live in `roll_overrides` by line key; detection changes are re-scored with `roll_eval.py` before keeping.
   Details: docs/DESIGN_NOTES "Roll finder: how it is built".

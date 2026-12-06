@@ -43,7 +43,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   callbacks, and close with it.
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
   `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
-  `manual_roll`, `coverage`, `roll_eval`). Put new logic in these. Review windows (duplicates, Unknown speakers) are in
+  `manual_roll`, `coverage`, `roll_eval`, `dedupe`, `transcript_search`). Put new logic in these. Review windows (duplicates, Unknown speakers) are in
   `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
 - Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);
   their choices are set in memory with setdefault, so a choice made later in the roll finder wins. They are answers

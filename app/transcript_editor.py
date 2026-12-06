@@ -277,18 +277,40 @@ class TranscriptEditor(QDialog):
         dlg=DuplicateReviewDialog(current,pairs,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
         # v2.64.1: not blocking: the editor and other windows stay usable; the choices are applied by line id to the
         # transcript as it is when you press Apply
-        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.stretches()))
+        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.new_times()))
         dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); dlg.show()
+
+    def _removed_key(self):
+        return f"removed_lines|{self.run.get('id','')}"
+
+    def removed_lines(self):
+        """v2.64.2: lines you removed as duplicates, remembered (words and time) so an import or a re-transcribe does not
+        bring them back."""
+        if self.name_db is None or not hasattr(self.name_db,"meta_get"): return []
+        try: return json.loads(self.name_db.meta_get(self._removed_key()) or "[]")
+        except Exception: return []
+
+    def _remember_removed(self,segs):
+        if self.name_db is None or not hasattr(self.name_db,"meta_set") or not segs: return
+        from .dedupe import fingerprint
+        old=self.removed_lines(); old+= [fingerprint(x) for x in segs]
+        try: self.name_db.meta_set(self._removed_key(),json.dumps(old[-2000:],ensure_ascii=False))
+        except Exception: pass
 
     def _apply_duplicate_review(self,removals,stretches):
         gone=set(removals)
-        if not gone: return
+        if not gone and not stretches: return
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
+        from .dedupe import plan_times
+        stretches,refused=plan_times(current,gone,stretches)   # v2.64.2: a time that would push a line over its neighbours is refused
         rev=sum(1 for x in current if x.get("_edit_id") in gone and x.get("speaker_confirmed"))
         stretched=sum(1 for x in current if x.get("_edit_id") in stretches)
         if QMessageBox.question(self,"Remove the chosen lines",f"Remove {len(gone)} line(s)"+(f", {rev} of them Reviewed" if rev else "")
-                                +(f", and stretch {stretched} kept line(s) over both times" if stretched else "")+"? Ctrl+Z undoes it.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
+                                +(f", and give {stretched} kept line(s) new times" if stretched else "")
+                                +(f". {len(refused)} time change(s) left out: they would overlap the line next to them" if refused else "")
+                                +"? Ctrl+Z undoes it.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
+        self._remember_removed([x for x in current if x.get("_edit_id") in gone])
         self._undo_capture()
         for x in current:
             if x.get("_edit_id") in stretches: x["start"],x["end"]=stretches[x["_edit_id"]]
@@ -296,6 +318,19 @@ class TranscriptEditor(QDialog):
         self._render_segments(); self._highlighted_playback_row=-1; self._undo_capture()
         self.history.addItem(f"Removed {len(gone)} line(s) chosen in Review duplicates")
         self._schedule_draft_save()
+
+    def save_voiceprints_now(self):
+        """v2.65: save the transcript now, then the main window saves voiceprints from its Reviewed lines (no new run)."""
+        main=self.parent()
+        if main is None or not hasattr(main,"update_voiceprints_from_review"):
+            self._notify("Voiceprints are saved from the main window."); return
+        try:
+            self.flush_autosave()
+        except Exception as exc:
+            self._notify(f"Save the transcript first: {exc}"); return
+        if not main.update_voiceprints_from_review(self.run["id"]):
+            self._notify("No voiceprints saved: run Identify speakers on this transcript once (v2.65 or later), and give each "
+                         "player at least 10 seconds of Reviewed lines.")
 
     def unknown_speakers(self):
         """v2.64: give the lines of speakers with no player set to the right speaker (UnknownSpeakersDialog)."""
@@ -460,7 +495,8 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+Space",self.toggle_play_segment),("Alt+Left",self.play_previous_segment),("Alt+Right",self.play_next_segment),
                         ("Ctrl+Return",self.review_and_next),("Ctrl+Enter",self.review_and_next),("F1",self.show_shortcuts),
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
-                        (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)))+tuple(
+                        (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
+                        ("Ctrl+G",self.go_to_time_ask))+tuple(   # v2.65: go to a time
                         # v2.51: Alt+0 … Alt+9 set the selected line to Speaker 00 … 09 and tick Reviewed
                         (f"Alt+{n}",lambda n=n: self.set_speaker_by_number(n)) for n in range(10)):
             QShortcut(QKeySequence(keys),self,activated=fn)
@@ -555,6 +591,7 @@ class TranscriptEditor(QDialog):
                   "Review duplicates…":"v2.64: each possible duplicate pair side by side with ▶ for each line: choose Remove A, Remove B or Keep both. Nothing is removed until you apply and say yes; Ctrl+Z undoes it.",
                   "Remove speaker…":"v2.64: take a speaker out of the lists. One with no lines goes after asking; one with lines: you choose who gets them (or no speaker, to check later). Reviewed lines are asked about.",
                   "Unknown speakers…":"v2.64: the lines of speakers with no player set (and lines with no speaker): listen and give them to the right speaker, one by one or all at once.",
+                  "Save voiceprints":"v2.65: save the voices of the speakers you marked Reviewed now, for Identify speakers in other sessions (also done when the editor closes). Needs one speaker identification run on this transcript with v2.65 or later; it does not run one.",
                   "Suggested ranges…":"List places where Whisper may have missed or garbled speech (gaps with sound, repeated text, low confidence, very long segments), listen to them and re-transcribe the ones you choose. Nothing changes from the list itself."}
         def action_group(title,items):
             box=QGroupBox(title); grid=QGridLayout(box); grid.setContentsMargins(8,6,8,8); grid.setHorizontalSpacing(6); grid.setVerticalSpacing(4)
@@ -568,7 +605,8 @@ class TranscriptEditor(QDialog):
             ("Remove duplicates…",self.remove_duplicates),("Review duplicates…",self.review_duplicates)]),0,0)
         actions.addWidget(action_group("Speakers",[("Add speaker",self.add_speaker),("Merge IDs…",self.merge_speakers),
             ("Undo merge",self.undo_speaker_merge),("Reset…",self.reset_speaker_assignments),
-            ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers)]),0,1)
+            ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers),
+            ("Save voiceprints",self.save_voiceprints_now)]),0,1)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
             ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Roll finder…",self.roll_finder),
             ("Mark roll at line…",self.mark_roll)]),1,0,1,2)
@@ -650,6 +688,16 @@ class TranscriptEditor(QDialog):
         if staged is not None: return bool(staged.get('speaker_confirmed',False))
         w=self.table.cellWidget(row,4)
         return bool(w and w.isChecked())
+
+    def go_to_time_ask(self):
+        """v2.65 (Ctrl+G): type a time (1:22:14, 82:14 or seconds) and go to the line said then."""
+        from .coverage import parse_time
+        text,ok=QInputDialog.getText(self,"Go to time","Time (h:mm:ss, m:ss or seconds):")
+        if not ok or not text.strip(): return
+        t=parse_time(text)
+        if t is None:
+            self._notify(f"“{text}” is not a time: try 1:22:14."); return
+        self.go_to_time(t)
 
     def go_to_time(self,start):
         """v2.50.1: go to the last line that starts at or before this time."""
@@ -803,6 +851,7 @@ class TranscriptEditor(QDialog):
         if QMessageBox.question(self,"Remove duplicates",f"{len(removable)} unreviewed segment(s) overlap a reviewed segment and only repeat words already in its text. Nothing is removed unless you press Yes, and you can undo it. Remove them? ({len(flagged)-len(removable)} other overlapping segment(s) stay for you to check.)",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
+        self._remember_removed([s for s in current if s['_edit_id'] in removable])   # v2.64.2
         self.segments=[s for s in current if s['_edit_id'] not in removable]
         self._render_segments(); self._highlighted_playback_row=-1
         self.history.addItem(f"Removed {len(removable)} duplicate segment(s) that repeated reviewed text")
@@ -2004,6 +2053,12 @@ class TranscriptEditor(QDialog):
             clip=next((c for c in clips if abs(float(c["clip_start"])-max(0.0,a-v.get("padding",0)))<0.01),None)
             if clip is not None: ranges.append((a,b,clip["segments"]))
         playing=lambda: self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+        from .dedupe import matches_removed
+        removed=self.removed_lines()
+        fresh=[x for x in data.get("segments",[]) if not matches_removed(x,removed)]   # v2.64.2: lines you removed stay out
+        if len(fresh)<len(data.get("segments",[])):
+            self._notify(f"{len(data.get('segments',[]))-len(fresh)} new line(s) left out: the same words as lines you removed as duplicates.")
+        data=dict(data,segments=fresh)
         dlg=RangeMergeDialog(current,data.get("segments",[]),v["start"],v["end"],self._speaker_label,fmt_time,self._play_range,text,self,
                              speaker_ids=self._speaker_ids(),turns=turns,pause=self._pause_or_resume_clip,ranges=ranges,is_playing=playing)
         if not dlg.slots:
@@ -2326,12 +2381,14 @@ class TranscriptEditor(QDialog):
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
-                        open_session=getattr(self.parent(),"open_transcript_at",None),run_id=run_id)
+                        open_session=getattr(self.parent(),"open_transcript_at",None),run_id=run_id,
+                        session_name=Path(str(self.run.get("recording_name") or "")).stem)
         d=data()
         if not d["events"]:
             self._notify("No checks or rolls were found in this transcript."); return
         first_data.append(d)
         dlg=RollFinderDialog(ctx,fmt_time,self)
+        dlg.open_on_last_row()   # v2.65: on the row you were on when you closed it last
         if self.logger: self.logger.info("Roll finder | run=%s | rolls=%s | opened in %d ms",run_id,len(d["events"]),(_time.perf_counter()-opened)*1000)
         # v2.45: not modal, so the editor can be used at the same time (it was blocked while the roll finder was open)
         self._roll_finder=dlg
@@ -2571,6 +2628,7 @@ class TranscriptEditor(QDialog):
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
               ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),
+              ("Ctrl+G","Go to a time (1:22:14, 82:14 or seconds)"),
               ("Ctrl+Shift+A / R / D / T / O","With the roll finder's Add roll window open: the selected line goes to its Asked / Roll / Damage / Target / What came of it list"),("F1","This list")]
         html="<table cellspacing='0' cellpadding='4'>"+"".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k,v in rows)+"</table>"
         box=QMessageBox(self); box.setWindowTitle("Keyboard shortcuts"); box.setTextFormat(Qt.RichText); box.setText(html)

@@ -71,8 +71,17 @@ class WrappedToolTips(QObject):
             return
         obj, pos, text = self._pending
         self._pending = None
+        try:   # v2.65: the widget can be deleted while the tooltip waits (a table rebuilt, a window closed): that crashed
+            from shiboken6 import isValid
+            if not isValid(obj):
+                return
+        except ImportError:
+            pass
         under = QApplication.widgetAt(QCursor.pos())
-        if under is None or not (under is obj or obj.isAncestorOf(under) or under.isAncestorOf(obj)):
-            return  # the pointer moved away while we waited
+        try:
+            if under is None or not (under is obj or obj.isAncestorOf(under) or under.isAncestorOf(obj)):
+                return  # the pointer moved away while we waited
+        except RuntimeError:
+            return
         QToolTip.showText(pos, wrapped(text), obj)
 

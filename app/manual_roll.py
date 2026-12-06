@@ -12,9 +12,15 @@ weapon used) becomes the row's choices; anything you change later in the roll fi
 - event_from_manual(a, key, segments): the event for the roll finder.
 - presets(a): the choices it sets, for the roll's first row, its last row and the other side's rows.
 """
+import re
+
 from .roll_finder import check_choices, check_from_label
 
-BASE_TYPES = ["Attack roll", "Spell attack", "DM attack", "Damage", "Healing", "Loot"]
+BASE_TYPES = ["Attack roll", "Spell attack", "DM attack", "Damage", "Healing", "Loot", "Initiative", "Saving throw",
+              "Concentration save", "Death save"]
+CONCENTRATION = "Concentration save"   # v2.65: a CON save whose DC comes from the damage taken
+EXTRA_DAMAGE = ["Sneak Attack", "Divine Smite", "Hunter's Mark", "Hex", "Booming Blade", "Green-Flame Blade",
+                "Great Weapon Master", "Colossus Slayer", "Favored Foe"]   # v2.65: offered in the Attack box
 PASSIVE = ["Passive Perception", "Passive Insight", "Passive Investigation"]   # v2.63.1: a score, no die
 DICE = [4, 6, 8, 10, 12, 20, 100]
 
@@ -41,17 +47,47 @@ def manual_check(label):
         return ("healing", None)
     if label.casefold().startswith("passive "):
         return ("passive", label[8:].strip().title())
+    if label == CONCENTRATION:
+        return ("save", "CON")
     return check_from_label(label) or (("other", label) if label else ("unknown", None))
 
 
 def family(check):
-    """attack / dm_attack / damage / healing / loot / other / passive / check"""
+    """attack / dm_attack / damage / healing / loot / other / passive / save / death / initiative / check"""
     kind = (check or ("unknown", None))[0]
     if kind in ("attack", "spell_attack", "unknown"):
         return "attack"
-    if kind in ("dm_attack", "damage", "healing", "loot", "other", "passive"):
-        return kind
+    if kind in ("dm_attack", "damage", "healing", "loot", "other", "passive", "save", "death", "initiative"):
+        return kind   # v2.65: save, death and initiative have fields of their own
     return "check"
+
+
+def concentration_dc(damage):
+    """v2.65: the DC of a concentration save: 10 or half the damage taken, whichever is higher (5.5e: at most 30)."""
+    if damage is None:
+        return None
+    return min(30, max(10, int(damage) // 2))
+
+
+_FOUND = re.compile(r"\b(?:you (?:also )?(?:find|found|get|got|see|discover|pull out|uncover)|there(?:'s| is| are| was| were)|"
+                    r"inside (?:is|are|there's|you find)|it contains|contains|you're holding|you now have)\s+(?P<what>.+)", re.I)
+
+
+def found_from_line(text):
+    """v2.65: what was found, from the line that says it ("You find 30 gold and a silver ring." -> "30 gold and a silver
+    ring"); the whole line when nothing like "you find" is said (you delete what is not the item)."""
+    text = str(text or "").strip()
+    m = _FOUND.search(text)
+    if not m:
+        return text
+    what = re.split(r"(?<=[.!?])\s", m.group("what").strip())[0]
+    return what.rstrip(".!? ").strip() or text
+
+
+def initiative_order(entries):
+    """v2.65: [{name, total}] -> the same, highest first (ties keep the order typed), blanks dropped."""
+    rows = [dict(e) for e in entries or [] if str(e.get("name") or "").strip() and e.get("total") is not None]
+    return sorted(rows, key=lambda e: -int(e["total"]))
 
 
 def assign_selected(ids):
@@ -183,6 +219,12 @@ def _note(a):
         parts.append(f"DC {a['dc']}")
     if a.get("check") == "Healing" and a.get("target"):
         parts.append(f"healed {a['target']}")
+    if a.get("cause"):
+        parts.append(f"caused by {a['cause']}")
+    if a.get("extra_from"):
+        parts.append(f"extra damage: {a['extra_from']}" + (f" {a['extra_damage']}" if a.get("extra_damage") is not None else ""))
+    if a.get("order"):
+        parts.append("initiative order: " + ", ".join(f"{e['name']} {e['total']}" for e in initiative_order(a["order"])))
     return "; ".join(p for p in parts if p)
 
 
@@ -190,8 +232,16 @@ def outcome_from_numbers(a):
     """Pass / fail from the numbers when you did not set it: the total against a DC or the other side's best roll.
     Ties: "if it meets it beats" (your table's rule)."""
     total = a.get("total")
+    if a.get("check") == "Death save":   # v2.65: 10 or more passes; a natural 1 is two failures, a natural 20 is up with 1 HP
+        if a.get("nat") == 20:
+            return "pass"
+        if a.get("nat") == 1:
+            return "fail"
+        return "" if total is None else ("pass" if total >= 10 else "fail")
     if total is None:
         return ""
+    if a.get("check") == CONCENTRATION and not a.get("dc") and a.get("damage") is not None:
+        return "pass" if total >= concentration_dc(a["damage"]) else "fail"
     if a.get("dc"):
         return "pass" if total >= int(a["dc"]) else "fail"
     theirs = [x["total"] for x in a.get("against") or [] if x.get("total") is not None]
@@ -239,10 +289,15 @@ def compose_note(a):
     hit = {"pass": "hits", "fail": "misses"}.get(a.get("outcome") or "", "")
     eff = {"killed": "is killed", "down": "goes down", "died": "dies"}.get(a.get("effect") or "", "")
     parts = []
+    nat = {20: "a natural 20", 1: "a natural 1"}.get(a.get("nat"), "")
+    adv = {"adv": "with advantage", "dis": "with disadvantage"}.get(a.get("adv") or "", "")
+    extra = (f" (with {a['extra_from']}" + (f" {a['extra_damage']}" if a.get("extra_damage") is not None else "") + ")"
+             if a.get("extra_from") else "")
     if fam == "attack":
-        parts.append(f"{who} attacks" + (f" {tgt}" if tgt else "") + (f" with {a['used']}" if a.get("used") else ""))
-        detail = ", ".join(p for p in ((f"{tot} to hit" if tot is not None else ""), hit,
-                                       (f"{a['damage']} damage" if a.get("damage") is not None else "")) if p)
+        parts.append(f"{who} attacks" + (f" {tgt}" if tgt else "") + (f" with {a['used']}" if a.get("used") else "")
+                     + (f" {adv}" if adv else ""))
+        detail = ", ".join(p for p in ((f"{tot} to hit" if tot is not None else nat), hit,
+                                       (f"{a['damage']} damage{extra}" if a.get("damage") is not None else "")) if p)
         if detail:
             parts[-1] += ": " + detail
         if eff:
@@ -265,14 +320,35 @@ def compose_note(a):
         parts.append(f"{who} rolls for loot" + (f": {tot} on {dice}" if tot is not None else ""))
         if a.get("found"):
             parts.append(f"found {a['found']}")
+    elif fam == "death":   # v2.65
+        res = outcome_from_numbers(a) if not a.get("outcome") else a["outcome"]
+        what = ("is back up with 1 hit point" if a.get("nat") == 20 else "fails twice" if a.get("nat") == 1 else
+                {"pass": "succeeds", "fail": "fails"}.get(res, ""))
+        parts.append(f"{who} makes a death save" + (f": {tot}" if tot is not None else (f": {nat}" if nat else ""))
+                     + (f", {what}" if what else ""))
+    elif fam == "initiative":   # v2.65
+        parts.append(f"{who} rolls initiative" + (f": {tot}" if tot is not None else ""))
+        order = initiative_order(a.get("order"))
+        if order:
+            parts.append("order " + ", ".join(f"{e['name']} {e['total']}" for e in order))
+    elif fam == "save":   # v2.65: a saving throw (or concentration)
+        dc = a.get("dc") or (concentration_dc(a.get("damage")) if a.get("check") == CONCENTRATION else None)
+        res = {"pass": "passes", "fail": "fails"}.get(a.get("outcome") or outcome_from_numbers(dict(a, dc=dc)), "")
+        what = "a concentration save" if a.get("check") == CONCENTRATION else f"a {a.get('check') or 'saving throw'}".replace("a Saving throw", "a saving throw")
+        parts.append(f"{who} makes {what}" + (f" {adv}" if adv else "") + (f" against {a['cause']}" if a.get("cause") else "")
+                     + (f": {tot}" if tot is not None else (f": {nat}" if nat else "")) + (f" vs DC {dc}" if dc else "")
+                     + (f", {res}" if res else ""))
+        if a.get("damage") is not None:
+            parts.append((f"after {a['damage']} damage" if a.get("check") == CONCENTRATION else f"{a['damage']} damage taken")
+                         + (" (halved on a pass)" if a.get("half") else ""))
     else:
         what = a.get("check") or "a roll"
         vs = [f"DC {a['dc']}"] if a.get("dc") else []
         vs += [f"{x.get('by') or 'them'} {x['total']}" + (f" ({x['adv']})" if x.get("adv") else "")
                for x in a.get("against") or [] if x.get("total") is not None]
         res = {"pass": "passes", "fail": "fails"}.get(a.get("outcome") or outcome_from_numbers(a), "")
-        parts.append(f"{who}: {what}" + (f" {tot}" if tot is not None else "") + (f" vs {', '.join(vs)}" if vs else "")
-                     + (f", {res}" if res else ""))
+        parts.append(f"{who}: {what}" + (f" {adv}" if adv else "") + (f" {tot}" if tot is not None else (f" {nat}" if nat else ""))
+                     + (f" vs {', '.join(vs)}" if vs else "") + (f", {res}" if res else ""))
         if a.get("found"):
             parts.append(f"found {a['found']}")
     rr = [str(x.get("total") or f"natural {x.get('nat')}") for x in a.get("rerolls") or []]
@@ -282,7 +358,8 @@ def compose_note(a):
 
 
 __all__ = ["BASE_TYPES", "DICE", "type_names", "manual_check", "family", "assign_selected", "lines_near",
-           "event_from_manual", "presets", "outcome_from_numbers", "compose_note", "PASSIVE", "damage_said", "LABELS"]
+           "event_from_manual", "presets", "outcome_from_numbers", "compose_note", "PASSIVE", "damage_said", "LABELS",
+           "CONCENTRATION", "EXTRA_DAMAGE", "concentration_dc", "found_from_line", "initiative_order"]
 
 
 def damage_said(text):
@@ -317,3 +394,10 @@ LABELS = {
               "target": None, "result": "What came of it"},
 }
 LABELS["other"] = LABELS["check"]
+# v2.65: saving throws (and concentration), death saves and initiative
+LABELS["save"] = {"ask": "Asked for on", "intent": "What caused it (said on)", "roll": "Roll said on", "damage": "Damage said on",
+                  "damage2": None, "target": None, "result": "What came of it"}
+LABELS["death"] = {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None,
+                   "target": None, "result": "What came of it"}
+LABELS["initiative"] = {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None,
+                        "target": None, "result": "Order said on"}

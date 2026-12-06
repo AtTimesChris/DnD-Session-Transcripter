@@ -101,3 +101,25 @@ def separate(window):
             handle.setTransientParent(None)
     except Exception:
         pass
+
+
+def get_value(key, default=None):
+    """v2.65: a small remembered choice (help shown, text size, hidden columns, the last row / line you were on),
+    kept in the same window_state.ini in the data folder. Without configure() (tests) the default is returned."""
+    if _settings is None:
+        return default
+    try:
+        v = _settings.value(key, default)
+        return default if v is None else v
+    except Exception:
+        return default
+
+
+def set_value(key, value):
+    if _settings is None:
+        return
+    try:
+        _settings.setValue(key, value)
+        _settings.sync()
+    except Exception:
+        pass

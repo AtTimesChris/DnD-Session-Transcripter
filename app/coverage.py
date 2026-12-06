@@ -42,3 +42,18 @@ def fight_spans(times, gap=120.0, pad=5.0):
 
 
 __all__ = ["union", "covered_total", "covered_stretch", "fight_spans"]
+
+
+def parse_time(text):
+    """v2.65 (Go to time, Ctrl+G): "1:22:14", "82:14", "1:22:14.5" or "4934" (seconds) -> seconds, else None."""
+    parts = str(text or "").strip().split(":")
+    try:
+        nums = [float(p) for p in parts if p.strip() != ""]
+    except ValueError:
+        return None
+    if not nums or len(nums) != len(parts) or len(nums) > 3 or any(n < 0 for n in nums):
+        return None
+    total = 0.0
+    for n in nums:
+        total = total * 60 + n
+    return total

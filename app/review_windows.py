@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCombo
                                QListWidgetItem, QCheckBox, QSplitter)
 
 KEEP, REMOVE_A, REMOVE_B = "keep", "a", "b"
-REMOVE_A_SPAN, REMOVE_B_SPAN = "a+", "b+"   # v2.64.1: remove one, the other takes both lines' times
 
 
 def _finish(dlg):
@@ -18,92 +17,149 @@ def _finish(dlg):
 
 
 class DuplicateReviewDialog(QDialog):
-    """Each possible duplicate pair side by side with ▶ for each line; Keep both (the start), Remove A or Remove B.
-    removals() -> edit ids to remove."""
+    """v2.64 / v2.64.2: possible duplicates, one row per line A with every line it repeats (B), ▶ for each. Two lists per
+    row: Remove (Keep both / Remove A / Remove B) and the kept line's times (own / earlier start / later end / both /
+    line up by words). removals() -> edit ids to remove; new_times() -> {edit id: (start, end)} (the editor checks them
+    against the lines around them before applying)."""
+
+    TIMES = [("Own times", "own"), ("Take the earlier start", "start"), ("Take the later end", "end"),
+             ("Take both (widest)", "both"), ("Line up by words", "words")]
 
     def __init__(self, segments, pairs, speaker_label, fmt_time, play=None, parent=None):
         super().__init__(parent)
-        self.segments, self.pairs, self.play = segments, pairs, play
-        self.setWindowTitle(f"Review possible duplicates ({len(pairs)})")
-        self.resize(1200, 640)
+        from .dedupe import group_pairs
+        self.segments, self.play = segments, play
+        self.groups = group_pairs(segments, pairs)
+        self.setWindowTitle(f"Review possible duplicates ({len(self.groups)})")
+        self.resize(1300, 680)
         lay = QVBoxLayout(self)
-        tip = QLabel("Lines that overlap in time and repeat each other. Listen with ▶, then choose where one is a leftover: "
-                     "“Remove A” takes A out and B keeps its own times; “Remove A, B takes both times” also stretches B over "
-                     "A's start and end (when B was cut short). Every row starts on Keep both. Nothing changes until you press "
-                     "Apply and say yes (Ctrl+Z in the editor undoes it). This window does not block the editor.")
+        tip = QLabel("One row per line A with the lines it repeats (B). Listen with ▶, then choose what to remove and the kept "
+                     "line's times: own (nothing changes), the earlier start, the later end, both, or line up by words (each "
+                     "kept line takes the times of its own words in the removed line). Every row starts on Keep both. A time "
+                     "that would push a line over its neighbours is refused when applying. This window does not block the "
+                     "editor; Ctrl+Z undoes the change.")
         tip.setWordWrap(True); lay.addWidget(tip)
-        heads = ["Time", "▶ A", "Line A", "▶ B", "Line B", "Choice", "Hint"]
-        self.table = QTableWidget(len(pairs), len(heads)); self.table.setHorizontalHeaderLabels(heads)
+        heads = ["Time", "▶ A", "Line A", "Line(s) B", "Remove", "Kept line's times", "Hint"]
+        self.table = QTableWidget(len(self.groups), len(heads)); self.table.setHorizontalHeaderLabels(heads)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setWordWrap(True)
+        self.table.setAlternatingRowColors(True)   # v2.65: rows easier to follow across the wide window
         h = self.table.horizontalHeader()
-        for c in (0, 1, 3, 5, 6):
+        for c in (0, 1, 4, 5, 6):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.Stretch); h.setSectionResizeMode(4, QHeaderView.Stretch)
+        h.setSectionResizeMode(2, QHeaderView.Stretch); h.setSectionResizeMode(3, QHeaderView.Stretch)
 
         def text(s):
             return (f"[{speaker_label(s.get('speaker_id') or '') or 'no speaker'}"
                     f"{' · Reviewed' if s.get('speaker_confirmed') else ''}] {str(s.get('text') or '').strip()}")
-        for r, (i, j, hint) in enumerate(pairs):
-            a, b = segments[i], segments[j]
+
+        def player(s):
+            btn = QPushButton("▶"); btn.setEnabled(play is not None); btn.setMaximumWidth(34)
+            btn.clicked.connect(lambda _=False, s=s: self.play and self.play(float(s["start"]), float(s["end"])))
+            return btn
+        for r, g in enumerate(self.groups):
+            a = segments[g["main"]]
             self.table.setItem(r, 0, QTableWidgetItem(fmt_time(float(a["start"]))[:8]))
-            for col, s in ((1, a), (3, b)):
-                btn = QPushButton("▶"); btn.setEnabled(play is not None)
-                btn.clicked.connect(lambda _=False, s=s: self.play and self.play(float(s["start"]), float(s["end"])))
-                self.table.setCellWidget(r, col, btn)
-            self.table.setItem(r, 2, QTableWidgetItem(text(a))); self.table.setItem(r, 4, QTableWidgetItem(text(b)))
-            c = QComboBox(); c.addItem("Keep both", KEEP); c.addItem("Remove A", REMOVE_A); c.addItem("Remove B", REMOVE_B)
-            c.addItem("Remove A, B takes both times", REMOVE_A_SPAN); c.addItem("Remove B, A takes both times", REMOVE_B_SPAN)
-            self.table.setCellWidget(r, 5, c)
-            self.table.setItem(r, 6, QTableWidgetItem(hint))
-        self._fit = False
+            self.table.setCellWidget(r, 1, player(a))
+            self.table.setItem(r, 2, QTableWidgetItem(text(a)))
+            box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setSpacing(1)
+            for k in g["partners"]:
+                line = QWidget(); hl = QHBoxLayout(line); hl.setContentsMargins(0, 0, 0, 0)
+                lab = QLabel(text(segments[k])); lab.setWordWrap(True)
+                hl.addWidget(player(segments[k])); hl.addWidget(lab, 1); bl.addWidget(line)
+            self.table.setCellWidget(r, 3, box)
+            rem = QComboBox(); rem.addItem("Keep both", KEEP); rem.addItem("Remove A", REMOVE_A)
+            rem.addItem("Remove B" if len(g["partners"]) == 1 else f"Remove the {len(g['partners'])} B lines", REMOVE_B)
+            rem.currentIndexChanged.connect(self._count)
+            self.table.setCellWidget(r, 4, rem)
+            tm = QComboBox()
+            for label, v in self.TIMES:
+                if v == "words" and not (a.get("words") or any(segments[k].get("words") for k in g["partners"])):
+                    continue
+                tm.addItem(label, v)
+            tm.setToolTip("Only used when one side is removed. Several B lines kept: the first takes the earlier start, "
+                          "the last the later end.")
+            self.table.setCellWidget(r, 5, tm)
+            self.table.setItem(r, 6, QTableWidgetItem(g.get("hint") or ""))
         lay.addWidget(self.table, 1)
         row = QHBoxLayout()
-        sugg = QPushButton("Use the hints (remove the line that only repeats)")
-        sugg.setToolTip("Sets Remove A / Remove B where the hint says one line only repeats the other (never a Reviewed line).")
+        sugg = QPushButton("Use the hints")
+        sugg.setToolTip("Remove A where one line repeats several split lines, or where one line only repeats the other "
+                        "(never a Reviewed line on its own).")
         sugg.clicked.connect(self._use_hints)
-        keep = QPushButton("Keep all"); keep.clicked.connect(lambda: [self._combo(r).setCurrentIndex(0) for r in range(len(pairs))])
-        row.addWidget(sugg); row.addWidget(keep); row.addStretch(); lay.addLayout(row)
+        keep = QPushButton("Keep all"); keep.clicked.connect(lambda: [self._rem(r).setCurrentIndex(0) for r in range(len(self.groups))])
+        self.count_label = QLabel()   # v2.65: how many rows are set to remove, kept up to date
+        row.addWidget(sugg); row.addWidget(keep); row.addStretch(); row.addWidget(self.count_label); lay.addLayout(row)
         b = QDialogButtonBox(QDialogButtonBox.Cancel)
         apply = b.addButton("Apply…", QDialogButtonBox.AcceptRole)
         apply.clicked.connect(self.accept); b.rejected.connect(self.reject); lay.addWidget(b)
+        self._count()
         _finish(self)
+
+    def _count(self, *_):
+        n = sum(1 for r in range(len(self.groups)) if self._rem(r) is not None and self._rem(r).currentData() != KEEP)
+        self.count_label.setText(f"{n} of {len(self.groups)} row(s) set to remove a line · {len(self.removals())} line(s) in all")
 
     def showEvent(self, e):
         super().showEvent(e)
         self.table.resizeRowsToContents()   # measured once the columns have their width
 
-    def _combo(self, r):
+    def _rem(self, r):
+        return self.table.cellWidget(r, 4)
+
+    def _times(self, r):
         return self.table.cellWidget(r, 5)
 
     def _use_hints(self):
-        for r, (_i, _j, hint) in enumerate(self.pairs):
-            if hint == "B only repeats A":
-                self._combo(r).setCurrentIndex(2)
-            elif hint == "A only repeats B":
-                self._combo(r).setCurrentIndex(1)
+        for r, g in enumerate(self.groups):
+            hint = g.get("hint") or ""
+            if len(g["partners"]) > 1 or hint == "A only repeats B":
+                self._rem(r).setCurrentIndex(1)
+                if len(g["partners"]) > 1 and self._times(r).findData("words") >= 0:
+                    self._times(r).setCurrentIndex(self._times(r).findData("words"))
+            elif hint == "B only repeats A":
+                self._rem(r).setCurrentIndex(2)
 
     def removals(self):
         out = []
-        for r, (i, j, _h) in enumerate(self.pairs):
-            ch = self._combo(r).currentData()
-            if ch in (REMOVE_A, REMOVE_A_SPAN):
-                out.append(self.segments[i].get("_edit_id"))
-            elif ch in (REMOVE_B, REMOVE_B_SPAN):
-                out.append(self.segments[j].get("_edit_id"))
+        for r, g in enumerate(self.groups):
+            ch = self._rem(r).currentData()
+            if ch == REMOVE_A:
+                out.append(self.segments[g["main"]].get("_edit_id"))
+            elif ch == REMOVE_B:
+                out += [self.segments[k].get("_edit_id") for k in g["partners"]]
         return [x for x in dict.fromkeys(out) if x]
 
-    def stretches(self):
-        """v2.64.1: {kept edit id: (start, end)}: the line kept takes both lines' times."""
+    def new_times(self):
+        from .dedupe import line_up_by_words, span_times
         out = {}
-        for r, (i, j, _h) in enumerate(self.pairs):
-            ch = self._combo(r).currentData()
-            if ch not in (REMOVE_A_SPAN, REMOVE_B_SPAN):
+        for r, g in enumerate(self.groups):
+            ch, opt = self._rem(r).currentData(), self._times(r).currentData()
+            if ch == KEEP or opt in (None, "own"):
                 continue
-            gone, kept = (self.segments[i], self.segments[j]) if ch == REMOVE_A_SPAN else (self.segments[j], self.segments[i])
-            k = kept.get("_edit_id")
-            a, b = out.get(k, (float(kept["start"]), float(kept["end"])))
-            out[k] = (min(a, float(gone["start"])), max(b, float(gone["end"])))
+            a = self.segments[g["main"]]
+            bs = [self.segments[k] for k in g["partners"]]
+            if ch == REMOVE_A:
+                if opt == "words":
+                    out.update(line_up_by_words(a, bs))
+                elif len(bs) == 1:
+                    out[bs[0].get("_edit_id")] = span_times(bs[0], [a], opt)
+                else:
+                    first, last = bs[0], bs[-1]
+                    if opt in ("start", "both"):
+                        out[first.get("_edit_id")] = (min(float(first["start"]), float(a["start"])), float(first["end"]))
+                    if opt in ("end", "both"):
+                        s0 = out.get(last.get("_edit_id"), (float(last["start"]), float(last["end"])))[0]
+                        out[last.get("_edit_id")] = (s0, max(float(last["end"]), float(a["end"])))
+            else:   # B removed: A takes their times
+                if opt == "words":
+                    if len(bs) == 1:
+                        out.update(line_up_by_words(bs[0], [a]))
+                else:
+                    out[a.get("_edit_id")] = span_times(a, bs, opt)
         return out
+
+    def stretches(self):   # v2.64.1 name, kept for callers
+        return self.new_times()
 
 
 class UnknownSpeakersDialog(QDialog):
@@ -135,6 +191,7 @@ class UnknownSpeakersDialog(QDialog):
         heads = ["Time", "▶", "Line", "Reviewed", "Give to"]
         self.table = QTableWidget(0, len(heads)); self.table.setHorizontalHeaderLabels(heads)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setWordWrap(True)
+        self.table.setAlternatingRowColors(True)
         h = self.table.horizontalHeader()
         for c in (0, 1, 3, 4):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
@@ -145,7 +202,10 @@ class UnknownSpeakersDialog(QDialog):
         for sid in self.speaker_ids:
             self.bulk_to.addItem(speaker_label(sid), sid)
         give = QPushButton("Give all shown (not Reviewed) to"); give.clicked.connect(self._give_all)
-        bulk.addWidget(give); bulk.addWidget(self.bulk_to, 1); rl.addLayout(bulk)
+        sample = QPushButton("▶ Play a sample"); sample.setEnabled(play is not None)
+        sample.setToolTip("Play three of this speaker's lines one after another (a few seconds each), to recognise the voice.")
+        sample.clicked.connect(self._play_sample)
+        bulk.addWidget(sample); bulk.addWidget(give); bulk.addWidget(self.bulk_to, 1); rl.addLayout(bulk)
         split.addWidget(right); split.setSizes([260, 880])
         lay.addWidget(split, 1)
         self.review_box = QCheckBox("Tick Reviewed on the lines I give a speaker (you listened to them)")
@@ -191,6 +251,32 @@ class UnknownSpeakersDialog(QDialog):
             self._changes[eid] = sid
         else:
             self._changes.pop(eid, None)
+        self._count()
+
+    def _count(self):
+        """v2.65: each speaker in the list shows how many of its lines you have given someone."""
+        for i in range(self.who.count()):
+            it = self.who.item(i)
+            sid = it.data(Qt.UserRole)
+            want = "" if sid == self.NONE else sid
+            lines = [s for s in self.segments if (s.get("speaker_id") or "") == want]
+            given = sum(1 for s in lines if self._changes.get(s.get("_edit_id")))
+            name = "no speaker" if sid == self.NONE else self.label(sid)
+            it.setText(f"{name} · {len(lines)} line(s)" + (f" · {given} given" if given else ""))
+
+    def _play_sample(self):
+        """v2.65: three lines of the selected speaker, spread over the session, played one after another (up to 4 s each)."""
+        from PySide6.QtCore import QTimer
+        lines = [s for s in self._lines() if float(s["end"]) > float(s["start"])]
+        if not lines or self.play is None:
+            return
+        pick = [lines[0], lines[len(lines) // 2], lines[-1]] if len(lines) >= 3 else lines
+        pick = list({id(s): s for s in pick}.values())
+        delay = 0
+        for s in pick:
+            a = float(s["start"]); b = min(float(s["end"]), a + 4.0)
+            QTimer.singleShot(int(delay * 1000), lambda a=a, b=b: self.play(a, b))
+            delay += (b - a) + 0.4
 
     def _give_all(self):
         sid = self.bulk_to.currentData()
@@ -198,6 +284,7 @@ class UnknownSpeakersDialog(QDialog):
             if not s.get("speaker_confirmed"):
                 self._changes[s.get("_edit_id")] = sid
         self._show()
+        self._count()
 
     def changes(self):
         return {k: v for k, v in self._changes.items() if k and v}
@@ -216,8 +303,31 @@ class SessionTimeline(QWidget):
         super().__init__(parent)
         self.length, self.fights, self.covered, self.marks = 1.0, [], [], []
         self.setMinimumHeight(18); self.setMaximumHeight(18)
+        self.fmt = lambda t: f"{int(t) // 3600}:{int(t) % 3600 // 60:02d}:{int(t) % 60:02d}"
+        self.setMouseTracking(True)   # v2.65: the tooltip says the time under the pointer and what is there
         self.setToolTip("The whole session: red = fights, green band = checked with no rolls, ticks = rolls (green ✓ ticked, "
                         "orange = a flag to check). Click to go there.")
+
+    def describe(self, t):
+        """v2.65: the time t and what the strip shows there (a fight, checked, the nearest roll)."""
+        span = self.length / max(1, self.width())
+        parts = [self.fmt(t)]
+        if any(a <= t <= b for a, b in self.fights):
+            parts.append("in a fight")
+        if any(a <= t <= b for a, b in self.covered):
+            parts.append("checked, no rolls")
+        near = [(abs(m - t), m, kind) for m, kind in self.marks if abs(m - t) <= 3 * span]
+        if near:
+            _d, m, kind = min(near)
+            parts.append(f"roll at {self.fmt(m)}" + {"ticked": " (ticked ✓)", "flag": " (a flag to check)"}.get(kind, " (not ticked)"))
+        return " · ".join(parts) + " · click to go there"
+
+    def mouseMoveEvent(self, e):
+        from PySide6.QtWidgets import QToolTip
+        x = e.position().x() if hasattr(e, "position") else e.x()
+        t = self.length * max(0.0, min(1.0, x / max(1, self.width() - 1)))
+        gp = e.globalPosition().toPoint() if hasattr(e, "globalPosition") else e.globalPos()
+        QToolTip.showText(gp, self.describe(t), self)
 
     def set_data(self, length, fights, covered, marks):
         self.length = max(1.0, float(length or 1.0))

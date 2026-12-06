@@ -30,7 +30,7 @@ C_TIME, C_CHECK, C_ASKER, C_WHO, C_SAID, C_READ, C_SHEET, C_NOTE, C_ADV, C_OUT, 
 WIDGET_COLS = (C_CHECK, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT)
 # v2.54: keyboard review (the table must have the focus; typing in a list or a line is never taken as a key)
 KEYS_HELP = ("Keys: J / K next / previous row · P pass · F fail · N no roll · I ignore this number · C or Enter checked as "
-             "shown · U next row to check · Shift+U next unsure · Space play / pause")
+             "shown · U next row to check · Shift+U next unsure · Space play / pause · Ctrl+F search · Ctrl+G go to a time · Ctrl+Z undo your last change · Ctrl+= / Ctrl+- text size")
 ROLE_LABELS = {"intent": "What for", "ask": "Asked", "against": "Against", "result": "Result", "target": "Target"}   # v2.57 (v2.61: Target)
 DONE_TIP = ("✓ Checked: you listened and this row is right. Ticking it keeps what the row shows now as your choices "
             "(Pass / fail, Asked for, Adv / Dis, Who), so a later change to how rolls are found cannot change it. Ticking a "
@@ -183,7 +183,19 @@ class RollFinderDialog(QDialog, _RowPlayback):
         again = QPushButton("↻ Look again"); again.clicked.connect(self._look_again)
         again.setToolTip("Find the rolls again from the transcript as it is now in the editor (done by itself when you come "
                          "back to this window after editing, unless you have unapplied changes in the lines panel).")
-        for w in (QLabel("Show"), self.show_filter, self.kind, self.group, open_all, close_all, again, changes, players, summary, campaign):
+        # v2.65: search the rows (Ctrl+F): words said, Who, Target / by, the note
+        from PySide6.QtWidgets import QLineEdit
+        self.search = QLineEdit(); self.search.setPlaceholderText("🔍 Search rows (Ctrl+F)"); self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(220)
+        self.search.setToolTip("Show only the rows whose words, Who, Target / by, kind or note contain this (folders are shown "
+                               "open while you search). Esc or the × clears it.")
+        self._search_timer = QTimer(self); self._search_timer.setSingleShot(True); self._search_timer.setInterval(250)
+        self._search_timer.timeout.connect(self._fill)
+        self.search.textChanged.connect(self._search_timer.start)
+        self.help_btn = QPushButton("ⓘ Help"); self.help_btn.setCheckable(True)
+        self.help_btn.setToolTip("Show or hide the explanation and the keys (hidden gives the table more room; remembered).")
+        for w in (QLabel("Show"), self.show_filter, self.kind, self.group, self.search, open_all, close_all, again, changes, players,
+                  summary, campaign, self.help_btn):
             top.addWidget(w)
         top.addStretch(); layout.addLayout(top)
         # v2.54: keyboard review and the Checked tick
@@ -202,9 +214,21 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                   "stretch from the last row you ticked (or stretch you marked) to just before this row counts "
                                   "as checked. Every row in it must be ticked or set to Ignore first. Your changes… undoes it.")
         self.cover_btn.clicked.connect(self._cover_to_current)
-        for w in (self.next_btn, self.unsure_btn, self.cover_btn, self.progress):
+        from PySide6.QtWidgets import QProgressBar
+        self.progress_bar = QProgressBar(); self.progress_bar.setRange(0, 100); self.progress_bar.setMaximumWidth(160)
+        self.progress_bar.setFormat("%p% checked"); self.progress_bar.setToolTip("How much of the session you have checked "
+                                                                                 "(ticked rows and stretches with no rolls).")
+        for w in (self.next_btn, self.unsure_btn, self.cover_btn, self.progress_bar, self.progress):
             review.addWidget(w)
         review.addWidget(keys, 1); layout.addLayout(review)
+        # v2.65: the explanation and the keys fold away behind ⓘ Help (remembered)
+        from .window_state import get_value
+        self._help_widgets = (intro, keys)
+        show_help = str(get_value("roll_finder/help", "true")).lower() != "false"
+        self.help_btn.setChecked(show_help)
+        for w in self._help_widgets:
+            w.setVisible(show_help)
+        self.help_btn.toggled.connect(self._toggle_help)
         # v2.46: said where you will see it (it was only in the status line at the bottom)
         self.banner = QLabel(); self.banner.setWordWrap(True); self.banner.hide()
         tone(self.banner, "notice")
@@ -212,6 +236,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         from .review_windows import SessionTimeline
         self.timeline = SessionTimeline(self)   # v2.64: the whole session at a glance; click to go there
         self.timeline.clicked.connect(self._jump_to_time)
+        self.timeline.fmt = lambda t: self.fmt_time(t)[:8]
         layout.addWidget(self.timeline)
 
         split = QSplitter(Qt.Vertical)
@@ -299,6 +324,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          ("Enter", self._key_checked), ("U", self._next_to_check), ("Shift+U", self._next_unsure)):
             sc = QShortcut(QKeySequence(key), self.table, activated=act)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
+        # v2.65: Ctrl+F search, Ctrl+G go to a time, Ctrl+Z undo your last choice, Ctrl+= / Ctrl+- / Ctrl+0 text size
+        for key, act in (("Ctrl+F", lambda: (self.search.setFocus(), self.search.selectAll())), ("Ctrl+G", self._go_to_time_ask),
+                         ("Ctrl+Z", self._undo_last_choice), ("Ctrl+=", lambda: self._text_size(1)), ("Ctrl++", lambda: self._text_size(1)),
+                         ("Ctrl+-", lambda: self._text_size(-1)), ("Ctrl+0", lambda: self._text_size(0))):
+            QShortcut(QKeySequence(key), self, activated=act)
+        QShortcut(QKeySequence(Qt.Key_Escape), self.search, activated=self.search.clear).setContext(Qt.WidgetShortcut)
+        # v2.65: right-click a column header to hide or show columns (remembered)
+        h.setContextMenuPolicy(Qt.CustomContextMenu)
+        h.customContextMenuRequested.connect(self._header_menu)
+        h.setToolTip("Right-click to hide or show columns. Drag a header to move it, its edge to resize it.")
+        self._restore_view_prefs()
         self.status = QLabel(); layout.addWidget(self.status)
         self.sheets = QLabel(); self.sheets.setWordWrap(True); tone(self.sheets, "dim"); layout.addWidget(self.sheets)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
@@ -1201,8 +1237,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
             dres = [y["result"] for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("result")
                     and y["outcome"] != "ignore"]
             if dres and not dm_attack:
-                info = next((y["info"] for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("info")), {})
-                sheet_text, dflags = explain_damage(dres, info, e.get("wide_context") or e.get("context") or "")
+                info = dict(next((y["info"] for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("info")), {}))
+                chosen = (main.get("used") or "").casefold()
+                if chosen:   # v2.65: only the weapon you chose in Used is listed
+                    info["used_weapons"] = [w["name"] for w in info.get("damage") or [] if w.get("name") and w["name"].casefold() in chosen]
+                sheet_text, dflags = explain_damage(dres, info, (main.get("used") or "") + " " + (e.get("wide_context") or e.get("context") or ""))
                 if dflags and counted:
                     counted[-1]["flags"].extend(dflags)
             kids = members + [r for r in extra if r.get("scene") == hk]
@@ -1414,9 +1453,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._target_model = QStringListModel(self)
         self._target_model.setStringList([""] + names)
         want, kind = self.show_filter.currentData(), self.kind.currentData()
+        query = self.search.text().strip().casefold() if hasattr(self, "search") else ""
         rows = []
         for x in self.all_rows:
             label = "Damage taken" if x["type"] == "taken" else check_label(x["check"])
+            if query:   # v2.65: search (words said, Who, Target / by, kind, note)
+                r0 = x.get("result") or {}
+                hay = " ".join(str(v or "") for v in (x.get("text"), r0.get("text"), (x.get("event") or {}).get("ask_text"),
+                                                      x.get("character"), x.get("player"), x.get("who"), x.get("target"),
+                                                      x.get("vs"), x.get("odd"), label, (x.get("taken") or {}).get("text")))
+                if query not in hay.casefold():
+                    continue
             if x["type"] == "line" and (want != "all" or kind):
                 continue   # v2.57: a folder's own lines show only in the full list
             if kind and label != kind:
@@ -1449,7 +1496,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             rows.append(x)
         # v2.44: attacks with their damage and damage taken under them
         self._parent, self._children = {}, {}
-        if self.group.isChecked() and want == "all" and not kind:
+        if self.group.isChecked() and want == "all" and not kind and not query:
             rows, self._parent, self._children = self._grouped(rows)
         prev = self.shown[self.table.currentRow()] if 0 <= self.table.currentRow() < len(getattr(self, "shown", [])) else None
         self.shown = rows
@@ -1489,7 +1536,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                           (f"1d20 {_side(r)}" if x["dm_attack"] and x["kind"] == "roll" and r.get("kind") == "d20" and _side(r)
                            else read_as(r)) if r else "no number said",
                           x["info"].get("label") or ("" if not r else "—"), note]
-            values[C_TIME] = self._time_text(x, values[C_TIME])
+            values[C_TIME] = self._time_text(x, values[C_TIME]) + self._added_mark(x)
             line = rmap.get(x["edit_id"], -1)
             values += ["", "", "", "", str(line + 1) if line is not None and line >= 0 else "", "", "", ""]   # Adv, Pass/fail, Listen, Used, Line, Target / by, Result, ✓
             for c, v in enumerate(values):
@@ -1511,6 +1558,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     item.setToolTip(self._note_text(x))
                 if c == C_SHEET and x.get("sheet_note"):
                     item.setToolTip(x["sheet_note"])
+                if c == C_TIME and "✚" in str(v):
+                    item.setToolTip("✚ A roll you added yourself (right-click: Edit the roll you added…).")
                 if c == C_TIME and x["key"] in getattr(self, "_new_keys", ()):   # v2.60: new or changed at Look again
                     item.setBackground(QColor("#fff3b0")); item.setForeground(QColor("#000000"))
                     item.setToolTip("New or changed when you pressed Look again (until the window is closed).")
@@ -1596,6 +1645,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if x["type"] == "roll" and not x["dm_attack"]:
             ask = QComboBox()
             label = check_label(x["check"])
+            if x["kind"] == "damage" and not x["check_set"] and not first:
+                label = "Damage"   # v2.65: a damage row of an attack read "Attack roll" (the attack's kind)
             if label not in choices:
                 ask.addItem(label)
             ask.addItems(choices)
@@ -1616,7 +1667,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 (first and x["check"][0] in ("attack", "spell_attack", "unknown", "damage")))):
             used = QComboBox()
             used.addItem("(guess)", "")
-            for name in [w["name"] for w in summary.get("weapons") or []] + list(summary.get("spells") or []):
+            from .roll_finder import weapon_cantrip_in, _ranged
+            cantrips = [c for c in dict.fromkeys(weapon_cantrip_in(s) for s in summary.get("spells") or []) if c]
+            combos = [f"{w['name']} + {c}" for c in cantrips for w in summary.get("weapons") or [] if not _ranged(w)]
+            # v2.65: "Shortsword + Booming Blade": the attack and damage are the weapon's, the cantrip adds to them
+            for name in [w["name"] for w in summary.get("weapons") or []] + combos + list(summary.get("spells") or []):
                 if used.findData(name) < 0:
                     used.addItem(name, name)
             if x["used"] and used.findData(x["used"]) < 0:
@@ -1678,6 +1733,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 f = out.font(); f.setItalic(True); out.setFont(f)
             out.setToolTip("The roll's Pass / fail (set it on the roll's row, or press P / F here).")
             self.table.setItem(i, C_OUT, out)
+            main = next((y for y in self.all_rows if y["key"] == x.get("main_key") and y["type"] == "roll"), None)
+            if main is not None and main["kind"] == "roll":
+                # v2.65: Pass / fail set on the folder row itself (it was text only: "pass not editable")
+                combo = QComboBox()
+                for label, value in (DM_OUTCOMES if main["dm_attack"] else OUTCOMES):
+                    combo.addItem(label, value)
+                combo.setCurrentIndex(max(0, combo.findData(main.get("outcome") or "")))
+                if main.get("outcome") and not main.get("manual"):
+                    combo.setStyleSheet("QComboBox{font-style:italic;}")
+                combo.setToolTip("The Pass / fail of this folder's roll (the same as on the roll's row; P / F work here too)."
+                                 + ("\nItalic: worked out or guessed, not set by you." if main.get("outcome") and not main.get("manual") else ""))
+                combo.currentIndexChanged.connect(lambda _i, key=main["key"], cb=combo: self._set_outcome(key, cb.currentData()))
+                out.setText("")
+                _set_widget(self.table, i, C_OUT, combo)
             self.table.item(i, C_CHECK).setToolTip(
                 "One attack: what it was for, the target, the roll, its damage and what came of it. Click the time to open or "
                 "close it. Set Target / by here for the whole attack." if x.get("attack") else
@@ -1790,6 +1859,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
             under = x.get("fold_under")
             if under and under in shown and (x["key"] not in parent or parent[x["key"]] == x.get("scene")) and under != x["key"]:
                 parent[x["key"]] = under
+        # v2.65: rows you grouped (or took out of a folder) yourself
+        for x in rows:
+            mine = getattr(self, "overrides", {}).get((x["key"], "group_under"))
+            if mine == "-":
+                parent.pop(x["key"], None)
+            elif mine and mine in shown and mine != x["key"]:
+                parent[x["key"]] = mine
+        for k in [k for k, p in parent.items() if parent.get(p) == k]:   # never two rows under each other
+            parent.pop(k, None)
         # v2.53: one level only: a row under a damage roll that is itself under an attack goes under the attack
         for k in list(parent):
             seen = {k}
@@ -1806,6 +1884,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
             ordered.append(x)
             ordered.extend(sorted(children.get(x["key"], []), key=lambda y: y["start"]))
         return ordered, parent, children
+
+    @staticmethod
+    def _added_mark(x):
+        """v2.65: " ✚" on a roll you added yourself (its folder row or first row)."""
+        return " ✚" if (x.get("event") or {}).get("added_key") and (x["type"] != "roll" or x["key"] == x.get("key0")) else ""
 
     def _time_text(self, x, time):
         if x["key"] in getattr(self, "_children", {}):
@@ -1831,7 +1914,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if not hide and i not in getattr(self, "_built", {i}):
                 self._row_widgets(i, x)   # v2.59: opened: its lists are made now
             if x["key"] in self._children and self.table.item(i, C_TIME) is not None:
-                self.table.item(i, C_TIME).setText(self._time_text(x, self.fmt_time(x["start"])[:8]))
+                self.table.item(i, C_TIME).setText(self._time_text(x, self.fmt_time(x["start"])[:8]) + self._added_mark(x))
 
     def _cell_clicked(self, r, c):
         if c != C_TIME or not (0 <= r < len(self.shown)) or self.shown[r]["key"] not in self._children:
@@ -1965,7 +2048,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
             bulk[sub.addAction("Set Who…")] = "who"
             bulk[sub.addAction("Ignore these numbers (not counted)")] = "ignore"
             bulk[sub.addAction("Tick ✓ Checked")] = "checked"
+            sub.addSeparator()   # v2.65: group / ungroup (how the rows are shown; what counts does not change)
+            bulk[sub.addAction("Group under the first selected row")] = "group"
+            bulk[sub.addAction("Take out of their folders")] = "ungroup"
             menu.addSeparator()
+        elif x["key"] in getattr(self, "_parent", {}) or (x["key"], "group_under") in self.overrides:
+            bulk[menu.addAction("Take this row out of its folder")] = "ungroup"
+            many = [x]
         no_intent = menu.addAction("This roll has no “What for” line") if x.get("role") == "intent" else None
         add = menu.addAction("Add roll here…") if seg else None
         added_key = (x.get("event") or {}).get("added_key")   # v2.63: a roll you added (its folder row too)
@@ -2071,6 +2160,23 @@ class RollFinderDialog(QDialog, _RowPlayback):
             for x in rows:
                 todo += [y for y in self._with_rows_under(x) if y not in todo]
             self._set_checked(todo, True)
+        elif what in ("group", "ungroup"):
+            # v2.65: rows put in (or taken out of) a folder by you. Only how they are shown: every number still counts as
+            # before (Ignore one said twice). Kept as your choice ("group_under"; "-" = out of any folder).
+            head = rows[0]
+            head_key = head.get("scene") if head.get("scene") and head["type"] != "line" and head.get("scene") != head["key"] else head["key"]
+            n = 0
+            for x in (rows[1:] if what == "group" else rows):
+                if what == "group" and x["key"] != head_key:
+                    self._set_choice(x["key"], "group_under", head_key); n += 1
+                elif what == "ungroup":
+                    self._set_choice(x["key"], "group_under", "-"); n += 1
+            self.overrides = self.ctx.overrides()
+            self._expanded.add(head_key)
+            self._fill()
+            notify((f"{n} row(s) put under the row at {self.fmt_time(head['start'])[:8]}." if what == "group" else
+                    f"{n} row(s) taken out of their folder.") + " Only how they are shown: what counts is unchanged. "
+                   "Your changes… undoes it.", self)
 
     def _ignored_note(self, x):
         """v2.57: a short note each time a row is set to Ignore this number, so one set by accident is noticed."""
@@ -2720,10 +2826,16 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 text += (f" · up to {self.fmt_time(upto)[:8]} of {self.fmt_time(length)[:8]} ({100 * upto / length:.0f}%)"
                          + (f" · {left} unticked before that" if left else ""))
             covered = self._covered_all()
+            pct = 0
             if covered and length:
                 from .coverage import covered_total
-                text += f" · {100 * covered_total(covered) / length:.0f}% of the session checked"
+                pct = int(round(100 * covered_total(covered) / length))
+                text += f" · {pct}% of the session checked"
             self.progress.setText(text)
+            if hasattr(self, "progress_bar"):   # v2.65: the same share as a bar, and in the window title
+                self.progress_bar.setValue(max(0, min(100, pct)))
+            name = getattr(self.ctx, "session_name", "") or ""
+            self.setWindowTitle("Roll finder" + (f" · {name}" if name else "") + f" · {pct}% checked · ✓ {done} of {len(top)}")
             self._paint_timeline(top, length)
 
     # ---- v2.64: stretches checked with no rolls, and the timeline ----
@@ -2785,9 +2897,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
         rows = getattr(self, "shown", [])
         if not rows:
             return
-        i = min(range(len(rows)), key=lambda k: abs(float(rows[k]["start"]) - t))
+        visible = [k for k in range(len(rows)) if not self.table.isRowHidden(k)] or list(range(len(rows)))
+        i = min(visible, key=lambda k: abs(float(rows[k]["start"]) - t))   # v2.65: not a row folded away
         self.table.setCurrentCell(i, C_TIME)
         self.table.scrollToItem(self.table.item(i, C_TIME), QAbstractItemView.PositionAtCenter)
+
+    def open_on_last_row(self):
+        """v2.65: select the row you were on when this transcript's roll finder was closed last."""
+        from .window_state import get_value
+        try:
+            t = get_value(f"roll_finder_row/{getattr(self.ctx, 'run_id', '')}", None)
+            if t is not None:
+                self._jump_to_time(float(t))
+        except (TypeError, ValueError):
+            pass
 
     # ---- context panel ----
     def _extend_context(self, seconds):
@@ -3018,7 +3141,112 @@ class RollFinderDialog(QDialog, _RowPlayback):
         SessionSummaryDialog(session_stats(rows), self, title=f"Campaign summary ({len(logs)} session(s): {names})",
                              rows=rows, fmt_time=self.fmt_time, dm_label=self._dm_label(), open_row=self._open_row).exec()
 
+    # ---- v2.65: view and keyboard helps ----
+    def _toggle_help(self, on):
+        from .window_state import set_value
+        for w in self._help_widgets:
+            w.setVisible(on)
+        set_value("roll_finder/help", "true" if on else "false")
+
+    def _restore_view_prefs(self):
+        from .window_state import get_value
+        try:
+            self._font_step = int(get_value("roll_finder/text_size", 0) or 0)
+        except (TypeError, ValueError):
+            self._font_step = 0
+        self._base_point = self.table.font().pointSizeF() or 9.0
+        if self._font_step:
+            self._text_size(None)
+        hidden = str(get_value("roll_finder/hidden_columns", "") or "")
+        for c in (int(v) for v in hidden.split(",") if v.strip().isdigit()):
+            if 0 <= c < self.table.columnCount():
+                self.table.setColumnHidden(c, True)
+
+    def _text_size(self, step):
+        """Ctrl+= bigger, Ctrl+- smaller, Ctrl+0 back to normal (both tables; remembered)."""
+        from .window_state import set_value
+        if step == 0:
+            self._font_step = 0
+        elif step is not None:
+            self._font_step = max(-3, min(8, self._font_step + step))
+        for t in (self.table, self.ctx_table):
+            f = t.font(); f.setPointSizeF(max(6.0, self._base_point + self._font_step)); t.setFont(f)
+        self.table.resizeRowsToContents(); self.ctx_table.resizeRowsToContents()
+        set_value("roll_finder/text_size", self._font_step)
+
+    def _header_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        from .window_state import set_value
+        menu = QMenu(self)
+        acts = {}
+        for c in range(self.table.columnCount()):
+            if c == C_TIME:
+                continue   # the time is how rows open and close: always shown
+            a = menu.addAction(COLS[c].replace("\n", " ") or f"Column {c + 1}")
+            a.setCheckable(True); a.setChecked(not self.table.isColumnHidden(c))
+            acts[a] = c
+        menu.addSeparator()
+        show_all = menu.addAction("Show every column")
+        chosen = menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
+        if chosen is None:
+            return
+        if chosen is show_all:
+            for c in range(self.table.columnCount()):
+                self.table.setColumnHidden(c, False)
+        elif chosen in acts:
+            self.table.setColumnHidden(acts[chosen], not chosen.isChecked())
+        set_value("roll_finder/hidden_columns", ",".join(str(c) for c in range(self.table.columnCount()) if self.table.isColumnHidden(c)))
+
+    def _go_to_time_ask(self):
+        """Ctrl+G: type a time (1:22:14, 82:14 or 4934 seconds): the row nearest to it is selected."""
+        from .coverage import parse_time
+        text, ok = QInputDialog.getText(self, "Go to time", "Time (h:mm:ss, m:ss or seconds):")
+        if not ok or not text.strip():
+            return
+        t = parse_time(text)
+        if t is None:
+            from .notices import notify
+            notify(f"“{text}” is not a time: try 1:22:14.", self); return
+        self._jump_to_time(t)
+
+    def _undo_last_choice(self):
+        """Ctrl+Z: your most recent choice in this window is taken back (the row goes back to what the finder found).
+        Typing in a box: that box's own undo."""
+        from PySide6.QtWidgets import QApplication, QLineEdit, QTextEdit, QPlainTextEdit
+        from .notices import notify
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            fw.undo(); return
+        times = self.ctx.override_times() if hasattr(self.ctx, "override_times") else {}
+        raw = getattr(self, "_raw_overrides", self.overrides)
+        mine = [(when, k) for k, when in times.items() if when and raw.get(k) not in (None, "")]
+        if not mine:
+            notify("Nothing to undo: no choice of yours is saved in this window.", self); return
+        _when, (key, field) = max(mine)
+        self._set_choice(key, field, "")
+        if field == "outcome":
+            self._set_choice(key, "reason", "")
+        self._reload()
+        notify(f"Undid your last change ({field.replace('_', ' ')}). Your changes… lists the others.", self)
+
     def done(self, result):
+        # v2.65: corrected lines not applied yet in the lines panel: asked before they are lost
+        if self.apply_btn.isEnabled() and (self._edits or self._speaker_edits):
+            ans = QMessageBox.question(self, "Lines not applied", "You corrected lines in the panel below but did not press Apply "
+                                       "changes. Apply them to the transcript now?",
+                                       QMessageBox.Apply | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Apply)
+            if ans == QMessageBox.Cancel:
+                return
+            if ans == QMessageBox.Apply:
+                self._apply_texts()
+        # v2.65: remember the row you were on, to open there next time
+        try:
+            from .window_state import set_value
+            i = self.table.currentRow()
+            if 0 <= i < len(getattr(self, "shown", [])) and getattr(self.ctx, "run_id", None):
+                set_value(f"roll_finder_row/{self.ctx.run_id}", float(self.shown[i]["start"]))
+        except Exception:
+            pass
         self._save_log()
         super().done(result)
 
@@ -3354,9 +3582,53 @@ class AddRollDialog(QDialog):
         self.shield = QCheckBox("Shield cast (+5 AC)")
         self.target_label, self.damage_label, self.ac_label, self.used_label = QLabel("Target"), QLabel("Damage given"), QLabel("AC"), QLabel("Used")
         cf.addRow(self.target_label, self.target); cf.addRow(self.used_label, self.used); cf.addRow("Hit / miss", self.outcome)
-        cf.addRow(self.damage_label, self.damage); cf.addRow("Result", self.effect)
+        cf.addRow(self.damage_label, self.damage)
+        # v2.65: extra damage that came with the attack (Sneak Attack, Divine Smite…), part of the damage given
+        from .manual_roll import EXTRA_DAMAGE
+        extra_row = QWidget(); xh = QHBoxLayout(extra_row); xh.setContentsMargins(0, 0, 0, 0)
+        self.extra_from = combo(True, [""] + EXTRA_DAMAGE)
+        self.extra_from.setToolTip("Extra damage that came with this attack (Sneak Attack, Divine Smite, Hunter's Mark…): "
+                                   "type another if it is not listed. Its amount is part of Damage given.")
+        self.extra_damage = num("its part", 0)
+        xh.addWidget(self.extra_from, 1); xh.addWidget(self.extra_damage)
+        self.extra_label = QLabel("Extra damage")
+        cf.addRow(self.extra_label, extra_row); self._extra_row = extra_row
+        cf.addRow("Result", self.effect)
         cf.addRow(self.ac_label, self.ac); cf.addRow("", self.shield)
         lay.addWidget(self.combat)
+
+        # v2.65: a saving throw (and a concentration save: the DC from the damage taken)
+        self.save_box = QGroupBox("Saving throw")
+        sf = QFormLayout(self.save_box); sf.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.cause = combo(True, [""] + list(targets))
+        self.cause.setToolTip("What it was against: the spell, trap or creature (Fireball, the hag's Frightful Presence…).")
+        self.save_damage = num("not said", 0)
+        self.half = QCheckBox("Half damage on a pass")
+        self.save_damage_label = QLabel("Damage taken")
+        sf.addRow("Against", self.cause); sf.addRow(self.save_damage_label, self.save_damage); sf.addRow("", self.half)
+        lay.addWidget(self.save_box)
+
+        # v2.65: a death save: worked out from the number (10 or more passes; natural 1 two failures, natural 20 up)
+        self.death_box = QGroupBox("Death save")
+        dl = QVBoxLayout(self.death_box)
+        self.death_text = QLabel(); self.death_text.setWordWrap(True); dl.addWidget(self.death_text)
+        lay.addWidget(self.death_box)
+
+        # v2.65: initiative: the order of everyone in the fight (the party and the creatures)
+        self.init_box = QGroupBox("Initiative order (everyone in the fight; highest first when saved)")
+        ig = QGridLayout(self.init_box)
+        self.order = []
+        for n in range(10):
+            nm = combo(True, [""] + list(people) + [t for t in targets if t not in people])
+            nm.lineEdit().setPlaceholderText("name (player, character or creature)")
+            nb = num("init", -9, 60); nb.setMaximumWidth(80)
+            ig.addWidget(nm, n // 2, (n % 2) * 2); ig.addWidget(nb, n // 2, (n % 2) * 2 + 1)
+            self.order.append((nm, nb))
+        fill_party = QPushButton("Put the party in the names")
+        fill_party.setToolTip("Fill the empty names with the players / characters of this campaign, to type their numbers.")
+        fill_party.clicked.connect(lambda: self._fill_party(people))
+        ig.addWidget(fill_party, 5, 0, 1, 4)
+        lay.addWidget(self.init_box)
 
         # re-rolls (Lucky, Halfling luck): the numbers not kept
         self.reroll_box = QGroupBox("Re-rolled (the numbers not kept: only a natural 20 / 1 of them counts)")
@@ -3426,16 +3698,98 @@ class AddRollDialog(QDialog):
         self.who.currentTextChanged.connect(self._guess_ac)
         for name in ("damage", "damage2", "roll"):
             self.slot[name].currentIndexChanged.connect(self._guess_damage)
+        self.slot["result"].currentIndexChanged.connect(self._found_from_result)   # v2.65: Found from the line
+        if not a and not (preselect or {}).get("kind"):
+            last = AddRollDialog.last_kind   # v2.65: opens on the type you added last (this session of the app)
+            if last:
+                i = self.kind.findText(last)
+                self.kind.setCurrentIndex(i) if i >= 0 else None
         self._fill(a)
         self._show_fields()
+        # v2.65: what will be saved, in words, kept up to date (the same sentence "Write it for me" writes)
+        self.preview = QLabel(); self.preview.setWordWrap(True); tone(self.preview, "dim")
+        self.preview.setToolTip("What this roll will say, worked out from the fields as you fill them in.")
+        outer.addWidget(self.preview)
+        self._preview_timer = QTimer(self); self._preview_timer.setSingleShot(True); self._preview_timer.setInterval(150)
+        self._preview_timer.timeout.connect(self._update_preview)
+        for w_ in self.findChildren(QLineEdit):
+            w_.textChanged.connect(self._preview_timer.start)
+        for w_ in self.findChildren(QComboBox):
+            w_.currentIndexChanged.connect(self._preview_timer.start)
+        for w_ in self.findChildren(QCheckBox):
+            w_.toggled.connect(self._preview_timer.start)
+        self._update_preview()
         b = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        b.button(QDialogButtonBox.Ok).setToolTip("Save the roll (Ctrl+Enter).")
         b.accepted.connect(self.accept); b.rejected.connect(self.reject); outer.addWidget(b)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        for k in ("Ctrl+Return", "Ctrl+Enter"):
+            QShortcut(QKeySequence(k), self, activated=self.accept)
+        self.setMinimumWidth(420)
         screen = QGuiApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else None
         w, hgt = 720, 860
         if avail is not None:
             w, hgt = min(w, avail.width() - 60), min(hgt, avail.height() - 80)
         self.resize(w, hgt)
+
+    last_kind = ""
+
+    def accept(self):
+        AddRollDialog.last_kind = self.kind.currentText().strip()
+        super().accept()
+
+    def resizeEvent(self, e):
+        """v2.65: narrower than 640 px, the labels go above their fields (as phone and web forms do) instead of the
+        fields being squeezed; below 420 px the window scrolls."""
+        from PySide6.QtWidgets import QFormLayout
+        super().resizeEvent(e)
+        policy = QFormLayout.WrapAllRows if self.width() < 640 else QFormLayout.DontWrapRows
+        for f in self.findChildren(QFormLayout):
+            if f.rowWrapPolicy() != policy:
+                f.setRowWrapPolicy(policy)
+
+    def _fill_party(self, people):
+        have = {nm.currentText().strip().casefold() for nm, _nb in self.order}
+        todo = [p for p in people if p and p.casefold() not in have]
+        for nm, _nb in self.order:
+            if not nm.currentText().strip() and todo:
+                nm.setEditText(todo.pop(0))
+
+    def _found_from_result(self, *_):
+        from .manual_roll import found_from_line
+        if self._family() not in ("loot", "other") or self.found.text().strip():
+            return
+        s = next((x for x in self.lines if x.get("_edit_id") == self.slot["result"].currentData()), None)
+        if s:
+            self.found.setText(found_from_line(s.get("text")))
+            self.found.selectAll()   # typing over it replaces it; or delete the words that are not the item
+
+    def _update_preview(self):
+        from .manual_roll import compose_note, outcome_from_numbers, concentration_dc
+        try:
+            v = self.values(with_note=False)
+        except Exception:
+            return
+        self.preview.setText("Will save: " + (compose_note(v) or "(nothing filled in yet)"))
+        if self._family() == "death":
+            res = v.get("outcome") or outcome_from_numbers(v)
+            self.death_text.setText("10 or more passes, 9 or less fails; a natural 1 counts as two failures, a natural 20 "
+                                    "brings them back with 1 hit point. Three of either ends it.\nThis one: "
+                                    + ({"pass": "a success", "fail": "a failure"}.get(res, "not known yet")
+                                       + (" (natural 20: up with 1 HP)" if v.get("nat") == 20 else
+                                          " (natural 1: two failures)" if v.get("nat") == 1 else "")))
+        if self.kind.currentText().strip() == "Concentration save":
+            dc = concentration_dc(self._val(self.save_damage))
+            self.dc.setPlaceholderText(f"{dc} from the damage (type to change)" if dc else "no DC said")
+
+    @staticmethod
+    def _val(w):
+        t = w.text().strip()
+        try:
+            return int(t) if t else None
+        except ValueError:
+            return None
 
     # ---- the line lists ----
     def _label(self, s):
@@ -3549,6 +3903,17 @@ class AddRollDialog(QDialog):
         for (nb, natc, ln), x in zip(self.rerolls, a.get("rerolls") or []):
             put(nb, x.get("total")); pick(natc, x.get("nat")); self._select(ln, x.get("line"))
         self.found.setText(a.get("found") or "")
+        # v2.65
+        if a.get("extra_from"):
+            self.extra_from.setEditText(a["extra_from"])
+        put(self.extra_damage, a.get("extra_damage"))
+        if a.get("cause"):
+            self.cause.setEditText(a["cause"])
+        if self._family() == "save":
+            put(self.save_damage, a.get("damage"))
+        self.half.setChecked(bool(a.get("half")))
+        for (nm, nb), x in zip(self.order, a.get("order") or []):
+            nm.setEditText(x.get("name") or ""); put(nb, x.get("total"))
 
     def _family(self):
         from .manual_roll import family, manual_check
@@ -3563,7 +3928,8 @@ class AddRollDialog(QDialog):
     def _show_fields(self, *_):
         from .manual_roll import LABELS
         fam = self._family()
-        d20ish = fam in ("attack", "dm_attack", "check") or (fam == "other" and self.die.currentData() == 20)
+        d20ish = (fam in ("attack", "dm_attack", "check", "save", "death", "initiative")
+                  or (fam == "other" and self.die.currentData() == 20))
         self._show_row(self.form, self.adv, d20ish)
         self._show_row(self.form, self.nat, d20ish)
         self._show_row(self.form, self._rows["die"], fam in ("other", "loot"))   # v2.63.1: loot can be any dice
@@ -3585,13 +3951,24 @@ class AddRollDialog(QDialog):
             w.setVisible(fam == "dm_attack")
         for w in (self.used, self.used_label):
             w.setVisible(fam == "attack")
+        for w in (self._extra_row, self.extra_label):
+            w.setVisible(fam == "attack")
         self.reroll_box.setVisible(d20ish)
         self.link_box.setVisible(fam == "damage")
-        self.check_box.setVisible(fam in ("check", "other", "passive"))
+        self.check_box.setVisible(fam in ("check", "other", "passive", "save"))
         for row in self._against_rows:
             self._show_row(self.check_box.layout(), row, fam in ("check", "other"))
         self.heal_box.setVisible(fam == "healing")
         self.loot_box.setVisible(fam in ("loot", "other"))
+        conc = self.kind.currentText().strip() == "Concentration save"
+        self.save_box.setVisible(fam == "save")
+        self.save_box.setTitle("Concentration save (DC 10 or half the damage, whichever is higher)" if conc else "Saving throw")
+        self.save_damage_label.setText("Damage that hit them" if conc else "Damage taken")
+        self.half.setVisible(not conc)
+        self.death_box.setVisible(fam == "death")
+        self.init_box.setVisible(fam == "initiative")
+        if hasattr(self, "preview"):
+            self._update_preview()
         self._guess_ac(); self._guess_damage()
 
     def _write_note(self):
@@ -3626,15 +4003,25 @@ class AddRollDialog(QDialog):
                        effect=self.effect.currentData() or "")
             if fam == "attack":
                 out["used"] = self.used.text().strip()
+                out.update(extra_from=self.extra_from.currentText().strip(), extra_damage=val(self.extra_damage))
             else:
                 out.update(ac=val(self.ac), shield=self.shield.isChecked())
         elif fam == "damage":
             out["link_to"] = self.link.currentData()
         elif fam == "healing":
             out["target"] = self.healed.currentText().strip()
-        if fam in ("check", "other", "passive"):
-            out["dc"] = val(self.dc)
-            if fam != "passive":
+        if fam == "save":   # v2.65
+            out.update(cause=self.cause.currentText().strip(), damage=val(self.save_damage), half=self.half.isChecked() or None)
+            if out["check"] == "Concentration save" and val(self.dc) is None and out.get("damage") is not None:
+                from .manual_roll import concentration_dc
+                out["dc"] = concentration_dc(out["damage"])
+        elif fam == "initiative":
+            from .manual_roll import initiative_order
+            out["order"] = initiative_order([{"name": nm.currentText().strip(), "total": val(nb)} for nm, nb in self.order])
+        if fam in ("check", "other", "passive", "save"):
+            if val(self.dc) is not None or "dc" not in out:
+                out["dc"] = val(self.dc)
+            if fam not in ("passive", "save"):
                 out["against"] = [{"total": val(nb), "adv": adv.currentData() or "", "by": by.currentText().strip(),
                                    "line": ln.currentData() or ""} for nb, adv, by, ln in self.against if val(nb) is not None]
             out["outcome"] = self.check_outcome.currentData() or ""

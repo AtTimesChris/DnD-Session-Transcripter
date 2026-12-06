@@ -228,6 +228,15 @@ CREATE TABLE IF NOT EXISTS diarization_turns (
     created_at TEXT NOT NULL
 );
 
+-- v2.65: pyannote's own voice groups (turns in its cluster labels) and each group's voice embedding, so voiceprints can
+-- be saved again from the lines you mark Reviewed without running speaker identification again.
+CREATE TABLE IF NOT EXISTS diarization_voices (
+    run_id TEXT PRIMARY KEY,
+    turns_json TEXT NOT NULL,
+    centroids_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 -- v2.34: a dated summary of a D&D Beyond character per refresh (level, HP, AC estimate, spells, items),
 -- so session notes can use the sheet as it was and changes between refreshes can be shown.
 CREATE TABLE IF NOT EXISTS character_snapshots (
@@ -679,6 +688,25 @@ class Database:
                 sum(1 for s in segments if s.get("speaker_confirmed")),
                 sum(1 for s in segments if s.get("confirmed_voice_sample")))
 
+    def campaign_transcripts(self, campaign_id, all_versions=False):
+        """v2.65 (Search transcripts): each recording's newest transcript version (or every version), in the
+        recordings' order, as dicts run_id, recording_id, session, created_at, segments, speaker_map."""
+        out = []
+        for rec in self.recordings(campaign_id):
+            runs = self.transcript_runs(rec["id"])
+            for n, run in enumerate(runs if all_versions else runs[:1]):
+                try:
+                    segments = json.loads(run["segments_json"] or "[]")
+                    smap = json.loads(run["speaker_map_json"] or "{}")
+                except Exception:
+                    segments, smap = [], {}
+                name = Path(rec["filename"] or "").stem
+                if all_versions and len(runs) > 1:
+                    name += " · newest" if n == 0 else f" · {str(run['created_at'])[:16]}"
+                out.append({"run_id": run["id"], "recording_id": rec["id"], "session": name,
+                            "created_at": run["created_at"], "segments": segments, "speaker_map": smap})
+        return out
+
     def transcript_runs(self, recording_id):
         return self.conn.execute("SELECT * FROM transcript_runs WHERE recording_id=? ORDER BY created_at DESC, rowid DESC", (recording_id,)).fetchall()
 
@@ -708,6 +736,7 @@ class Database:
                 self.conn.execute("DELETE FROM roll_overrides WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM name_review_run_skips WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM diarization_turns WHERE run_id=?", (rid,))
+                self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM transcript_edit_events WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM transcript_edit_history WHERE run_id=?", (rid,))
             for table in ("transcript_runs", "transcripts", "processing_tasks", "processing_jobs"):
@@ -727,6 +756,7 @@ class Database:
             self.conn.execute("DELETE FROM transcript_runs WHERE id=?", (run_id,))
             self.conn.execute("DELETE FROM name_review_run_skips WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM diarization_turns WHERE run_id=?", (run_id,))
+            self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM roll_log WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM roll_overrides WHERE run_id=?", (run_id,))
             newest = self.conn.execute("SELECT * FROM transcript_runs WHERE recording_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (recording_id,)).fetchone()
@@ -1032,6 +1062,26 @@ class Database:
     def diarization_turns(self, run_id):
         row = self.conn.execute("SELECT turns_json FROM diarization_turns WHERE run_id=?", (run_id,)).fetchone()
         return json.loads(row[0]) if row else []
+
+    def save_voice_basis(self, run_id, turns, centroids):
+        """v2.65: pyannote's voice groups for this transcript (turns in cluster labels) and their embeddings."""
+        clean = [{"start": round(float(t["start"]), 3), "end": round(float(t["end"]), 3), "speaker_id": str(t["speaker_id"])}
+                 for t in turns or [] if float(t.get("end", 0)) > float(t.get("start", 0))]
+        if not clean or not centroids:
+            return
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO diarization_voices(run_id,turns_json,centroids_json,created_at) VALUES(?,?,?,?)",
+                              (run_id, json.dumps(clean), json.dumps(centroids), now_iso()))
+
+    def voice_basis(self, run_id):
+        """-> (turns, centroids) saved by the last speaker identification of this transcript, or ([], {})."""
+        row = self.conn.execute("SELECT turns_json, centroids_json FROM diarization_voices WHERE run_id=?", (run_id,)).fetchone()
+        if not row:
+            return [], {}
+        try:
+            return json.loads(row[0]), json.loads(row[1])
+        except Exception:
+            return [], {}
 
     def record_name_review_decision(self, campaign_id, heard, intended, accept):
         """accept: remembered as a known mishearing (exact match next time; the editor suggests it too).

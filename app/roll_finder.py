@@ -1058,6 +1058,24 @@ def _mentioned_weapons(summary, context):
     return found
 
 
+_WEAPON_CANTRIP = re.compile(r"\b(booming\s+blade|green[\s-]+flame\s+blade)\b", re.I)
+
+
+def weapon_cantrip_in(text):
+    """v2.65: the weapon cantrip named in text ('Booming Blade', 'Green-Flame Blade') or ''. These are attacks made
+    with a melee weapon: the attack roll and the damage are the weapon's, the cantrip adds its own effect."""
+    m = _WEAPON_CANTRIP.search(text or "")
+    if not m:
+        return ""
+    return "Booming Blade" if m.group(1).lower().startswith("booming") else "Green-Flame Blade"
+
+
+def _ranged(w):
+    props = {str(p).casefold() for p in w.get("properties") or []}
+    name = f"{w.get('type', '')} {w.get('name', '')}".casefold()
+    return "ammunition" in props or bool(re.search(r"\b(?:\w*bow|sling|dart|blowgun)\b", name))
+
+
 def _spell_named(summary, context):
     text = (context or "").casefold()
     return any(s.casefold() in text for s in summary.get("spells") or []) or bool(re.search(r"\bspell|cantrip|bolt|blast|ray\b", text))
@@ -1145,6 +1163,8 @@ def detect_advantage(event):
         before = text[max(0, m.start() - 22):m.start()].casefold()
         if re.search(r"\b(?:no|not|no longer have|don'?t have|doesn'?t have|don'?t get|without|lose|lost|cancels?|cancelled)\s+(?:any\s+|the\s+|your\s+)?$", before):
             continue
+        if re.search(r"\b(?:not|isn'?t|it'?s not|wasn'?t)\s+(?:\w+\s+){0,2}with\s+$", before):
+            continue   # v2.65: "It's not Dex with advantage": said not to have it
         if re.search(r"\b(?:give|gives|giving|gave)\s+(?:them|him|her|it|the\s+\w+)\s+$|\b(?:they|they've|they'll)\s+(?:have|has|get|got)\s+$", before):
             continue   # v2.59: advantage given to "them" / "the ogre": the other side's roll, not this one
         end = re.search(r"[.!?]", text[m.end():])
@@ -1185,9 +1205,16 @@ def sheet(summary, check, context="", result=None, wide="", spells=None, crit=No
     except (KeyError, TypeError):
         pass
     mentioned = _mentioned_weapons(summary, context)
+    # v2.65: Booming Blade / Green-Flame Blade are made with a melee weapon: compared with the melee weapons (the one
+    # named, else every equipped one), never with the spell attack bonus
+    cantrip = weapon_cantrip_in(context) if kind in ("attack", "spell_attack", "unknown", "damage") else ""
+    if cantrip:
+        mentioned = [w for w in (mentioned or [w for w in summary.get("weapons") or [] if w.get("equipped")]) if not _ranged(w)]
+        if kind == "spell_attack":
+            kind = "attack"
     # v2.50: a spell named (or chosen in Used) and no weapon: not the equipped weapons. A roll whose kind was not said
     # with Used = Chromatic Orb showed the Scimitar.
-    spellish = not mentioned and _spell_named(summary, context)
+    spellish = not mentioned and not cantrip and _spell_named(summary, context)
     weapons = mentioned or ([] if spellish and kind in ("attack", "unknown") and not (result and result.get("kind") == "damage")
                             else [w for w in summary.get("weapons") or [] if w.get("equipped")])
     if kind in ("attack", "unknown", "damage") or (result and result.get("kind") == "damage"):
@@ -1210,7 +1237,9 @@ def sheet(summary, check, context="", result=None, wide="", spells=None, crit=No
         label = " · ".join(f"{d['name']} {d['dice']}{('+' if d['bonus'] >= 0 else '')}{d['bonus'] if d['bonus'] else ''}".rstrip("+")
                            for d in damage)
         label += "".join(f" · {x['name']} +{x['dice']}" for x in summary.get("extra_damage") or [])
-        spell = spell_cast(summary, wide or context, near=context)
+        spell = None if cantrip else spell_cast(summary, wide or context, near=context)
+        if cantrip:
+            label += f" · {cantrip}: the weapon's damage" + (" + 1d8" if (summary.get("level") or 0) >= 5 else "")
         if spell:
             label = spell["label"]
             # v2.42: the spell's dice from an imported book, for this slot level (and doubled on a critical)
@@ -1224,8 +1253,13 @@ def sheet(summary, check, context="", result=None, wide="", spells=None, crit=No
                 label = (f"spell damage ({book['name']}{at}: {dice_text(exp)}" + (f" {book['type']}" if book["type"] else "")
                          + (", critical" if crit else "") + ")")
                 spell["label"] = label
-    return {"options": opts, "label": label, "damage": damage, "extra": summary.get("extra_damage") or [],
-            "spell": spell, "crit": crit}
+    extra = list(summary.get("extra_damage") or [])
+    if cantrip and (summary.get("level") or 0) >= 5:
+        extra.append({"name": cantrip, "dice": "1d8"})   # the cantrip's own dice on a hit from level 5
+    if cantrip and kind == "attack":
+        label = " · ".join(f"{v} with {cantrip} {('+' if k >= 0 else '')}{k}" for k, v in sorted(opts.items(), key=lambda kv: -kv[0]))
+    return {"options": opts, "label": label, "damage": damage, "extra": extra,
+            "spell": spell, "crit": crit, "cantrip": cantrip}
 
 
 def expected_bonus(summary, check):
@@ -1311,6 +1345,10 @@ def _assess_damage(result, info):
             xd = _parse_dice(x["dice"])
             if xd and xd in rest:
                 rest.remove(xd); extra_names.append(f"{x['name']} {x['dice']}")
+            elif xd and any(d[1] == xd[1] and d[0] > xd[0] for d in rest) and xd[1] != 20:
+                # v2.65: more of the feature's die than the sheet says (Sneak Attack 3d6, sheet 2d6): a level up since?
+                d = next(d for d in rest if d[1] == xd[1] and d[0] > xd[0])
+                rest.remove(d); extra_names.append(f"{x['name']}? {d[0]}d{d[1]} (sheet {x['dice']}: levelled up since?)")
         fits = [w for w in weapons if _parse_dice(w["dice"]) in rest]
         if weapons and rest:
             if not fits:

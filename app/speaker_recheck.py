@@ -186,6 +186,40 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
     return segments, updates, report
 
 
+def voiceprints_from_review(segments, turns, centroids, speaker_map, settings=None):
+    """v2.65: voiceprints from the lines marked Reviewed now, using the voice groups and embeddings saved by the last
+    speaker identification (no new run). A voice group counts when its Reviewed lines agree on one person (the same
+    rule as the re-check: enough seconds, mostly one person). Nothing in the transcript changes.
+    -> [{name, role, vector, seconds}] (empty when nothing qualifies or nothing was saved)."""
+    if not turns or not centroids:
+        return []
+    cfg = {**DEFAULTS, **(settings or {})}
+    index = TurnIndex(turns)
+    votes = {}
+    for seg in segments:
+        if not (seg.get("speaker_confirmed") and seg.get("speaker_id")):
+            continue
+        a, b = float(seg.get("start", 0)), float(seg.get("end", 0))
+        if b <= a:
+            continue
+        per = index.overlaps(a, b)
+        covered = sum(per.values())
+        if covered <= 0:
+            continue
+        best = max(per, key=per.get)
+        if per[best] / covered < cfg["segment_share"]:
+            continue
+        votes.setdefault(best, {})
+        votes[best][seg["speaker_id"]] = votes[best].get(seg["speaker_id"], 0.0) + per[best]
+    clusters = []
+    for cluster, tally in votes.items():
+        total = sum(tally.values())
+        winner = max(tally, key=tally.get)
+        if total >= cfg["min_evidence_seconds"] and tally[winner] / total >= cfg["min_purity"]:
+            clusters.append({"cluster": cluster, "speaker_id": winner, "method": "confirmed", "evidence_seconds": tally[winner]})
+    return voiceprints_to_save({"clusters": clusters}, centroids, speaker_map or {}, settings)
+
+
 def voiceprints_to_save(report, centroids, speaker_map, settings=None):
     """Only clusters resolved from the user's own review are trusted enough to remember."""
     cfg = {**DEFAULTS, **(settings or {})}

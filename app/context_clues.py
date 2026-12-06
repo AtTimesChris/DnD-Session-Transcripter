@@ -108,6 +108,8 @@ def explain_damage(results, info=None, context=""):
                 what = x["name"]
         if not what:   # several weapons with this die: all of them
             fit = [w["name"] for w in info.get("damage") or [] if _parse(w.get("dice")) == (c, s)]
+            chosen = [n for n in fit if n in set(info.get("used_weapons") or ())]
+            fit = chosen or fit   # v2.65: the weapon used, when known, not every weapon with this die
             what = " / ".join(fit[:3])
         sp = info.get("spell") or {}
         if not what and (c, s) in (sp.get("expected") or []):
@@ -140,15 +142,18 @@ def explain_damage(results, info=None, context=""):
             if not said or said[-1] != t:
                 said.append(t)
         parts.append("total said " + " → ".join(map(str, said)) + (" (the last counts)" if len(said) > 1 else ""))
+    # v2.65: the sheet part on lines of its own (after the total said), and only the weapon used when one is known
+    lines = [" · ".join(parts)] if parts else []
     cantrip = weapon_cantrip(context)
     if cantrip:
-        parts.append(f"{cantrip}: the weapon's damage, plus its own dice from level 5")
+        lines.append(f"{cantrip}: the weapon's damage, plus its own dice from level 5")
+    used = [w for w in info.get("damage") or [] if w.get("dice") and w.get("name") in set(info.get("used_weapons") or ())]
     weapons = [f"{w['name']} {w['dice']}{('+' if w['bonus'] >= 0 else '')}{w['bonus'] if w['bonus'] else ''}".rstrip("+")
-               for w in info.get("damage") or [] if w.get("dice")]
+               for w in (used or info.get("damage") or []) if w.get("dice")]
     extras = [f"{x['name']} {x['dice']}" for x in info.get("extra") or [] if x.get("dice")]
     if weapons or extras:
-        parts.append("sheet: " + ", ".join(weapons + extras))
-    return " · ".join(parts), flags
+        lines.append("sheet: " + ", ".join(weapons + extras))
+    return "\n".join(lines), flags
 
 
 _KILL = re.compile(r"\b(?:(?:he|she|it|they)(?:'s| is| are|'re)\s+(?:down|dead|out)|drops?|dropped|dies|died|is dead|killed?|"

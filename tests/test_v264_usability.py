@@ -176,12 +176,51 @@ def test_remove_one_and_the_other_takes_both_times(app):
     segs = [seg(10, "S0", "Back to the top of the order", end=14, reviewed=True, i="r1"),
             seg(12, "S1", "the top of the order", end=17, i="dup")]
     d = DuplicateReviewDialog(segs, duplicate_pairs(segs), lambda s: s, lambda t: f"{t:.0f}")
-    c = d._combo(0)
-    c.setCurrentIndex(c.findData("b"))
-    assert d.removals() == ["dup"] and d.stretches() == {}            # Remove B: A keeps its own times
-    c.setCurrentIndex(c.findData("b+"))
-    assert d.removals() == ["dup"] and d.stretches() == {"r1": (10.0, 17.0)}
+    d._rem(0).setCurrentIndex(d._rem(0).findData("b"))
+    assert d.removals() == ["dup"] and d.new_times() == {}            # Remove B, own times: A keeps its times
+    d._times(0).setCurrentIndex(d._times(0).findData("end"))
+    assert d.new_times() == {"r1": (10.0, 17.0)}                      # only the later end
+    d._times(0).setCurrentIndex(d._times(0).findData("start"))
+    assert d.new_times() == {"r1": (10.0, 14.0)}                      # its start is already the earlier one
     d.close()
+
+
+def test_one_row_per_long_line_and_line_up_by_words(app):
+    from app.review_windows import DuplicateReviewDialog
+    long = seg(100, "S3", "You might say so, yeah. If you have advantage, you'll sneak it out.", end=102.56, i="old")
+    long["words"] = [{"word": w, "start": t, "end": t + 0.15} for w, t in
+                     [(" You", 100.0), (" might", 100.52), (" say", 100.62), (" so,", 100.77), (" yeah.", 100.97), (" If", 101.32),
+                      (" you", 101.47), (" have", 101.57), (" advantage,", 101.72), (" you'll", 101.97), (" sneak", 102.12)]]
+    b1 = seg(100.61, "S3", "I might say so yeah", end=101.45, reviewed=True, i="b1")
+    b2 = seg(101.45, "S1", "If you have advantage you have sneak attack", end=102.85, reviewed=True, i="b2")
+    segs = [long, b1, b2]
+    d = DuplicateReviewDialog(segs, duplicate_pairs(segs), lambda s: s, lambda t: f"{t:.0f}")
+    assert len(d.groups) == 1 and d.groups[0]["main"] == 0 and len(d.groups[0]["partners"]) == 2
+    d._use_hints()
+    assert d.removals() == ["old"]
+    t = d.new_times()
+    assert t["b1"][0] == 100.52 and t["b1"][1] <= 101.45 and "b2" not in t or t["b2"][0] >= t["b1"][1]
+    d.close()
+
+
+def test_a_time_that_would_overlap_a_neighbour_is_refused():
+    from app.dedupe import plan_times
+    segs = [seg(10, "S0", "a", end=12, i="a"), seg(12, "S1", "b", end=14, i="b"), seg(9, "S2", "gone", end=15, i="g")]
+    ok, refused = plan_times(segs, ["g"], {"a": (9.0, 13.0)})
+    assert ok == {} and refused == ["a"]
+
+
+def test_lines_you_removed_are_not_brought_back(app):
+    from app.dedupe import fingerprint, matches_removed
+    from app.run_import import import_reviewed
+    gone = seg(50, "S1", "And you still have a bonus, actually.", i="x")
+    removed = [fingerprint(gone)]
+    assert matches_removed(seg(51.2, "S2", "And you still have a bonus, actually"), removed)
+    assert not matches_removed(seg(80, "S2", "And you still have a bonus, actually"), removed)
+    src = [dict(gone, speaker_id="SPEAKER_01", speaker_confirmed=True)]
+    tgt = [seg(10, "SPEAKER_00", "hello", i="t1")]
+    new, _m, report = import_reviewed(src, {}, tgt, {}, copy_text=True, skip_lines=removed)
+    assert report["skipped_removed_before"] == 1 and len(new) == 1
 
 
 def test_the_editor_applies_review_choices_to_the_transcript_as_it_is_now(app, tmp_path, monkeypatch):

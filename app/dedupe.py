@@ -1,0 +1,138 @@
+"""Possible duplicates, worked out (v2.64.2, Qt-free).
+
+- group_pairs(segments, pairs): one group per line that repeats several others (an old long line beside the split,
+  reviewed lines), else one group per pair: {"main": i, "partners": [j, ...], "hint": str}.
+- line_up_by_words(main, partners): each partner keeps its text and takes the earlier start / later end of the main
+  line's matching words (from Whisper's word times), never reaching over the next partner.
+- span_times(kept, gone, option): the kept line's times: "own", "start" (the earlier start), "end" (the later end),
+  "both".
+- plan_times(segments, removals, times): the new times checked against the lines around them: a change that would make
+  a line overlap a line it did not overlap before is refused.
+- fingerprint / matches_removed: lines you removed, remembered by their words and time, so an import or a re-transcribe
+  does not bring them back.
+"""
+import difflib
+import re
+
+OWN, START, END, BOTH, WORDS = "own", "start", "end", "both", "words"
+
+
+def _norm_words(text):
+    return re.findall(r"[a-z0-9']+", str(text or "").casefold())
+
+
+def group_pairs(segments, pairs):
+    """pairs: [(i, j, hint)] as run_import.duplicate_pairs gives them -> [{"main", "partners", "hint"}] in time order.
+    A line in two or more pairs becomes one group with all its partners (the longest line is the main one)."""
+    count = {}
+    for i, j, _h in pairs:
+        count[i] = count.get(i, 0) + 1
+        count[j] = count.get(j, 0) + 1
+    used, groups = set(), []
+    dur = lambda k: float(segments[k].get("end", 0)) - float(segments[k].get("start", 0))
+    for i, j, hint in pairs:
+        if (i, j) in used:
+            continue
+        main = i if (count[i], dur(i)) >= (count[j], dur(j)) else j
+        if count[main] > 1:
+            partners = []
+            for a, b, _h in pairs:
+                if main in (a, b) and (a, b) not in used:
+                    partners.append(b if a == main else a); used.add((a, b))
+            partners.sort(key=lambda k: float(segments[k].get("start", 0)))
+            groups.append({"main": main, "partners": partners, "hint": "one line repeating several: Remove A keeps the split lines"})
+        else:
+            used.add((i, j))
+            groups.append({"main": i, "partners": [j], "hint": hint})
+    groups.sort(key=lambda g: float(segments[g["main"]].get("start", 0)))
+    return groups
+
+
+def line_up_by_words(main, partners):
+    """-> {partner edit id: (start, end)} for the partners whose words match the main line's timed words. Partners keep
+    their own text; their times grow to cover the matching words, never past the next partner's start."""
+    words = [w for w in (main.get("words") or []) if w.get("start") is not None and w.get("end") is not None]
+    if not words:
+        return {}
+    mw = [(_norm_words(w.get("word"))[:1] or [""])[0] for w in words]
+    ordered = sorted(partners, key=lambda s: float(s.get("start", 0)))
+    seq, owner = [], []
+    for k, p in enumerate(ordered):
+        for w in _norm_words(p.get("text")):
+            seq.append(w); owner.append(k)
+    sm = difflib.SequenceMatcher(None, mw, seq, autojunk=False)
+    spans = {}
+    for blk in sm.get_matching_blocks():
+        for n in range(blk.size):
+            k = owner[blk.b + n]
+            w = words[blk.a + n]
+            a, b = spans.get(k, (float(w["start"]), float(w["end"])))
+            spans[k] = (min(a, float(w["start"])), max(b, float(w["end"])))
+    out, new = {}, {}
+    for k, p in enumerate(ordered):
+        start, end = float(p["start"]), float(p["end"])
+        if k in spans:
+            start, end = min(start, spans[k][0]), max(end, spans[k][1])
+        if k + 1 < len(ordered):   # never past the next partner's own start
+            end = min(end, max(float(ordered[k + 1]["start"]), float(p["end"])))
+        if k > 0:   # never before the previous partner's (new) end
+            start = max(start, min(new[k - 1][1], float(p["start"])))
+        new[k] = (start, end)
+        if (start, end) != (float(p["start"]), float(p["end"])):
+            out[p.get("_edit_id")] = (round(start, 3), round(end, 3))
+    return out
+
+
+def span_times(kept, gone, option):
+    a, b = float(kept["start"]), float(kept["end"])
+    if option in (START, BOTH):
+        a = min(a, min(float(g["start"]) for g in gone))
+    if option in (END, BOTH):
+        b = max(b, max(float(g["end"]) for g in gone))
+    return a, b
+
+
+def plan_times(segments, removals, times):
+    """-> (accepted {edit id: (start, end)}, refused [edit id]). A new time is refused when the line would overlap a
+    remaining line it did not overlap before."""
+    gone = set(removals)
+    rest = [s for s in segments if s.get("_edit_id") not in gone]
+    ok, refused = {}, []
+    for eid, (a, b) in times.items():
+        me = next((s for s in rest if s.get("_edit_id") == eid), None)
+        if me is None:
+            continue
+        a0, b0 = float(me["start"]), float(me["end"])
+        clash = False
+        for s in rest:
+            if s is me:
+                continue
+            sa, sb = float(s["start"]), float(s["end"])
+            if s.get("_edit_id") in times:
+                sa, sb = times[s["_edit_id"]]
+            before = min(b0, sb) - max(a0, sa) > 0.05
+            after = min(b, sb) - max(a, sa) > 0.05
+            if after and not before:
+                clash = True; break
+        if clash:
+            refused.append(eid)
+        else:
+            ok[eid] = (a, b)
+    return ok, refused
+
+
+def fingerprint(seg):
+    return {"t": round(float(seg.get("start", 0)), 1), "text": " ".join(_norm_words(seg.get("text")))}
+
+
+def matches_removed(seg, removed, tolerance=2.0):
+    """True when seg has the same words as a line you removed, within `tolerance` seconds of it."""
+    if not removed:
+        return False
+    fp = fingerprint(seg)
+    return bool(fp["text"]) and any(r.get("text") == fp["text"] and abs(float(r.get("t", 0)) - fp["t"]) <= tolerance
+                                    for r in removed)
+
+
+__all__ = ["group_pairs", "line_up_by_words", "span_times", "plan_times", "fingerprint", "matches_removed",
+           "OWN", "START", "END", "BOTH", "WORDS"]

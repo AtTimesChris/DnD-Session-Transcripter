@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.64.1
+# Local SessionKeeper — v2.65
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,9 +14,9 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.64 (current)
+## v2.65 (current)
 
-Remove speaker…, Review duplicates… and Unknown speakers… in the editor; the listening choice remembered; Compare and merge rows sized right; "No rolls up to here" and a session timeline in the roll finder; Ctrl+Shift keys put an editor line in the Add roll window. Before that, v2.63.1: the Add roll window shows only the chosen type's fields, takes typed numbers, re-rolls and passive scores, leaves the editor usable, and Edit roll… works on any folder. v2.63: the roll finder's Add roll window takes the whole roll: its lines (asked, roll, damage, result), what goes with the type (target, hit, damage and killed for an attack; a DC or the other side's rolls for a check; healing; Loot and types of your own), damage of an earlier attack, and a row already found on the line can be filled in instead. Re-transcribing a stretch handles an old repeated line and, if you choose, Reviewed lines in one row. In v2.62: helps for checking rolls: repeated overlapping lines are listed and counted once, whose turn it is and the bonus said check Who, setting Who offers the line's speaker, a Next unsure button, Mark roll at line… in the editor, and `python -m app.roll_eval` to score the roll finder. In v2.61.1: a tie in a roll finder contest goes to the roller ("if it meets it beats"). Before that, in v2.61: The roll finder shows every attack as a folder, like the checks: what it was for, the target, the roll, its damage, damage taken and what the DM said came of it, with the target guessed from what was said before and the damage explained from the character sheet. Several rows can be set at once, each of the DM's rolls in a contest has its own Adv / Dis, and fixes from testing. Details in CHANGELOG.md.
+Fixes from your screen tests (the Review duplicates crash, Booming Blade read as the weapon's attack, damage rows' Asked for, Pass / fail set on a folder row) and the Add roll window's new types: saving throw, concentration save (DC from the damage), death save, initiative order and extra damage such as Sneak Attack; Found is taken from the "found" line. Voiceprints are saved from your Reviewed lines when the editor closes (after one more speaker identification run per session). The roll finder gains search (Ctrl+F), go to a time (Ctrl+G, also in the editor), undo of your last change (Ctrl+Z), grouping rows, a progress bar, hidden columns, text size and a fold-away help; both windows reopen where you left them. New: 🔎 Search transcripts (Ctrl+Shift+F) finds words in every transcript of the campaign and opens the editor at the line. Before that, v2.64: Remove speaker…, Review duplicates…, Unknown speakers…, No rolls up to here and the session timeline. Details in CHANGELOG.md.
 
 Earlier versions: the "Versions at a glance" list at the top of CHANGELOG.md.
 

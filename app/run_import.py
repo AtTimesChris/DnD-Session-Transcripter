@@ -133,13 +133,17 @@ def _real_ids(mapping):
     return {str(k) for k in mapping if not str(k).startswith("_")}
 
 
-def import_reviewed(source_segments, source_map, target_segments, target_map, settings=None, copy_text=False, text_clips=None):
+def import_reviewed(source_segments, source_map, target_segments, target_map, settings=None, copy_text=False, text_clips=None,
+                    skip_lines=None):
     """Return (new_target_segments, new_target_map, report). Inputs are not mutated.
 
     Which reviewed clips are carried over whole (text, timestamps, words): all of them when
     copy_text is True, otherwise only those whose clip_key is in text_clips. Every other
     reviewed clip still gives its speaker to the new transcript's segments.
+    skip_lines (v2.64.2): lines you removed as duplicates in the target (dedupe.fingerprint): not carried over again.
     """
+    from .dedupe import matches_removed
+    skipped_removed = 0
     cfg = {**DEFAULTS, **(settings or {})}
     source_map = source_map or {}
     target_map = copy.deepcopy(target_map or {})
@@ -200,6 +204,9 @@ def import_reviewed(source_segments, source_map, target_segments, target_map, se
         doomed, clips = set(), []
         for clip in sorted(src, key=lambda s: (float(s["start"]), float(s["end"]))):
             if clip_key(clip) not in chosen:
+                continue
+            if matches_removed(clip, skip_lines):
+                skipped_removed += 1   # you removed this line as a duplicate before
                 continue
             a, b = float(clip["start"]), float(clip["end"])
             if locked_target.overlaps(a, b):
@@ -267,7 +274,7 @@ def import_reviewed(source_segments, source_map, target_segments, target_map, se
               "copy_text": text_mode, "duplicates_flagged": duplicates_flagged, "text_kept_from_new": len(src) - copied - skipped_clips if text_mode else len(src),
               "source_clips_without_new_speech": len(gaps),
               "gap_seconds": sum(float(s["end"]) - float(s["start"]) for s in gaps),
-              "speaker_ids": dict(id_map)}
+              "speaker_ids": dict(id_map), "skipped_removed_before": skipped_removed}
     return target, target_map, report
 
 
@@ -284,7 +291,9 @@ def summarise_import(report, target_map=None):
                      f"replacing {report['text_replaced_segments']} new segment(s).")
         lines.append(f"Reviewed clips that keep the new transcript's text (speaker only): {report['text_kept_from_new']}")
         if report.get("duplicates_flagged"):
-            lines.append(f"{report['duplicates_flagged']} unreviewed segment(s) overlap text you reviewed. Nothing was removed: open the editor and choose Show \u2192 Possible duplicates to check them yourself.")
+            lines.append(f"{report['duplicates_flagged']} unreviewed segment(s) overlap text you reviewed. Nothing was removed: open the editor and use Review duplicates\u2026 (or Show \u2192 Possible duplicates) to check them yourself.")
+        if report.get("skipped_removed_before"):
+            lines.append(f"{report['skipped_removed_before']} clip(s) not carried over: you removed the same line as a duplicate before.")
         if report.get("clips_skipped_already_reviewed"):
             lines.append(f"{report['clips_skipped_already_reviewed']} clip(s) skipped because you already reviewed that stretch in this version.")
     lines += [

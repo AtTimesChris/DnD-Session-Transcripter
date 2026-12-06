@@ -213,6 +213,8 @@ class DiarizationWorker(QObject):
                 "speaker_map_updates": map_updates,
                 "voiceprints": voiceprints_to_save(report, centroids, merged_map),
                 "has_embeddings": bool(centroids),
+                # v2.65: kept so voiceprints can be saved again from the lines you mark Reviewed later (no new run)
+                "voice_basis": {"turns": alignment_turns, "centroids": centroids},
             }, ensure_ascii=False)
             if self.timing_path:
                 save_rates(self.timing_path, device_key, self._tracker.rates_for(time.monotonic()))

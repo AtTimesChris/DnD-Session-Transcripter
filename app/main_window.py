@@ -157,6 +157,7 @@ class MainWindow(QMainWindow):
         add(m, "Edit transcript", self.view_selected_transcript, self.view_transcript_btn)
         add(m, "Compare versions", self.compare_selected_versions, self.compare_versions_btn)
         add(m, "Delete version…", self.delete_selected_version, self.delete_version_btn)
+        add(m, "🔎 Search transcripts…\tCtrl+Shift+F", self.search_transcripts, self.search_transcripts_btn)
         m.addSeparator()
         add(m, "Import reviewed work…", self.import_reviewed_work, self.import_review_btn)
         add(m, "Last re-check report", self.show_last_recheck_report, self.last_recheck_btn)
@@ -359,6 +360,8 @@ class MainWindow(QMainWindow):
             "Show two to four transcript versions of the selected recording side by side. Greyed out when it has only one version.")
         self.delete_version_btn = make_btn("Delete version…", self.delete_selected_version,
             "Permanently delete one transcript version (asks to confirm; the last remaining version is protected; the recording itself is never deleted).")
+        self.search_transcripts_btn = make_btn("🔎 Search transcripts", self.search_transcripts,
+            "Find words in every transcript of the selected campaign and open the editor at a line (Ctrl+Shift+F).")
         self.diarize_btn = make_btn("Identify / re-check speakers", self.diarize_selected,
             "Run speaker identification on a transcript version of the selected recording. Reviewed clips are kept and used to recognise voices.")
         self.import_review_btn = make_btn("Import reviewed work…", self.import_reviewed_work,
@@ -415,7 +418,7 @@ class MainWindow(QMainWindow):
         self._toolbar = toolbar; self._group = group
         toolbar.addWidget(group("Recordings", self.import_btn, self.audio_settings_btn))
         # the "Process selected" group is added once the queue buttons exist (below)
-        toolbar.addWidget(group("Transcript", self.view_transcript_btn, self.compare_versions_btn))
+        toolbar.addWidget(group("Transcript", self.view_transcript_btn, self.compare_versions_btn, self.search_transcripts_btn))
         toolbar.addWidget(group("Campaign knowledge", self.books_btn, self.export_btn))
         toolbar.addStretch()
         right_layout.addLayout(toolbar)
@@ -543,6 +546,8 @@ class MainWindow(QMainWindow):
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")
         self._build_menus()
+        from PySide6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence("Ctrl+Shift+F"), self, activated=self.search_transcripts)   # v2.65
 
     def refresh_campaigns(self, select_id=None):
         self.campaign_list.blockSignals(True)
@@ -1637,6 +1642,45 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(50, lambda: editor.go_to_time(start))
         return True
 
+    def search_transcripts(self):
+        """v2.65: Search transcripts: find words in every transcript of the selected campaign (one window per campaign)."""
+        cid = self.current_campaign_id
+        if not cid:
+            self._notify("Select a campaign first: Search transcripts looks through its transcripts."); return
+        open_one = getattr(self, "_search_windows", {}).get(cid)
+        try:
+            if open_one is not None and open_one.isVisible():
+                open_one.reload(); open_one.showNormal() if open_one.isMinimized() else open_one.show()
+                open_one.raise_(); open_one.activateWindow(); open_one.query.setFocus(); open_one.query.selectAll()
+                return open_one
+        except RuntimeError:
+            pass
+        from .search_window import TranscriptSearchDialog
+        camp = self.db.get_campaign(cid)
+        dlg = TranscriptSearchDialog(camp["name"] if camp else "campaign",
+                                     lambda all_versions, c=cid: self._campaign_transcripts_live(c, all_versions),
+                                     self.open_transcript_at, self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._search_windows = getattr(self, "_search_windows", {}); self._search_windows[cid] = dlg
+        dlg.destroyed.connect(lambda *_, c=cid: getattr(self, "_search_windows", {}).pop(c, None))
+        dlg.show(); dlg.query.setFocus()
+        return dlg
+
+    def _campaign_transcripts_live(self, campaign_id, all_versions=False):
+        """The campaign's transcripts, with the text in any open editor (edits not yet saved) in place of the saved copy."""
+        runs = self.db.campaign_transcripts(campaign_id, all_versions)
+        live = {}
+        for editor in list(self._open_editors):
+            try:
+                live[editor.run["id"]] = ([editor._row_segment(r) for r in range(editor.table.rowCount())],
+                                          dict(editor.speaker_map))
+            except Exception:
+                continue
+        for run in runs:
+            if run["run_id"] in live:
+                run["segments"], run["speaker_map"] = live[run["run_id"]]
+        return runs
+
     def _show_editor(self, run, rid):
         """The editor for one version, or None when it cannot be opened now."""
         if self._diarizing_run_id == run["id"]:
@@ -1690,6 +1734,15 @@ class MainWindow(QMainWindow):
         self._open_editors.append(dlg)
         dlg.finished.connect(lambda result, editor=dlg, run_id=run["id"]: self._transcript_editor_finished(editor, run_id, result))
         dlg.show()
+        # v2.65: open on the line you were on when you closed this transcript last (a line asked for, e.g. from the roll
+        # finder's summary, is gone to after this and wins)
+        from .window_state import get_value
+        try:
+            last = get_value(f"editor_line/{run['id']}", None)
+            if last is not None:
+                QTimer.singleShot(0, lambda t=float(last), e=dlg: e.go_to_time(t))
+        except (TypeError, ValueError):
+            pass
         return dlg
 
     # ------------------------------------------------ v2.20: import / report / learning
@@ -1735,7 +1788,12 @@ class MainWindow(QMainWindow):
                 dialog = ImportClipsDialog(describe_clips(src_segs, tgt_segs, edited), self)
                 if not dialog.exec(): return
                 text_clips = dialog.chosen_keys()
-            new_segs, new_map, report = import_reviewed(src_segs, json.loads(source["speaker_map_json"] or "{}"), tgt_segs, tgt_map, text_clips=text_clips)
+            try:   # v2.64.2: lines removed as duplicates in the target version are not carried over again
+                skip = json.loads(self.db.meta_get(f"removed_lines|{target['id']}") or "[]") if hasattr(self.db, "meta_get") else []
+            except Exception:
+                skip = []
+            new_segs, new_map, report = import_reviewed(src_segs, json.loads(source["speaker_map_json"] or "{}"), tgt_segs, tgt_map,
+                                                        text_clips=text_clips, skip_lines=skip)
             if not report["source_reviewed"]:
                 QMessageBox.information(self, "Nothing to import", "The source version has no segments ticked Reviewed with a speaker."); return
             summary = summarise_import(report, new_map)
@@ -1776,6 +1834,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Vocabulary updated", f"{dlg.added} correction(s) added. They are used the next time you transcribe, and the editor will suggest them.")
 
     def _transcript_editor_finished(self, editor, run_id, result):
+        try:   # v2.65: remember the line you were on
+            from .window_state import set_value
+            row = editor.table.currentRow()
+            if row >= 0:
+                set_value(f"editor_line/{run_id}", float(editor._row_segment(row)["start"]))
+        except Exception:
+            pass
         try:
             editor.flush_autosave()
             editor.mark_saved()
@@ -1786,7 +1851,54 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self,"Transcript save issue",f"The editor closed, but the final save/export reported an error:\n{exc}")
         try: self._open_editors.remove(editor)
         except ValueError: pass
+        try: self.update_voiceprints_from_review(run_id, quiet=True)
+        except Exception: self.logger.exception("Could not update voiceprints for run %s", run_id)
         self.refresh_recordings()
+
+    def update_voiceprints_from_review(self, run_id, quiet=False):
+        """v2.65: voiceprints saved again from the lines marked Reviewed now (when the editor closes), using the voice
+        groups the last speaker identification of this transcript saved: no new run. Transcripts identified before
+        v2.65 have none saved: one more speaker identification run saves them. -> number of voiceprints saved."""
+        from .speaker_recheck import voiceprints_from_review
+        row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+        if not row:
+            return 0
+        turns, centroids = self.db.voice_basis(run_id)
+        if not turns or not centroids:
+            if not quiet:
+                self._notify("This transcript has no saved voice groups yet: run Identify speakers on it once (v2.65 or later); "
+                             "after that, closing the editor saves voiceprints from your Reviewed lines.")
+            return 0
+        try:
+            segments = json.loads(row['segments_json'] or "[]")
+            speaker_map = json.loads(row['speaker_map_json'] or "{}")
+        except Exception:
+            return 0
+        prints = voiceprints_from_review(segments, turns, centroids, speaker_map)
+        rec = self.db.get_recording(row['recording_id'])
+        if not prints or not rec:
+            return 0
+        self.db.save_voiceprints(rec['campaign_id'], run_id, prints)
+        self.logger.info("Voiceprints saved from Reviewed lines for run %s: %s", run_id,
+                         ", ".join(f"{p['name']} {p['seconds']:.0f}s" for p in prints))
+        tip = self._sessions_to_recheck(rec['campaign_id'], exclude=row['recording_id'])
+        self._notify(f"Voiceprints saved from your Reviewed lines: " + ", ".join(sorted({p['name'] for p in prints}))
+                     + (f". Sessions that would gain most from Identify speakers: {tip}." if tip else "."))
+        return len(prints)
+
+    def _sessions_to_recheck(self, campaign_id, exclude=None, limit=3):
+        """v2.65: the recordings of this campaign with the lowest share of Reviewed lines (their latest transcript), for
+        the note after voiceprints are saved: those gain most from a speaker identification with the new voiceprints."""
+        rows = self.db.conn.execute(
+            "SELECT r.id, r.filename, t.segment_count, t.reviewed_count FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id "
+            "WHERE r.campaign_id=? ORDER BY t.created_at DESC", (campaign_id,)).fetchall()
+        best = {}
+        for r in rows:
+            best.setdefault(r['id'], r)   # the newest transcript of each recording
+        cands = [r for k, r in best.items() if k != exclude and (r['segment_count'] or 0) > 0]
+        cands.sort(key=lambda r: (r['reviewed_count'] or 0) / max(1, r['segment_count']))
+        return ", ".join(f"{Path(r['filename']).stem} ({100 * (r['reviewed_count'] or 0) // max(1, r['segment_count'])}% reviewed)"
+                         for r in cands[:limit])
 
     def diarize_selected(self, queued=False):
         rid = self.selected_recording_id()
@@ -1946,6 +2058,10 @@ class MainWindow(QMainWindow):
             if result.get('labelled_turns'):
                 try: self.db.save_diarization_turns(run_id, result['labelled_turns'])
                 except Exception: self.logger.exception("Could not save speaker turns for run %s", run_id)
+            basis = result.get('voice_basis') or {}
+            if basis.get('centroids'):
+                try: self.db.save_voice_basis(run_id, basis.get('turns') or [], basis['centroids'])
+                except Exception: self.logger.exception("Could not save voice groups for run %s", run_id)
             rec = self.db.get_recording(row['recording_id'])
             if rec and result.get('voiceprints'):
                 self.db.save_voiceprints(rec['campaign_id'], run_id, result['voiceprints'])

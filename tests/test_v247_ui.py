@@ -172,7 +172,7 @@ def test_menus_cover_the_moved_buttons(window):
 
 
 def test_empty_hint_drop_import_and_progress(window, app):
-    from app.main_window import PROGRESS_COL
+    from app.main_window import COL_TITLE, COL_SPEAKERS   # v2.66: the Progress column became three progress bars
     w, _db, tmp = window
     w.current_campaign_id = None; w._rebuild_recordings()
     assert "create a campaign" in w.empty_hint.text()
@@ -181,8 +181,8 @@ def test_empty_hint_drop_import_and_progress(window, app):
     md = QMimeData(); md.setUrls([QUrl.fromLocalFile(str(_wav(tmp / "Session 1.wav"))), QUrl.fromLocalFile(str(tmp / "notes.txt"))])
     w.dropEvent(QDropEvent(QPoint(5, 5).toPointF(), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)); app.processEvents()
     assert w.recording_table.rowCount() == 1 and not w.empty_hint.isVisible()   # the .txt was not imported
-    assert w.recording_table.item(0, PROGRESS_COL).text() == "Next: 🎙 Transcribe"
-    assert w.recording_table.horizontalHeader().visualIndex(PROGRESS_COL) == 1
+    assert w.recording_table.item(0, COL_TITLE).text() == "Session 1"
+    assert w.recording_table.cellWidget(0, COL_SPEAKERS).bar.format() == "not transcribed"
 
 
 def test_transcribe_queues_and_starts_when_idle(window, app):

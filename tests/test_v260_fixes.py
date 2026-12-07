@@ -25,6 +25,7 @@ def test_enter_in_target_box_saves_when_the_focus_is_on_the_list_box(app):
     overrides = {}
     d = _dialog(overrides)
     d.show(); d.activateWindow(); app.processEvents()
+    d.all_cols_btn.setChecked(True)   # v2.67: Target / by is in the list with ⇆ All columns
     d._expand_all(True)   # v2.61: attacks are folders
     i = next(i for i, x in enumerate(d.shown) if x.get("side") and not d.table.isRowHidden(i))
     key = d.shown[i]["key"]

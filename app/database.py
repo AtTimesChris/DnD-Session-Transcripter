@@ -360,6 +360,9 @@ class Database:
                 for n, rid in enumerate(ids, 1):
                     self.conn.execute("UPDATE recordings SET position=? WHERE id=?", (n, rid))
             self.conn.commit()
+        for col in ("display_title", "played_on"):   # v2.66: session title and the day it was played ('' = not set)
+            if col not in rec_cols:
+                self.conn.execute(f"ALTER TABLE recordings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(vault_notes)")}
         if "note_content" not in cols:
             self.conn.execute("ALTER TABLE vault_notes ADD COLUMN note_content TEXT NOT NULL DEFAULT ''")
@@ -1166,6 +1169,26 @@ class Database:
     def meta_set(self, key, value):
         with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)", (str(key), str(value)))
+
+    def meta_many(self, keys):
+        """v2.66: several app_metadata values at once -> {key: value} (keys not saved are left out)."""
+        keys = [str(k) for k in keys]
+        out = {}
+        for i in range(0, len(keys), 400):
+            part = keys[i:i + 400]
+            for r in self.conn.execute(f"SELECT key, value FROM app_metadata WHERE key IN ({','.join('?' * len(part))})", part):
+                out[r["key"]] = r["value"]
+        return out
+
+    def set_recording_title(self, recording_id, title):
+        """v2.66: the session's title in the main window ('' = made from the file name again)."""
+        with self.conn:
+            self.conn.execute("UPDATE recordings SET display_title=? WHERE id=?", (str(title or "").strip(), recording_id))
+
+    def set_recording_played_on(self, recording_id, day):
+        """v2.66: the day the session was played, "YYYY-MM-DD" ('' = not set)."""
+        with self.conn:
+            self.conn.execute("UPDATE recordings SET played_on=? WHERE id=?", (str(day or ""), recording_id))
 
     def roll_types(self, campaign_id):
         """v2.63: the roll types you added yourself in this campaign (Add roll window), kept in app_metadata."""

@@ -52,6 +52,12 @@ class AudioSettingsDialog(QDialog):
         self.vad = QDoubleSpinBox(); self.vad.setRange(0.0, 0.9); self.vad.setSingleStep(0.05); self.vad.setDecimals(2)
         self.vad.setValue(float(config.get("whisper_vad_threshold", 0.4)))
         self.vad.setToolTip("Speech-detection threshold. Lower keeps quieter speech (0.4 default here, library default 0.5). Raise it if you see invented text in silent stretches. 0 = library default.")
+        # v2.67: every Whisper run (full, re-transcribe, Alternatives) is told the language
+        self.language = QComboBox(); self.language.addItem("English (default)", "en"); self.language.addItem("Detect", "detect")
+        self.language.setCurrentIndex(1 if str(config.get("whisper_language", "en")).lower() in ("detect", "auto") else 0)
+        self.language.setToolTip("English: Whisper is told the sessions are in English (recommended). Detect: Whisper guesses "
+                                 "the language from the audio; a short re-transcribed clip could then come back in German.")
+        form.addRow("Language", self.language)
         form.addRow("Whisper model", self.model)
         form.addRow("Device", self.device)
         form.addRow("Compute type", self.compute)
@@ -64,6 +70,11 @@ class AudioSettingsDialog(QDialog):
         form.addRow("Learned voices", self.share_voices)
         form.addRow("Speech detection threshold", self.vad)
         layout.addLayout(form)
+        # v2.67: what is set now, so the advice below can be compared with it
+        self.current_note = QLabel(); self.current_note.setWordWrap(True); layout.addWidget(self.current_note)
+        for box in (self.model, self.device, self.compute):
+            box.currentTextChanged.connect(self._update_current_note)
+        self._update_current_note()
         note = QLabel("Best accuracy: large-v3 + CUDA + float16. If VRAM is tight, try int8_float16. CPU + int8 works without CUDA. "
                       "Levelling lifts quiet speech before transcription and speaker identification (your recording is never changed). "
                       "Learned voices are matched by player name. Speaker identification runs as a separate stage; do not run it at the same time as transcription.")
@@ -71,6 +82,13 @@ class AudioSettingsDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _update_current_note(self, *_):
+        model, device, compute = self.model.currentText(), self.device.currentText(), self.compute.currentText()
+        best = model == "large-v3" and device == "cuda" and compute == "float16"
+        self.current_note.setText(f"Set now: {model} · {device} · {compute}" + (" (the most accurate choice)." if best else
+                                  " (" + ("float16 is a little more accurate if your graphics card has the memory)." if device == "cuda"
+                                          and compute != "float16" else "large-v3 on CUDA is the most accurate).")))
 
     def _device_changed(self, device):
         current = self.compute.currentText() if hasattr(self, "compute") else ""
@@ -81,7 +99,8 @@ class AudioSettingsDialog(QDialog):
         self.compute.blockSignals(False)
 
     def values(self):
-        return {"whisper_model": self.model.currentText(),
+        return {"whisper_language": self.language.currentData(),
+                "whisper_model": self.model.currentText(),
                 "whisper_device": self.device.currentText(),
                 "whisper_compute_type": self.compute.currentText(),
                 "diarization_device": self.diarization_device.currentText(),

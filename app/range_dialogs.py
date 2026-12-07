@@ -456,7 +456,7 @@ class SplitLineDialog(QDialog):
             self.result_split = (k, parts); self.accept()
 
 
-SUGGEST_COLUMNS = ["Do", "Time", "Length", "Why", "Current transcript", "Listen", "Tried"]
+SUGGEST_COLUMNS = ["Do", "Time", "Length", "Why", "Current transcript", "Listen", "Checked"]   # v2.66: was Tried
 S_TICK, S_TIME, S_LEN, S_WHY, S_TEXT, S_PLAY, S_DONE = range(len(SUGGEST_COLUMNS))
 
 
@@ -464,14 +464,23 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
     """Likely problem spots (v2.31.1). Listen, then pick ranges to re-transcribe.
     chosen -> [(start, end), ...] (the ticked rows, or the selected row if none is ticked) or None.
 
-    compute(loose) -> ranges, so "More suggestions" can recompute. tried: set of (start, end) already re-run."""
+    compute(loose) -> ranges, so "More suggestions" can recompute. tried: set of (start, end) already re-run.
+    v2.66: checked: [(start, end, is_gap), ...] rows you marked checked before (kept with the transcript version by the
+    editor); a row re-transcribed (tried) counts as checked. checked_entries() and gap_counts() give them back."""
 
-    def __init__(self, compute, fmt_time, play=None, pause=None, tried=(), audio_checked=True, loose=False, parent=None):
+    def __init__(self, compute, fmt_time, play=None, pause=None, tried=(), audio_checked=True, loose=False, parent=None,
+                 checked=()):
         super().__init__(parent)
         from PySide6.QtGui import QKeySequence, QShortcut
         self.compute, self.fmt_time, self.play = compute, fmt_time, play
         self._init_playback(pause)
         self.tried = {(round(a, 1), round(b, 1)) for a, b in tried}
+        self.checked = {}   # v2.66: (start, end) -> is_gap
+        for entry in checked or ():
+            try:
+                self.checked[(round(float(entry[0]), 1), round(float(entry[1]), 1))] = bool(entry[2]) if len(entry) > 2 else True
+            except (TypeError, ValueError, IndexError):
+                continue
         self.chosen, self.ranges, self.ticked = None, [], set()
         self.setWindowTitle("Suggested ranges to re-transcribe")
         self.resize(1180, 640)
@@ -494,13 +503,18 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
         self.loose.setToolTip("Also lists gaps with only a little speech-level sound. Finds more, with more false alarms "
                               "(dice, laughter, music).")
         self.loose.toggled.connect(self._recompute)
-        self.hide_tried = QCheckBox("Hide ones I have tried"); self.hide_tried.toggled.connect(self._fill)
+        self.hide_tried = QCheckBox("Hide ones I have checked"); self.hide_tried.toggled.connect(self._fill)
+        self.hide_tried.setToolTip("Hide the rows ticked in the Checked column (rows you re-transcribed are ticked by themselves).")
         for w in (QLabel("Show"), self.reason, self.sort, self.loose, self.hide_tried):
             top.addWidget(w)
         top.addStretch(); layout.addLayout(top)
         self.table = QTableWidget(0, len(SUGGEST_COLUMNS))
         self.table.setHorizontalHeaderLabels(SUGGEST_COLUMNS)
         self.table.horizontalHeaderItem(S_TICK).setToolTip("Tick the ranges to re-transcribe together (the model is loaded once).")
+        self.table.horizontalHeaderItem(S_DONE).setToolTip("Tick when you have listened to a row and it is fine, or dealt with it. "
+                                                           "Rows you re-transcribed are ticked by themselves. Kept with this "
+                                                           "transcript version: the main window's Gaps checked column counts the "
+                                                           "gaps with sound ticked here.")
         header = self.table.horizontalHeader()
         for col in (S_TICK, S_TIME, S_LEN, S_WHY, S_PLAY, S_DONE):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
@@ -541,7 +555,7 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
     def _visible(self):
         want = self.reason.currentData()
         rows = [r for r in self.ranges if (not want or want in r["reasons"])
-                and not (self.hide_tried.isChecked() and self._key(r) in self.tried)]
+                and not (self.hide_tried.isChecked() and self._is_checked(r))]
         if self.sort.currentData() == "length":
             rows.sort(key=lambda r: r["start"] - r["end"])
         return rows
@@ -564,14 +578,28 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
                 text.setForeground(Qt.gray)
             self.table.setItem(i, S_TEXT, text)
             self.table.setCellWidget(i, S_PLAY, self._listen_button(i))
-            self.table.setItem(i, S_DONE, QTableWidgetItem("✓" if self._key(rng) in self.tried else ""))
+            done = QTableWidgetItem("re-transcribed" if self._key(rng) in self.tried else "")
+            done.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            done.setCheckState(Qt.Checked if self._is_checked(rng) else Qt.Unchecked)
+            self.table.setItem(i, S_DONE, done)
         self.table.blockSignals(False)
         self.table.resizeRowsToContents()
         if self.shown:
             self.table.selectRow(0)
         self._update_status()
 
+    def _is_checked(self, rng):
+        key = self._key(rng)
+        return key in self.checked or key in self.tried
+
     def _tick_changed(self, item):
+        if item.column() == S_DONE and 0 <= item.row() < len(self.shown):   # v2.66: the Checked column
+            rng = self.shown[item.row()]; key = self._key(rng)
+            if item.checkState() == Qt.Checked:
+                self.checked[key] = self._is_gap(rng)
+            else:
+                self.checked.pop(key, None); self.tried.discard(key)
+            self._update_status(); return
         if item.column() != S_TICK or not (0 <= item.row() < len(self.shown)):
             return
         key = self._key(self.shown[item.row()])
@@ -585,6 +613,26 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
             self.ticked.clear()
         self._fill()
 
+    @staticmethod
+    def _is_gap(rng):
+        from .range_suggest import GAP
+        return GAP in (rng.get("reasons") or [])
+
+    def checked_entries(self):
+        """v2.66: every row marked checked, listed now or not: [[start, end, is_gap], ...] (re-transcribed rows included)."""
+        out = dict(self.checked)
+        for r in self.ranges:
+            if self._key(r) in self.tried:
+                out[self._key(r)] = self._is_gap(r)
+            elif self._key(r) in out:
+                out[self._key(r)] = self._is_gap(r)
+        return [[a, b, gap] for (a, b), gap in sorted(out.items())]
+
+    def gap_counts(self):
+        """v2.66: (gaps with sound checked, gaps in all) for the main window's Gaps checked column."""
+        from .session_list import gap_counts
+        return gap_counts(self.ranges, self.checked_entries())
+
     def _update_status(self):
         counts = {}
         for r in self.ranges:
@@ -592,8 +640,10 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
                 counts[reason] = counts.get(reason, 0) + 1
         live = {self._key(r) for r in self.ranges}
         self.ticked &= live
+        done, total = self.gap_counts()
         self.status.setText(f"{len(self.shown)} of {len(self.ranges)} shown · {len(self.ticked)} ticked · "
-                            + (" · ".join(f"{n} {k.lower()}" for k, n in counts.items()) or "nothing found"))
+                            + (" · ".join(f"{n} {k.lower()}" for k, n in counts.items()) or "nothing found")
+                            + (f" · gaps checked: {done} of {total}" if total else ""))
         self.go.setText(f"Re-transcribe {len(self.ticked)} ticked…" if self.ticked else "Re-transcribe selected…")
         self.go.setEnabled(bool(self.shown))
 

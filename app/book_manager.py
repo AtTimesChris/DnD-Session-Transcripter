@@ -278,6 +278,8 @@ class BookManagerDialog(QDialog):
                       "; ".join(problems[s["id"]]) or "OK"]
             for c, v in enumerate(values):
                 item = QTableWidgetItem(str(v))
+                if c == C_FILE:   # v2.67: the file's name; the whole path when you point at it
+                    item.setText(Path(str(v)).name or str(v))
                 if c == C_CHECK and problems[s["id"]]:
                     item.setForeground(Qt.red if any(p.startswith(("file not", "the file", "a newer")) for p in problems[s["id"]]) else Qt.darkYellow)
                 if c == C_FILE:
@@ -290,7 +292,7 @@ class BookManagerDialog(QDialog):
                     elif level == "campaign":
                         f = item.font(); f.setBold(True); item.setFont(f)
                 self.table.setItem(r, c, item)
-        self.table.setColumnWidth(C_FILE, 380)
+        self.table.setColumnWidth(C_FILE, 260)
         self.table.resizeRowsToContents()
         flagged = sum(1 for p in problems.values() if p)
         text = f"{len(self.sources)} book(s) · {flagged} with something to check"

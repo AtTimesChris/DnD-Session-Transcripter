@@ -46,8 +46,10 @@ class TranscriptionWorker(QObject):
 
     def __init__(self, recording_id, audio_path, model_size="small", device="cpu",
                  compute_type="int8", context_prompt="", output_root="", hotwords="", vad_threshold=0.0,
-                 style_hint=True):
+                 style_hint=True, language="en"):
         super().__init__()
+        from .range_transcribe import run_language
+        self.language = run_language(language)   # v2.66: always told the language (the sessions are in English)
         self.recording_id = recording_id
         self.audio_path = audio_path
         self.model_size = model_size
@@ -132,6 +134,8 @@ class TranscriptionWorker(QObject):
                 # Skip stretches of silence when the model starts looping ("Gleam, Gleam, ...").
                 "hallucination_silence_threshold": 2.0,
             }
+            if self.language:   # v2.67: told the language (Audio settings → Language), no guessing from the opening
+                options["language"] = self.language
             if self.context_prompt.strip():
                 # Whisper only keeps the last ~223 prompt tokens, and with
                 # condition_on_previous_text=False the initial prompt only

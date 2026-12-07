@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.65
+# Local SessionKeeper — v2.67
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.65 (current)
+## v2.67 (current)
+
+Every Whisper run is told the language (English; Audio settings → Language). The selected session is a strip under the list, with the file's date offered as the played-on date. The editor has one transport bar, folding lower panels and a tools strip with live counts; the roll finder has a short list on the left and the selected roll's details and lines on the right, a taller timeline, and Possible rolls… for numbers it did not take. Correct names leaves ordinary words alone; Campaign names has three menus and Merge near-duplicates…. Details in CHANGELOG.md.
+
+## v2.66
+
+The main window shows where each session is: a short title (Rename session…), the day it was played, and three progress bars (speakers reviewed, gaps checked in Suggested ranges, rolls checked in the roll finder). A Selected session panel beside the list has the session's details and its buttons; the processing queue folds to one line while nothing runs. Re-transcribing a short stretch keeps the transcript's language, and closing the editor no longer stutters when nothing changed. Details in CHANGELOG.md.
+
+## v2.65
 
 Fixes from your screen tests (the Review duplicates crash, Booming Blade read as the weapon's attack, damage rows' Asked for, Pass / fail set on a folder row) and the Add roll window's new types: saving throw, concentration save (DC from the damage), death save, initiative order and extra damage such as Sneak Attack; Found is taken from the "found" line. Voiceprints are saved from your Reviewed lines when the editor closes (after one more speaker identification run per session). The roll finder gains search (Ctrl+F), go to a time (Ctrl+G, also in the editor), undo of your last change (Ctrl+Z), grouping rows, a progress bar, hidden columns, text size and a fold-away help; both windows reopen where you left them. New: 🔎 Search transcripts (Ctrl+Shift+F) finds words in every transcript of the campaign and opens the editor at the line. Before that, v2.64: Remove speaker…, Review duplicates…, Unknown speakers…, No rolls up to here and the session timeline. Details in CHANGELOG.md.
 

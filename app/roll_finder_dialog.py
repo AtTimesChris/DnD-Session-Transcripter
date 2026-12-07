@@ -127,7 +127,8 @@ class RollContext:
     copy_override(old_key, new_key, field) (optional, v2.52: keep a choice under its row's new key as well);
     apply_texts({edit_id: text}, speakers={edit_id: sid}) -> int; speakers() -> [(sid, label)];
     play(start, end); pause() -> bool; go_to(edit_id); edit_players() -> bool;
-    save_answers(answers) (optional, v2.54: the rows ticked ✓ Checked as an answers file; run_id names the version)."""
+    save_answers(answers) (optional, v2.54: the rows ticked ✓ Checked as an answers file; run_id names the version);
+    save_progress(pct, done, rows) (optional, v2.66: the "% checked" figure, kept for the main window when it closes)."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -186,7 +187,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         # v2.65: search the rows (Ctrl+F): words said, Who, Target / by, the note
         from PySide6.QtWidgets import QLineEdit
         self.search = QLineEdit(); self.search.setPlaceholderText("🔍 Search rows (Ctrl+F)"); self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(220)
+        self.search.setMaximumWidth(220); self.search.setMinimumWidth(140)   # v2.67: it was squeezed to a few letters
         self.search.setToolTip("Show only the rows whose words, Who, Target / by, kind or note contain this (folders are shown "
                                "open while you search). Esc or the × clears it.")
         self._search_timer = QTimer(self); self._search_timer.setSingleShot(True); self._search_timer.setInterval(250)
@@ -194,8 +195,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.search.textChanged.connect(self._search_timer.start)
         self.help_btn = QPushButton("ⓘ Help"); self.help_btn.setCheckable(True)
         self.help_btn.setToolTip("Show or hide the explanation and the keys (hidden gives the table more room; remembered).")
+        # v2.67: numbers the finder did not take, said soon after an ask, a declared attack or a turn hand-off
+        self.possible_btn = QPushButton("Possible rolls…"); self.possible_btn.clicked.connect(self._possible_rolls)
+        self.possible_btn.setToolTip("Lines with a number said soon after an ask for a roll, a declared attack or “your turn” that "
+                                     "the finder did not take as a roll, best guesses first. A adds one in Add roll (Who = the "
+                                     "line's speaker), D dismisses it (remembered).")
         for w in (QLabel("Show"), self.show_filter, self.kind, self.group, self.search, open_all, close_all, again, changes, players,
-                  summary, campaign, self.help_btn):
+                  summary, campaign, self.possible_btn, self.help_btn):
             top.addWidget(w)
         top.addStretch(); layout.addLayout(top)
         # v2.54: keyboard review and the Checked tick
@@ -224,7 +230,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         # v2.65: the explanation and the keys fold away behind ⓘ Help (remembered)
         from .window_state import get_value
         self._help_widgets = (intro, keys)
-        show_help = str(get_value("roll_finder/help", "true")).lower() != "false"
+        show_help = str(get_value("roll_finder/help_v267", "false")).lower() == "true"   # v2.67: folded by default (F1 shows the keys)
         self.help_btn.setChecked(show_help)
         for w in self._help_widgets:
             w.setVisible(show_help)
@@ -239,7 +245,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.timeline.fmt = lambda t: self.fmt_time(t)[:8]
         layout.addWidget(self.timeline)
 
-        split = QSplitter(Qt.Vertical)
+        # v2.67: two panes: the short list of rolls on the left; the selected roll's details and the lines around it on
+        # the right (the list keeps its folders per roll; ⇆ All columns shows every column in the list for editing)
+        split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False)
         self.table = QTableWidget(0, len(COLS)); self.table.setHorizontalHeaderLabels(COLS)
         h = self.table.horizontalHeader()
         for c in (C_TIME, C_ASKER):
@@ -251,7 +259,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             h.setSectionResizeMode(c, QHeaderView.Interactive)
         h.setSectionResizeMode(C_LINE, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(C_DONE, QHeaderView.ResizeToContents)
-        for c, w in ((C_NOTE, 260), (C_WHO, 160), (C_ADV, 120), (C_OUT, 90), (C_PLAY, 50), (C_USED, 150), (C_CHECK, 150),
+        for c, w in ((C_NOTE, 260), (C_WHO, 150), (C_ADV, 120), (C_OUT, 90), (C_PLAY, 50), (C_USED, 150), (C_CHECK, 140),
                      (C_TARGET, 150), (C_EFFECT, 110)):
             self.table.setColumnWidth(c, w)
         h.setSectionResizeMode(C_SAID, QHeaderView.Stretch)
@@ -274,9 +282,21 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.table.currentCellChanged.connect(lambda r, *_: self._show_context(r))
         self.table.itemChanged.connect(self._done_changed)   # v2.54: the ✓ Checked tick
         split.addWidget(self.table)
+        right = QSplitter(Qt.Vertical); right.setChildrenCollapsible(False)
+        self.details_box = QGroupBox("Selected roll"); dl = QVBoxLayout(self.details_box); dl.setContentsMargins(8, 4, 8, 6)
+        self.details = QLabel("Select a row."); self.details.setWordWrap(True); self.details.setTextFormat(Qt.RichText)
+        self.details.setAlignment(Qt.AlignTop | Qt.AlignLeft); self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dl.addWidget(self.details, 1)
+        self.all_cols_btn = QPushButton("⇆ All columns"); self.all_cols_btn.setCheckable(True)
+        self.all_cols_btn.setToolTip("Show every column in the list, to change Used, Target / by, Adv / Dis, Result or the note "
+                                     "there (the keys P, F, N, I, C, J, K work in the list either way). Press again for the short list.")
+        self.all_cols_btn.toggled.connect(self._all_columns)
+        drow = QHBoxLayout(); drow.addWidget(tone(QLabel("Change these in the list: ⇆ All columns, or right-click a row."), "dim"), 1)
+        drow.addWidget(self.all_cols_btn); dl.addLayout(drow)
+        right.addWidget(self.details_box)
 
-        box = QGroupBox("Lines around the selected row (correct the text or the speaker, then Apply). To split a line where "
-                        "people talk over each other: {Sam} Okay! | {Alex} Yay! | {Kit} Let's go.")
+        box = QGroupBox("Lines around the selected row (correct the text or speaker, then Apply)")   # v2.67: short title
+        box.setToolTip("To split a line where people talk over each other: {Sam} Okay! | {Alex} Yay! | {Kit} Let's go.")
         bl = QVBoxLayout(box)
         self.ctx_table = QTableWidget(0, 4); self.ctx_table.setHorizontalHeaderLabels(["Time", "Who", "Text", "Listen"])
         ch = self.ctx_table.horizontalHeader()
@@ -312,9 +332,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
         for w in (earlier, later, self.play_on, pause_btn, self.apply_btn, go):
             crow.addWidget(w)
         crow.addStretch(); bl.addLayout(crow)
-        split.addWidget(box)
-        split.setSizes([480, 260])
+        right.addWidget(box); right.setSizes([230, 420])
+        split.addWidget(right)
+        split.setStretchFactor(0, 3); split.setStretchFactor(1, 2); split.setSizes([800, 560])
         layout.addWidget(split, 1)
+        QShortcut(QKeySequence("F1"), self, activated=self._show_keys)   # v2.67: the keys, in a window of their own
+        QShortcut(QKeySequence("?"), self.table, activated=self._show_keys)
         QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self._toggle_current)
         # v2.54: keyboard review. Only while the table (or a list in it) has the focus; a list or line being typed in
         # takes its own letters first.
@@ -336,7 +359,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
         h.setToolTip("Right-click to hide or show columns. Drag a header to move it, its edge to resize it.")
         self._restore_view_prefs()
         self.status = QLabel(); layout.addWidget(self.status)
-        self.sheets = QLabel(); self.sheets.setWordWrap(True); tone(self.sheets, "dim"); layout.addWidget(self.sheets)
+        # v2.67: one warning chip instead of a grey paragraph; the full text in its tooltip, or click it
+        self.sheets = QPushButton(""); self.sheets.setFlat(True); tone(self.sheets, "warn"); self.sheets.hide()
+        self.sheets.clicked.connect(self._sheets_note)
+        srow = QHBoxLayout(); srow.addWidget(self.sheets); srow.addStretch(); layout.addLayout(srow)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
         self._edits = {}; self._speaker_edits = {}
         self._reload()
@@ -354,6 +380,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.overrides = dict(self._raw_overrides)
         self._old_of, self._aliased = {}, set()
         self.events, self.segments, self.taken = d["events"], d["segments"], d["taken"]
+        # v2.67: a transcript Reviewed (nearly) throughout: its Reviewed speakers are trusted for Who
+        segs = [x for x in self.segments if str(x.get("text") or "").strip()]
+        self._reviewed_starts = {round(float(x.get("start") or 0), 2) for x in segs if x.get("speaker_confirmed")}
+        self._mostly_reviewed = bool(segs) and len(self._reviewed_starts) >= 0.95 * len(segs)
         from . import roll_finder as rf_mod
         rf_mod.EXTRA_TYPES[:] = self._roll_types()   # v2.63: your own roll types, offered in Asked for too
         self.events = sorted(list(self.events) + self._added_events(), key=lambda e: e["start"])
@@ -631,6 +661,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
         reader_is_player = bool(reader) and role(reader) != "DM"
         if r.get("about_other") and reader_is_player and not r.get("named"):
             return "", "", f"{who(reader)} said this about someone else's damage: set Who"
+        # v2.67: on a transcript you have Reviewed (nearly) throughout, a player's own number line is theirs: the
+        # Reviewed speaker wins over the guesses below (a target said, another player reading out for the one asked)
+        if (reader_is_player and not r.get("named") and r.get("kind") != "damage" and getattr(self, "_mostly_reviewed", False)
+                and round(float(r.get("start") or -1), 2) in getattr(self, "_reviewed_starts", set())):
+            return reader, "", note
         if r.get("named"):
             if reader_is_player and self._person(reader) != r["named"]:
                 note = note or f"said by {who(reader)}"
@@ -1598,7 +1633,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if rows:
             self.table.setCurrentCell(target, C_TIME)
         self.table.blockSignals(False)
-        self.table.resizeRowsToContents()
+        self._fit_rows()
         if rows:
             self.table.scrollToItem(self.table.item(target, C_TIME), QAbstractItemView.PositionAtCenter)
             self._show_context(target)
@@ -1619,7 +1654,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         text = " · ".join(notes)
         if missing:
             text += ("\n" if text else "") + "No character set for: " + ", ".join(missing) + " (Players and characters…)."
-        self.sheets.setText(text)
+        n_notes = len(notes) + (1 if missing else 0)
+        self.sheets.setText(f"⚠ Character sheets: {n_notes} note(s) to check" if n_notes else "")
+        self.sheets.setToolTip(text); self.sheets.setVisible(bool(n_notes))
 
     def _row_widgets(self, i, x):
         """The lists and buttons of one row (v2.59: made only when the row is shown; a row folded under its roll
@@ -1922,7 +1959,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         key = self.shown[r]["key"]
         self._expanded.symmetric_difference_update({key})
         self._apply_groups()
-        self.table.resizeRowsToContents()
+        self._fit_rows()
 
     def _expand_all(self, on):
         self._expanded = set(self._children) if on else set()
@@ -1946,8 +1983,99 @@ class RollFinderDialog(QDialog, _RowPlayback):
         from PySide6.QtCore import QTimer
         if not hasattr(self, "_row_timer"):
             self._row_timer = QTimer(self); self._row_timer.setSingleShot(True); self._row_timer.setInterval(120)
-            self._row_timer.timeout.connect(lambda: (self.table.resizeRowsToContents(), self.ctx_table.resizeRowsToContents()))
+            self._row_timer.timeout.connect(lambda: (self._fit_rows(), self.ctx_table.resizeRowsToContents()))
         self._row_timer.start()
+
+    def _fit_rows(self):
+        """v2.67: rows sized to their text, but never taller than about four lines (a narrow window made rows very tall)."""
+        self.table.resizeRowsToContents()
+        cap = max(48, 4 * self.table.fontMetrics().lineSpacing() + 10)
+        for r in range(self.table.rowCount()):
+            if self.table.rowHeight(r) > cap:
+                self.table.setRowHeight(r, cap)
+
+    def _all_columns(self, on):
+        """v2.67: every column in the list (to edit the detail columns there), or the short list."""
+        from .window_state import set_value
+        for c in range(self.table.columnCount()):
+            self.table.setColumnHidden(c, False if on else c in self._compact_hidden)
+        set_value("roll_finder/all_columns", "true" if on else "false")
+        self._fit_rows()
+
+    def _show_details(self, i):
+        """v2.67: the selected roll's details on the right, read from its row in the list."""
+        if not hasattr(self, "details"):
+            return
+        if not (0 <= i < self.table.rowCount()):
+            self.details.setText("Select a row."); return
+        import html as _html
+        parts = []
+        for c in (C_SAID, C_CHECK, C_WHO, C_READ, C_OUT, C_USED, C_SHEET, C_NOTE, C_TARGET, C_ADV, C_EFFECT, C_ASKER, C_LINE):
+            w = self.table.cellWidget(i, c)
+            text = ""
+            if w is not None and hasattr(w, "currentText"):
+                text = w.currentText()
+            elif w is not None and hasattr(w, "text"):
+                text = w.text()
+            elif self.table.item(i, c) is not None:
+                text = self.table.item(i, c).text()
+            text = " ".join(str(text or "").split())
+            if text and text not in ("?", "—"):
+                parts.append(f"<b>{_html.escape(COLS[c])}:</b> {_html.escape(text)}")
+        when = self.table.item(i, C_TIME).text() if self.table.item(i, C_TIME) else ""
+        try:
+            if hasattr(self, "timeline") and 0 <= i < len(getattr(self, "shown", [])):
+                self.timeline.current = float(self.shown[i]["start"]); self.timeline.update()
+        except (TypeError, ValueError, KeyError):
+            pass
+        self.details.setText(f"<b>{_html.escape(when.strip())}</b><br>" + "<br>".join(parts))
+
+    # ---- v2.67: Possible rolls ----
+    def _possible_list(self):
+        from .possible_rolls import possible_rolls
+        taken = [float(x["start"]) for x in getattr(self, "all_rows", [])]
+        for e in getattr(self, "events", []):
+            taken += [float(r["start"]) for r in e.get("results", []) if r.get("start") is not None]
+            if e.get("start") is not None:
+                taken.append(float(e["start"]))
+        dm = {s.get("speaker_id") for s in getattr(self, "segments", []) if s.get("speaker_id") and self.ctx.role(s["speaker_id"]) == "DM"}
+        dismissed = {k for (k, f), v in self.ctx.overrides().items() if f == "possible_dismissed" and v}
+        return possible_rolls(getattr(self, "segments", []), taken, dm, dismissed)
+
+    def _possible_rolls(self):
+        open_one = getattr(self, "_possible_win", None)
+        try:
+            if open_one is not None and open_one.isVisible():
+                open_one.refill(); open_one.raise_(); open_one.activateWindow(); return open_one
+        except RuntimeError:
+            pass
+        win = PossibleRollsDialog(self); win.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._possible_win = win; win.show()
+        return win
+
+    def _accept_possible(self, cand):
+        seg = next((s for s in getattr(self, "segments", []) if s.get("_edit_id") == cand.get("edit_id")), None)
+        if seg is None:
+            from .notices import notify
+            notify("That line is no longer in the transcript.", self); return
+        self._add_roll(seg)
+
+    def _dismiss_possible(self, cand):
+        self._set_choice(cand["key"], "possible_dismissed", "1")
+
+    def _sheets_note(self):
+        from .notices import notify
+        if self.sheets.toolTip():
+            notify(self.sheets.toolTip(), self)
+
+    def _show_keys(self):
+        """v2.67: the explanation and the keys in a window of their own (F1 or ?)."""
+        box = QMessageBox(self); box.setWindowTitle("Roll finder: keys and help")
+        box.setText(KEYS_HELP + "\n\nSpace plays or pauses · Ctrl+F search rows · Ctrl+G go to a time · Ctrl+Z undo your last "
+                    "choice · Ctrl+= / Ctrl+- text size · F1 or ? this window.\n\nSelect a row to see its details and the lines "
+                    "around it on the right; correct a misheard line there and press Apply changes.")
+        box.setWindowModality(Qt.NonModal); box.show()
+        self._keys_box = box
 
     def changeEvent(self, event):
         """v2.45: coming back to this window after editing the transcript finds the rolls again (keeping your place)."""
@@ -2832,6 +2960,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 pct = int(round(100 * covered_total(covered) / length))
                 text += f" · {pct}% of the session checked"
             self.progress.setText(text)
+            self._progress_figures = (pct, done, len(top))   # v2.66: saved when the window closes, for the main window
             if hasattr(self, "progress_bar"):   # v2.65: the same share as a bar, and in the window title
                 self.progress_bar.setValue(max(0, min(100, pct)))
             name = getattr(self.ctx, "session_name", "") or ""
@@ -2921,6 +3050,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._show_context(self.table.currentRow(), keep=True)
 
     def _show_context(self, i, keep=False):
+        self._show_details(i)   # v2.67
         if not keep:
             self._go_from = "table"
         if not keep or getattr(self, "_ctx_row", None) != i:
@@ -3146,7 +3276,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         from .window_state import set_value
         for w in self._help_widgets:
             w.setVisible(on)
-        set_value("roll_finder/help", "true" if on else "false")
+        set_value("roll_finder/help_v267", "true" if on else "false")
 
     def _restore_view_prefs(self):
         from .window_state import get_value
@@ -3157,10 +3287,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._base_point = self.table.font().pointSizeF() or 9.0
         if self._font_step:
             self._text_size(None)
-        hidden = str(get_value("roll_finder/hidden_columns", "") or "")
-        for c in (int(v) for v in hidden.split(",") if v.strip().isdigit()):
-            if 0 <= c < self.table.columnCount():
-                self.table.setColumnHidden(c, True)
+        # v2.67: the short list by default (Time, ✓, Asked for, Who, Read as, Pass / fail); the rest are on the right
+        default = ",".join(str(c) for c in (C_ASKER, C_SAID, C_SHEET, C_NOTE, C_ADV, C_PLAY, C_USED, C_LINE, C_TARGET, C_EFFECT))
+        hidden = str(get_value("roll_finder/hidden_columns_v267", default) or "")
+        self._compact_hidden = {c for c in (int(v) for v in hidden.split(",") if v.strip().isdigit()) if 0 <= c < self.table.columnCount()}
+        for c in self._compact_hidden:
+            self.table.setColumnHidden(c, True)
+        if str(get_value("roll_finder/all_columns", "false")).lower() == "true" and hasattr(self, "all_cols_btn"):
+            self.all_cols_btn.setChecked(True)
 
     def _text_size(self, step):
         """Ctrl+= bigger, Ctrl+- smaller, Ctrl+0 back to normal (both tables; remembered)."""
@@ -3171,7 +3305,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._font_step = max(-3, min(8, self._font_step + step))
         for t in (self.table, self.ctx_table):
             f = t.font(); f.setPointSizeF(max(6.0, self._base_point + self._font_step)); t.setFont(f)
-        self.table.resizeRowsToContents(); self.ctx_table.resizeRowsToContents()
+        self._fit_rows(); self.ctx_table.resizeRowsToContents()
         set_value("roll_finder/text_size", self._font_step)
 
     def _header_menu(self, pos):
@@ -3195,7 +3329,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 self.table.setColumnHidden(c, False)
         elif chosen in acts:
             self.table.setColumnHidden(acts[chosen], not chosen.isChecked())
-        set_value("roll_finder/hidden_columns", ",".join(str(c) for c in range(self.table.columnCount()) if self.table.isColumnHidden(c)))
+        self._compact_hidden = {c for c in range(self.table.columnCount()) if self.table.isColumnHidden(c)}
+        set_value("roll_finder/hidden_columns_v267", ",".join(str(c) for c in sorted(self._compact_hidden)))
 
     def _go_to_time_ask(self):
         """Ctrl+G: type a time (1:22:14, 82:14 or 4934 seconds): the row nearest to it is selected."""
@@ -3248,7 +3383,89 @@ class RollFinderDialog(QDialog, _RowPlayback):
         except Exception:
             pass
         self._save_log()
+        # v2.66: the "% checked" figure for the main window's Rolls checked column
+        figures = getattr(self, "_progress_figures", None)
+        if figures is not None and callable(getattr(self.ctx, "save_progress", None)):
+            try:
+                self.ctx.save_progress(*figures)
+            except Exception:
+                pass
         super().done(result)
+
+
+class PossibleRollsDialog(QDialog):
+    """v2.67: the possible rolls, best first, greyed until you act: A (or Add roll…) opens Add roll on the line, D (or
+    Dismiss) hides it for good (Your changes… can undo a dismissal)."""
+
+    def __init__(self, finder):
+        super().__init__(finder)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self.finder = finder
+        self.setWindowTitle("Possible rolls"); self.resize(900, 520)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Numbers said soon after an ask for a roll, a declared attack or a turn hand-off that the roll finder did "
+                       "not take as a roll. Nothing is added by itself. A: add it in Add roll (Who = the line's speaker). "
+                       "D: dismiss it (remembered). Space or ▶ plays the line.")
+        intro.setWordWrap(True); tone(intro, "dim"); lay.addWidget(intro)
+        self.table = QTableWidget(0, 5); self.table.setHorizontalHeaderLabels(["Time", "Who", "Number", "Line", "Why"])
+        h = self.table.horizontalHeader()
+        for c in (0, 1, 2):
+            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(3, QHeaderView.Stretch); h.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        self.add_btn = QPushButton("Add roll… (A)"); self.add_btn.clicked.connect(self.accept_current)
+        self.dismiss_btn = QPushButton("Dismiss (D)"); self.dismiss_btn.clicked.connect(self.dismiss_current)
+        play = QPushButton("▶ Play (Space)"); play.clicked.connect(self.play_current)
+        self.count = QLabel()
+        for w in (self.add_btn, self.dismiss_btn, play, self.count):
+            row.addWidget(w)
+        row.addStretch(); lay.addLayout(row)
+        for key, fn in (("A", self.accept_current), ("D", self.dismiss_current), ("Space", self.play_current)):
+            QShortcut(QKeySequence(key), self.table, activated=fn)
+        self.table.cellDoubleClicked.connect(lambda *_: self.accept_current())
+        self.refill()
+        from .window_state import remember; remember(self)
+        from .notices import attach; attach(self)
+
+    def refill(self):
+        keep = self.table.currentRow()
+        self.items = self.finder._possible_list()
+        self.table.setRowCount(len(self.items))
+        from PySide6.QtGui import QColor
+        grey = QColor("#8b949e")
+        for i, c in enumerate(self.items):
+            who = self.finder.ctx.who(c["speaker_id"]) if c["speaker_id"] else ""
+            vals = [self.finder.fmt_time(c["start"])[:8], who + (" ✓" if c["reviewed"] else ""), str(c["number"]), c["text"], c["why"]]
+            for k, v in enumerate(vals):
+                it = QTableWidgetItem(v); it.setForeground(grey); self.table.setItem(i, k, it)
+            self.table.item(i, 1).setToolTip("✓ = the line's speaker is ticked Reviewed" if c["reviewed"] else "")
+        self.table.resizeRowsToContents()
+        if self.items:
+            self.table.selectRow(min(max(keep, 0), len(self.items) - 1))
+        self.count.setText(f"{len(self.items)} possible roll(s)")
+
+    def _current(self):
+        r = self.table.currentRow()
+        return self.items[r] if 0 <= r < len(self.items) else None
+
+    def accept_current(self):
+        c = self._current()
+        if c:
+            self.finder._accept_possible(c)
+            QTimer.singleShot(300, self.refill)
+
+    def dismiss_current(self):
+        c = self._current()
+        if c:
+            self.finder._dismiss_possible(c); self.refill()
+
+    def play_current(self):
+        c = self._current()
+        if c and self.finder.play:
+            self.finder.play(c["start"], c["end"])
 
 
 # v2.50.5: long titles on two lines ("\n"), so the columns are only as wide as their numbers need

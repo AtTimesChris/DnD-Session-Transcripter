@@ -33,10 +33,25 @@ def read_clip(wav_path, start, end):
     return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0, first / SAMPLE_RATE
 
 
-def whisper_options(vad_threshold=0.4, beam_size=5, style_hint=True, supports_hotwords=True):
-    """The options a full transcription uses (v2.29.1), with the retry's own speech threshold and beam size."""
+DETECT = "detect"   # v2.67: Audio settings → Language: Detect (Whisper guesses; not recommended)
+
+
+def run_language(language):
+    """v2.66 / v2.67: the language every Whisper run is told: Audio settings → Language (English by default). "detect"
+    -> None (Whisper guesses from the audio; a short clip could come back in German). Anything unreadable -> "en"."""
+    code = str(language or "").strip().lower()
+    if code in (DETECT, "auto"):
+        return None
+    return code if code.isalpha() and 2 <= len(code) <= 3 else "en"
+
+
+def whisper_options(vad_threshold=0.4, beam_size=5, style_hint=True, supports_hotwords=True, language="en"):
+    """The options a full transcription uses (v2.29.1), with the retry's own speech threshold and beam size.
+    v2.66: with the language fixed (see run_language)."""
     options = {"beam_size": int(beam_size), "vad_filter": True, "word_timestamps": True,
                "condition_on_previous_text": False, "hallucination_silence_threshold": 2.0}
+    if run_language(language):
+        options["language"] = run_language(language)
     if vad_threshold and float(vad_threshold) > 0:
         options["vad_parameters"] = {"threshold": float(vad_threshold)}
     if supports_hotwords:
@@ -125,11 +140,12 @@ class RangeTranscriptionWorker(QObject):
 
     def __init__(self, recording_id, audio_path, output_root, start, end, model_size="large-v3",
                  device="cuda", compute_type="int8_float16", vad_threshold=0.4, beam_size=5, style_hint=True, clips=None,
-                 variants=None, names_prompt=""):
+                 variants=None, names_prompt="", language="en"):
         """clips (v2.31.3): several (start, end) stretches to run with one model load; otherwise start/end.
         variants (v2.45): run the first clip once per variant (ALTERNATIVES) instead; names_prompt is the
         campaign's names for a variant that asks for them."""
         self.variants, self.names_prompt = variants, names_prompt or ""
+        self.language = run_language(language)   # v2.66
         super().__init__()
         self.recording_id, self.audio_path, self.output_root = recording_id, audio_path, output_root
         self.start, self.end = float(start), float(end)
@@ -153,7 +169,7 @@ class RangeTranscriptionWorker(QObject):
                 versions.append(self._run_pieces(model, samples, offset, var, label))
                 continue
             options = whisper_options(var.get("vad_threshold", self.vad_threshold), var.get("beam_size", self.beam_size),
-                                      var.get("style_hint", self.style_hint), supports)
+                                      var.get("style_hint", self.style_hint), supports, self.language)
             options.update(var.get("options") or {})
             if var.get("names_prompt") and self.names_prompt:
                 options["initial_prompt"] = self.names_prompt[-1500:]
@@ -187,7 +203,8 @@ class RangeTranscriptionWorker(QObject):
             self.progress.emit(f"{label}… piece {k} of {len(windows)}")
             chunk = samples[int(a * SAMPLE_RATE):int(b * SAMPLE_RATE)]
             segs, _info = model.transcribe(chunk, beam_size=var.get("beam_size", 5), vad_filter=False, word_timestamps=False,
-                                           condition_on_previous_text=False, **(var.get("options") or {}))
+                                           condition_on_previous_text=False, **({"language": self.language} if self.language else {}),
+                                           **(var.get("options") or {}))
             text = " ".join(s.text.strip() for s in segs).strip()
             if text:
                 pieces.append({"start": round(offset + a, 3), "end": round(offset + b, 3), "text": text, "words": []})
@@ -226,7 +243,7 @@ class RangeTranscriptionWorker(QObject):
             if self.variants:
                 self._run_variants(model, clips[0], supports, started)
                 return
-            options = whisper_options(self.vad_threshold, self.beam_size, self.style_hint, supports)
+            options = whisper_options(self.vad_threshold, self.beam_size, self.style_hint, supports, self.language)
             all_segments, per_clip = [], []
             for n, (samples, offset, a, b) in enumerate(clips, 1):
                 label = "Transcribing the range" + (f" {n} of {len(clips)}" if len(clips) > 1 else "")
@@ -245,7 +262,7 @@ class RangeTranscriptionWorker(QObject):
                 all_segments.extend(shifted)
             settings = {"model_name": self.model_size, "device": self.device, "compute_type": self.compute_type,
                         "vad_threshold": self.vad_threshold or 0.5, "beam_size": self.beam_size,
-                        "style_hint_used": "hotwords" in options, "range_start": self.start, "range_end": self.end,
+                        "style_hint_used": "hotwords" in options, "language": self.language, "range_start": self.start, "range_end": self.end,
                         "seconds": round(time.monotonic() - started, 1)}
             self.finished.emit(json.dumps({"segments": all_segments, "clips": per_clip, "settings": settings}, ensure_ascii=False))
         except Exception as exc:

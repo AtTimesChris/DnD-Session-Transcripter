@@ -25,10 +25,22 @@ from .campaign_dictionary import CampaignDictionaryDialog
 from .background import run_blocking_in_thread
 import json, re
 from .theme import tone   # v2.46.1: shared colours
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtGui import QColor
+
+
+def QColorGrey():
+    return QColor("#8b949e")
 from datetime import datetime
+from .session_list import (shown_title, default_title, format_day, parse_day, speakers_progress, gaps_progress, rolls_progress,
+                           ROLL_PROGRESS_KEY, GAP_PROGRESS_KEY, VOICEPRINT_SIG_KEY, review_signature, share)
 
 RECORDING_ID_ROLE = Qt.UserRole
-PROGRESS_COL = 8   # v2.47: shown second (moved in the header only)
+# v2.66: the session list. Progress, Status, Speaker review and Voice samples became three progress bars.
+RECORDING_COLUMNS = ["Session", "Played on", "Transcription", "Speakers reviewed", "Gaps checked", "Rolls checked", "Size",
+                     "Imported", "Error"]
+COL_TITLE, COL_PLAYED, COL_VERSION, COL_SPEAKERS, COL_GAPS, COL_ROLLS, COL_SIZE, COL_IMPORTED, COL_ERROR = range(len(RECORDING_COLUMNS))
+BAR_COLUMNS = (COL_SPEAKERS, COL_GAPS, COL_ROLLS)
 
 class MainWindow(QMainWindow):
     def __init__(self, db, config, logger):
@@ -140,6 +152,10 @@ class MainWindow(QMainWindow):
             menu.aboutToShow.connect(self._sync_action_states)
 
     def _fill_recording_menu(self, m, add):
+        add(m, "Rename session…", self.rename_selected_session, tip="Give the selected session a title of its own (the file name "
+            "stays as it is). Leave the title empty to make it from the file name again.")
+        add(m, "Set played-on date…", self.set_selected_played_on, tip="The day the selected session was played at the table.")
+        m.addSeparator()
         add(m, "🎙 Transcribe", lambda: self.process_selected("transcribe"), self.queue_transcribe_btn)
         add(m, "🗣 Identify / re-check speakers (newest version)", lambda: self.process_selected("diarize"), self.queue_diarize_btn)
         add(m, "🎙 + 🗣 Both", lambda: self.process_selected("both"), self.queue_both_btn)
@@ -418,8 +434,8 @@ class MainWindow(QMainWindow):
         self._toolbar = toolbar; self._group = group
         toolbar.addWidget(group("Recordings", self.import_btn, self.audio_settings_btn))
         # the "Process selected" group is added once the queue buttons exist (below)
-        toolbar.addWidget(group("Transcript", self.view_transcript_btn, self.compare_versions_btn, self.search_transcripts_btn))
-        toolbar.addWidget(group("Campaign knowledge", self.books_btn, self.export_btn))
+        # v2.66: Edit transcript and Compare versions are on the Selected session panel beside the list
+        toolbar.addWidget(group("Campaign knowledge", self.search_transcripts_btn, self.books_btn, self.export_btn))
         toolbar.addStretch()
         right_layout.addLayout(toolbar)
         # Buttons that moved to the menus stay as (hidden) objects: their greyed-out state is still worked out the same
@@ -430,14 +446,16 @@ class MainWindow(QMainWindow):
                   self.reference_btn, self.scan_vault_btn, self.move_up_btn, self.move_down_btn, self.sort_name_btn, self.delete_recording_btn):
             b.setParent(self._hidden_buttons)
 
-        self.recording_table = QTableWidget(0, 9)
-        self.recording_table.setHorizontalHeaderLabels(["Recording", "Size", "Imported", "Status", "Transcription", "Speaker review", "Voice samples", "Error", "Progress"])
+        self.recording_table = QTableWidget(0, len(RECORDING_COLUMNS))
+        self.recording_table.setHorizontalHeaderLabels(RECORDING_COLUMNS)
         self._setup_resizable_columns(self.recording_table, "recordings")
-        # v2.47: Progress is the last column in the data but shown second, so nothing that reads the other columns moves
-        self.recording_table.horizontalHeader().moveSection(PROGRESS_COL, 1)
-        self.recording_table.horizontalHeaderItem(PROGRESS_COL).setToolTip(
-            "Where each recording is: transcribed, speakers identified, how much you have reviewed, and the next step. "
-            "For the transcript version the ◀ ▶ arrows show.")
+        for col, tip in ((COL_TITLE, "The session's title (right-click → Rename session…). The file name is in the tooltip."),
+                         (COL_PLAYED, "The day the session was played (right-click → Set played-on date…)."),
+                         (COL_VERSION, "Which transcript version the bars show: ◀ ▶ step through the versions."),
+                         (COL_SPEAKERS, "Lines ticked Reviewed out of all lines, in the version shown. Voice samples are in the tooltip."),
+                         (COL_GAPS, "Gaps with sound marked checked in Suggested ranges, out of all of them (as it was last closed)."),
+                         (COL_ROLLS, "The roll finder's own “% checked” when it was last closed. “not opened” until then.")):
+            self.recording_table.horizontalHeaderItem(col).setToolTip(tip)
         self.recording_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.recording_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.recording_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -445,11 +463,14 @@ class MainWindow(QMainWindow):
         self.recording_table.customContextMenuRequested.connect(self._recording_context_menu)
         self.recording_table.doubleClicked.connect(lambda *_: self.view_selected_transcript() if self.view_transcript_btn.isEnabled() else None)
         self.recording_table.viewport().installEventFilter(self); self.recording_table.installEventFilter(self)   # v2.50: click empty space / Esc clears the selection
-        right_layout.addWidget(QLabel("RECORDINGS"))
+        right_layout.addWidget(QLabel("SESSIONS"))
         # v2.47: what to do first, while there is nothing in the list
         self.empty_hint = tone(QLabel(""), "info"); self.empty_hint.setWordWrap(True)
         right_layout.addWidget(self.empty_hint)
+        # v2.67: the list, then the selected session's details and buttons in a strip under it (a side panel cut the
+        # list's columns off)
         right_layout.addWidget(self.recording_table, 1)
+        right_layout.addWidget(self._build_session_panel())
         self.setAcceptDrops(True)   # v2.47: drop audio files on the window to import them
 
         self.queue_summary = QLabel("Processing queue: 0 queued · 0 running · 0 failed")
@@ -472,6 +493,12 @@ class MainWindow(QMainWindow):
         self.clear_queue_btn.setToolTip("Remove every queued, finished and failed entry from the queue list (asks first). A running task is kept; recordings and transcripts are not touched.")
         self.clear_queue_btn.clicked.connect(self.clear_job_queue)
         queue_header = QHBoxLayout()
+        # v2.66: the queue folds to this one line while nothing is queued or running, and opens when a task starts
+        self.queue_toggle = QToolButton(); self.queue_toggle.setAutoRaise(True); self.queue_toggle.setText("▾")
+        self.queue_toggle.setToolTip("Show or hide the processing queue. It folds by itself while nothing is queued or running, "
+                                     "and opens when a task starts.")
+        self.queue_toggle.clicked.connect(self._toggle_queue_panel)
+        queue_header.addWidget(self.queue_toggle)
         queue_header.addWidget(QLabel("PROCESSING QUEUE"))
         queue_header.addWidget(self.queue_summary, 1)
         queue_header.addWidget(self.clear_completed_jobs_btn)
@@ -540,6 +567,9 @@ class MainWindow(QMainWindow):
         # tooltip showed it (v2.31.3 fix).
         right.handle(1).setToolTip("Drag this bar to give Recordings or the processing queue more room.")
         right_top.setMinimumHeight(180); right_bottom.setMinimumHeight(130)
+        self._right_split, self._queue_panel = right, right_bottom
+        self._queue_body = (self.progress_label, self.progress_bar, self.jobs_table)
+        self._queue_folded, self._queue_user_open, self._queue_open_sizes = False, False, [560, 220]
         splitter.addWidget(right)
         splitter.setSizes([300, 900])
 
@@ -699,26 +729,64 @@ class MainWindow(QMainWindow):
         return box
 
     def _apply_stats_row(self, r, rec_id):
+        """v2.66: the version picker and the three progress bars of one row, for the version the ◀ ▶ arrows show."""
         runs = self._run_stats.get(rec_id, [])
         pos = min(self._stats_pos.get(rec_id, 0), max(len(runs) - 1, 0))
         self._stats_pos[rec_id] = pos
-        review_label = sample_label = "—"; cell = "—"; tip = "No transcription yet"
-        if runs:
-            run = runs[pos]; total, reviewed, samples = run["segments"], run["reviewed"], run["samples"]
-            if total:
-                review_label = f"{reviewed/total*100:.0f}% ({reviewed}/{total})"; sample_label = f"{samples/total*100:.0f}% ({samples}/{total})"
+        run = runs[pos] if runs else None
+        cell, tip = "—", "No transcription yet"
+        if run:
             cell = f"{pos+1}/{len(runs)}" + (" newest" if pos == 0 else "")
-            tip = f"Transcription {pos+1} of {len(runs)} · {run['model']} · {run['created_at'][:16].replace('T', ' ')}\nUse the arrows to show the stats of another transcription."
-        widget = self.recording_table.cellWidget(r, 4)
+            tip = (f"Transcription {pos+1} of {len(runs)} · {run['model']} · {self._when(run['created_at'])}\n"
+                   "Use the arrows to show the bars of another transcription.")
+        widget = self.recording_table.cellWidget(r, COL_VERSION)
         if widget is not None:
             widget.label.setText(cell); widget.setToolTip(tip)
-        for col, text in ((5, review_label), (6, sample_label)):
-            item = self.recording_table.item(r, col)
-            if item is not None: item.setText(text); item.setToolTip(tip)
-        item = self.recording_table.item(r, PROGRESS_COL)   # v2.47
+        pct, text, why = speakers_progress(run)
+        if run and run["segments"]:   # v2.66: the voice samples figures moved here from their own column
+            samples = run["samples"]
+            why += f"\nVoice samples: {share(samples, run['segments'])}% ({samples}/{run['segments']} lines)."
+            why += "\n" + self._progress_text(run)[1]
+        meta = getattr(self, "_run_meta", {})
+        gaps = gaps_progress(meta.get(GAP_PROGRESS_KEY.format(run["id"]))) if run else (None, "—", "Not transcribed yet.")
+        rolls = rolls_progress(meta.get(ROLL_PROGRESS_KEY.format(run["id"]))) if run else (None, "—", "Not transcribed yet.")
+        for col, (p, t, w) in ((COL_SPEAKERS, (pct, text, why)), (COL_GAPS, gaps), (COL_ROLLS, rolls)):
+            self._set_bar(r, col, p, t, w)
+
+    @staticmethod
+    def _when(stamp):
+        """v2.66: "2026-10-31T14:05:00" -> "31 Oct 2026 14:05"."""
+        text = str(stamp or "")
+        day = format_day(text)
+        clock = text[11:16] if len(text) >= 16 and text[10] in "T " else ""
+        return (day + (f" {clock}" if clock else "")) if day else text[:16]
+
+    def _bar_cell(self):
+        """v2.66: a progress bar in a cell. Clicks and the tooltip go to the table under it, so selecting a row and
+        double-clicking to open the editor work on the bars as anywhere else in the row."""
+        bar = QProgressBar(); bar.setRange(0, 100); bar.setTextVisible(True); bar.setAlignment(Qt.AlignCenter)
+        bar.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        bar.setMaximumHeight(18); bar.setMinimumWidth(90)
+        holder = QWidget(); lay = QHBoxLayout(holder); lay.setContentsMargins(3, 2, 3, 2); lay.addWidget(bar)
+        holder.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        holder.bar = bar
+        return holder
+
+    def _set_bar(self, r, col, pct, text, tip):
+        holder = self.recording_table.cellWidget(r, col)
+        item = self.recording_table.item(r, col)
         if item is not None:
-            text, why = self._progress_text(runs[pos] if runs else None)
-            item.setText(text); item.setToolTip(why)
+            item.setText(""); item.setToolTip(tip); item.setData(Qt.UserRole + 1, -1 if pct is None else pct)
+        if holder is None:
+            return
+        bar = holder.bar
+        bar.setValue(0 if pct is None else pct)
+        bar.setFormat(text)   # no %p / %v / %m in these texts, so a "%" shows as it is
+        bar.setEnabled(pct is not None)   # greyed: "not opened", not transcribed
+        # half-clear fill so the figure stays readable on light and dark themes; green when all done
+        fill = "rgba(35,134,54,150)" if pct == 100 else "rgba(88,166,255,110)"
+        bar.setStyleSheet("QProgressBar { border: 1px solid #8b949e; border-radius: 3px; text-align: center; }"
+                          f"QProgressBar::chunk {{ background: {fill}; border-radius: 2px; }}")
 
     def _step_stats(self, rec_id, direction):
         runs = self._run_stats.get(rec_id, [])
@@ -728,6 +796,7 @@ class MainWindow(QMainWindow):
             item = self.recording_table.item(r, 0)
             if item is not None and item.data(RECORDING_ID_ROLE) == rec_id:
                 self._apply_stats_row(r, rec_id); break
+        self._update_session_panel()
 
     def refresh_recordings(self):
         # v2.31.2: the list is rebuilt from scratch, so remember which recordings were selected (by id,
@@ -748,28 +817,251 @@ class MainWindow(QMainWindow):
         self._update_recording_queue_controls()
 
     def _rebuild_recordings(self):
-        self._run_stats = {}; self._stats_pos = getattr(self, "_stats_pos", {})
+        self._run_stats = {}; self._stats_pos = getattr(self, "_stats_pos", {}); self._run_meta = {}
         self.recording_table.setRowCount(0)
         if not self.current_campaign_id:
             self._update_empty_hint()
             return
-        for row in self.db.recordings(self.current_campaign_id):
+        recs = self.db.recordings(self.current_campaign_id)
+        for row in recs:
+            self._run_stats[row["id"]] = self.db.run_stats_list(row["id"])
+        # v2.66: the gaps and rolls figures are saved when Suggested ranges / the roll finder close: read, not worked out
+        run_ids = [run["id"] for runs in self._run_stats.values() for run in runs]
+        if run_ids and hasattr(self.db, "meta_many"):
+            self._run_meta = self.db.meta_many([ROLL_PROGRESS_KEY.format(i) for i in run_ids] + [GAP_PROGRESS_KEY.format(i) for i in run_ids])
+        for row in recs:
             r = self.recording_table.rowCount()
             self.recording_table.insertRow(r)
-            size_mb = row["file_size"] / (1024 * 1024)
-            self._run_stats[row["id"]] = self.db.run_stats_list(row["id"])
-            values = [row["filename"], f"{size_mb:.1f} MB", row["imported_at"], row["job_stage"] or row["status"], "", "—", "—", row["last_error"] or "", ""]
-            for c, value in enumerate(values):
-                self.recording_table.setItem(r, c, QTableWidgetItem(str(value)))
-            self.recording_table.setCellWidget(r, 4, self._transcription_cell(row["id"], self._run_stats[row["id"]]))
+            keys = row.keys()
+            title = shown_title(row["display_title"] if "display_title" in keys else "", row["filename"])
+            played = format_day(row["played_on"]) if "played_on" in keys else ""
+            values = {COL_TITLE: title, COL_PLAYED: played or "—", COL_SIZE: f"{row['file_size'] / (1024 * 1024):.1f} MB",
+                      COL_IMPORTED: format_day(row["imported_at"]) or str(row["imported_at"] or "")[:10],
+                      COL_ERROR: row["last_error"] or ""}
+            for c in range(len(RECORDING_COLUMNS)):
+                self.recording_table.setItem(r, c, QTableWidgetItem(str(values.get(c, ""))))
+            self.recording_table.item(r, COL_TITLE).setToolTip(f"{title}\nFile: {row['filename']}\n{row['original_path']}")
+            self.recording_table.item(r, COL_PLAYED).setToolTip("Right-click → Set played-on date… to change it.")
+            if not played and format_day(row["file_modified"]):   # v2.67: the file's date, grey, as a suggestion
+                item = self.recording_table.item(r, COL_PLAYED)
+                item.setText(format_day(row["file_modified"]) + "?"); item.setForeground(QColorGrey())
+                item.setToolTip("Suggested from the file's date (not saved). Select the session and press ✓ Use this date, "
+                                "or right-click → Set played-on date…. The file is never renamed.")
+            self.recording_table.item(r, COL_IMPORTED).setToolTip(f"Imported {self._when(row['imported_at'])}")
+            self.recording_table.setCellWidget(r, COL_VERSION, self._transcription_cell(row["id"], self._run_stats[row["id"]]))
+            for col in BAR_COLUMNS:
+                self.recording_table.setCellWidget(r, col, self._bar_cell())
             # The row's recording id travels with the row, so sorting or a refresh can never
             # make a selected row point at a different recording.
             self.recording_table.item(r, 0).setData(RECORDING_ID_ROLE, row["id"])
             self._apply_stats_row(r, row["id"])
-        self._hide_empty_column(self.recording_table, 7)   # v2.50.1: Error only when a recording has one
+        self._hide_empty_column(self.recording_table, COL_ERROR)   # v2.50.1: Error only when a recording has one
         self._autofit_columns(self.recording_table, "recordings")
-        self.recording_table.setColumnWidth(4, max(self.recording_table.columnWidth(4), 130))
+        self.recording_table.setColumnWidth(COL_VERSION, max(self.recording_table.columnWidth(COL_VERSION), 130))
+        for col in BAR_COLUMNS:
+            self.recording_table.setColumnWidth(col, max(self.recording_table.columnWidth(col), 120))
         self._update_empty_hint()
+
+    # ---- v2.66: the Selected session panel ----
+    def _build_session_panel(self):
+        """v2.67: a strip under the list: the session's title, played-on date, file and version on the left, its six
+        buttons in a row on the right."""
+        from PySide6.QtWidgets import QStackedWidget
+        panel = QGroupBox("Selected session"); outer = QVBoxLayout(panel); outer.setContentsMargins(8, 4, 8, 6)
+        self.session_stack = QStackedWidget(); outer.addWidget(self.session_stack)
+        self.session_hint = tone(QLabel("Pick a session in the list above"), "dim")
+        self.session_hint.setAlignment(Qt.AlignCenter)
+        self.session_stack.addWidget(self.session_hint)
+        page = QWidget(); row = QHBoxLayout(page); row.setContentsMargins(0, 0, 0, 0); row.setSpacing(10)
+        info = QVBoxLayout(); info.setSpacing(1)
+        self.session_title_label = QLabel(); self.session_title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.session_played_label = QLabel(); self.session_file_label = tone(QLabel(), "dim")
+        self.session_version_label = tone(QLabel(), "dim")
+        self.session_file_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.played_accept_btn = QToolButton(); self.played_accept_btn.setText("✓ Use this date")
+        self.played_accept_btn.setToolTip("Save the file's date as the day this session was played (right-click → Set "
+                                          "played-on date… to pick another day). The file itself is never renamed.")
+        self.played_accept_btn.clicked.connect(self.accept_suggested_played_on)
+        played_row = QHBoxLayout(); played_row.setSpacing(6)
+        played_row.addWidget(self.session_played_label); played_row.addWidget(self.played_accept_btn); played_row.addStretch()
+        info.addWidget(self.session_title_label); info.addLayout(played_row)
+        detail = QHBoxLayout(); detail.setSpacing(14)
+        detail.addWidget(self.session_file_label); detail.addWidget(self.session_version_label); detail.addStretch()
+        info.addLayout(detail)
+        row.addLayout(info, 1)
+        self.roll_finder_btn = QPushButton("🎲 Roll finder")
+        self.roll_finder_btn.setToolTip("Open the transcript version shown in the editor, with its roll finder beside it.")
+        self.roll_finder_btn.clicked.connect(self.open_roll_finder)
+        self.suggested_ranges_btn = QPushButton("Suggested ranges")
+        self.suggested_ranges_btn.setToolTip("Open the transcript version shown in the editor, with Suggested ranges: gaps with "
+                                             "sound and other places Whisper may have missed. Tick Checked as you go.")
+        self.suggested_ranges_btn.clicked.connect(self.open_suggested_ranges)
+        self.panel_diarize_btn = QPushButton("🗣 Identify speakers")
+        self.panel_diarize_btn.setToolTip("Identify speakers in the newest transcript version of this session, through the queue. "
+                                          "Reviewed lines are kept and used to recognise voices.")
+        self.panel_diarize_btn.clicked.connect(lambda: self.process_selected("diarize"))
+        self.panel_transcribe_btn = QPushButton("🎙 Transcribe")
+        self.panel_transcribe_btn.setToolTip("Transcribe this session with Whisper, through the queue. Each run is saved as a new "
+                                             "transcript version; earlier versions are kept.")
+        self.panel_transcribe_btn.clicked.connect(lambda: self.process_selected("transcribe"))
+        buttons = QGridLayout(); buttons.setSpacing(4)
+        for n, b in enumerate((self.view_transcript_btn, self.roll_finder_btn, self.suggested_ranges_btn, self.panel_diarize_btn,
+                               self.panel_transcribe_btn, self.compare_versions_btn)):
+            buttons.addWidget(b, n // 3, n % 3)
+        row.addLayout(buttons)
+        self.session_stack.addWidget(page)
+        panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        return panel
+
+    def _update_session_panel(self):
+        if not hasattr(self, "session_stack"):
+            return
+        ids = self._selected_recording_ids()
+        rid = self.selected_recording_id() if ids else None
+        if rid is None and ids:
+            rid = ids[0]
+        rec = self.db.get_recording(rid) if rid else None
+        if not rec:
+            self.session_stack.setCurrentIndex(0); return
+        self.session_stack.setCurrentIndex(1)
+        keys = rec.keys()
+        title = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
+        self.session_title_label.setText(title + (f"  (+{len(ids) - 1} more selected)" if len(ids) > 1 else ""))
+        played = format_day(rec["played_on"]) if "played_on" in keys else ""
+        suggested = "" if played else format_day(rec["file_modified"])
+        if played:
+            self.session_played_label.setText(f"Played on {played}"); self.session_played_label.setStyleSheet("")
+        elif suggested:   # v2.67: the file's date as a grey suggestion you can accept
+            self.session_played_label.setText(f"Played on {suggested}?  (the file's date)")
+            tone(self.session_played_label, "dim")
+        else:
+            self.session_played_label.setText("Played on: not set"); tone(self.session_played_label, "dim")
+        self.played_accept_btn.setVisible(bool(suggested))
+        self.session_played_label.setToolTip("Right-click the session → Set played-on date… to change it.")
+        self.session_file_label.setText(f"File: {rec['filename']}"); self.session_file_label.setToolTip(rec["original_path"])
+        runs = getattr(self, "_run_stats", {}).get(rid, [])
+        if runs:
+            pos = min(getattr(self, "_stats_pos", {}).get(rid, 0), len(runs) - 1)
+            run = runs[pos]
+            self.session_version_label.setText(f"Version {pos + 1} of {len(runs)}" + (" (newest)" if pos == 0 else "")
+                                               + f" · {run['model']} · {self._when(run['created_at'])}")
+        else:
+            self.session_version_label.setText("Not transcribed yet: press 🎙 Transcribe.")
+        for b in (self.roll_finder_btn, self.suggested_ranges_btn, self.panel_diarize_btn):
+            b.setEnabled(bool(runs))
+        self.panel_transcribe_btn.setEnabled(True)
+
+    def accept_suggested_played_on(self):
+        """v2.67: save the file's date as the played-on date of the selected session(s) that have none."""
+        ids = self._selected_recording_ids()
+        saved = 0
+        for rid in ids:
+            rec = self.db.get_recording(rid)
+            if rec and not (rec["played_on"] or "") and parse_day(rec["file_modified"]):
+                self.db.set_recording_played_on(rid, parse_day(rec["file_modified"])); saved += 1
+        if saved:
+            self.refresh_recordings()
+            self._notify(f"Played-on date saved from the file's date for {saved} session(s).")
+
+    def _editor_for_selected(self):
+        """The editor of the version the ◀ ▶ arrows show (opened, or the open one brought forward), or None."""
+        rid, runs = self._runs_for_selected()
+        if not runs:
+            return None
+        stats = getattr(self, "_run_stats", {}).get(rid) or []
+        pos = getattr(self, "_stats_pos", {}).get(rid, 0)
+        shown = stats[pos]["id"] if 0 <= pos < len(stats) else None
+        run = next((r for r in runs if r["id"] == shown), runs[0])
+        open_one = next((e for e in self._open_editors if e.run["id"] == run["id"]), None)
+        if open_one is not None:
+            open_one.showNormal() if open_one.isMinimized() else open_one.show()
+            open_one.raise_(); open_one.activateWindow()
+            return open_one
+        return self._show_editor(run, rid)
+
+    def open_roll_finder(self):
+        editor = self._editor_for_selected()
+        if editor is not None:
+            QTimer.singleShot(0, editor.roll_finder)
+
+    def open_suggested_ranges(self):
+        editor = self._editor_for_selected()
+        if editor is not None:
+            QTimer.singleShot(0, editor.suggest_ranges)
+
+    def rename_selected_session(self):
+        rid = self.selected_recording_id()
+        rec = self.db.get_recording(rid) if rid else None
+        if not rec:
+            self._notify("Select a session first."); return
+        current = shown_title(rec["display_title"], rec["filename"])
+        text, ok = QInputDialog.getText(self, "Rename session", f"Title for {rec['filename']}\n(leave it empty to make it from the "
+                                        "file name again; the file itself is not renamed):", QLineEdit.Normal, current)
+        if not ok:
+            return
+        text = " ".join(text.split())
+        self.db.set_recording_title(rid, "" if text == default_title(rec["filename"]) else text)
+        self.logger.info("Session renamed: %s -> %s", rec["filename"], text or "(from the file name)")
+        self.refresh_recordings()
+        self._notify(f"Session title: {shown_title(text, rec['filename'])}")
+
+    def set_selected_played_on(self):
+        rid = self.selected_recording_id()
+        rec = self.db.get_recording(rid) if rid else None
+        if not rec:
+            self._notify("Select a session first."); return
+        from PySide6.QtWidgets import QDateEdit
+        from PySide6.QtCore import QDate
+        dlg = QDialog(self); dlg.setWindowTitle("Played on")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel(f"The day {shown_title(rec['display_title'], rec['filename'])} was played:"))
+        edit = QDateEdit(); edit.setCalendarPopup(True); edit.setDisplayFormat("d MMM yyyy")
+        start = parse_day(rec["played_on"]) or parse_day(rec["file_modified"]) or datetime.now().date().isoformat()
+        edit.setDate(QDate.fromString(start, "yyyy-MM-dd"))
+        lay.addWidget(edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        clear = buttons.addButton("No date", QDialogButtonBox.ResetRole)
+        chosen = {"clear": False}
+        clear.clicked.connect(lambda: (chosen.__setitem__("clear", True), dlg.accept()))
+        buttons.accepted.connect(dlg.accept); buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        dlg._date_edit = edit   # for tests
+        if dlg.exec() != QDialog.Accepted:
+            return
+        day = "" if chosen["clear"] else edit.date().toString("yyyy-MM-dd")
+        self.db.set_recording_played_on(rid, day)
+        self.refresh_recordings()
+        self._notify(f"Played on {format_day(day)}." if day else "Played-on date cleared.")
+
+    # ---- v2.66: the processing queue folds to one line while nothing is queued or running ----
+    def _set_queue_folded(self, folded):
+        if not hasattr(self, "_queue_panel") or folded == self._queue_folded:
+            return
+        if folded:
+            sizes = self._right_split.sizes()
+            if len(sizes) == 2 and sizes[1] > 60:
+                self._queue_open_sizes = sizes
+        for w in self._queue_body:
+            w.setVisible(not folded)
+        self._queue_folded = folded
+        self.queue_toggle.setText("▸" if folded else "▾")
+        if folded:
+            h = max(self.queue_summary.sizeHint().height(), self.clear_queue_btn.sizeHint().height()) + 6
+            self._queue_panel.setMinimumHeight(h); self._queue_panel.setMaximumHeight(h)
+        else:
+            self._queue_panel.setMaximumHeight(16777215); self._queue_panel.setMinimumHeight(130)
+            self._right_split.setSizes(self._queue_open_sizes)
+
+    def _toggle_queue_panel(self):
+        opening = self._queue_folded
+        self._queue_user_open = opening
+        self._set_queue_folded(not opening)
+
+    def _queue_has_work(self, tasks=None, jobs=None):
+        tasks = self.db.queued_processing_tasks(True) if tasks is None else tasks
+        jobs = self.db.all_jobs() if jobs is None else jobs
+        return (any(t["stage"] in ("Queued", "Running") for t in tasks) or any(j["stage"] == "Running" for j in jobs)
+                or self._audio_worker_running())
 
     def _update_queue_selection_controls(self):
         # Reordering is available directly on each queued task row.
@@ -790,6 +1082,7 @@ class MainWindow(QMainWindow):
             self.view_transcript_btn.setToolTip(("Open the transcript version the ◀ ▶ arrows show for the selected recording in the "
                                                  "editor. Hold Shift while clicking to choose from a list.") if versions else
                                                 ("Select a recording first." if not rid else "This recording has no transcript yet: Transcribe it first."))
+        self._update_session_panel()   # v2.66
 
     def refresh_jobs(self):
         jobs = self.db.all_jobs()
@@ -841,6 +1134,12 @@ class MainWindow(QMainWindow):
         self._hide_empty_column(self.jobs_table, 3)   # v2.50.1: Last error only when there is one
         self._autofit_columns(self.jobs_table, "jobs")
         self._update_queue_selection_controls()
+        # v2.66: open when a task starts; fold again when nothing is queued or running (unless you opened it yourself)
+        if self._queue_has_work(tasks, jobs):
+            self._queue_user_open = False
+            self._set_queue_folded(False)
+        elif not getattr(self, "_queue_user_open", False):
+            self._set_queue_folded(True)
 
     def _remove_task_id(self,task_id):
         if self.db.remove_processing_task(task_id):
@@ -1249,7 +1548,8 @@ class MainWindow(QMainWindow):
             rid, rec["original_path"], model_size, device, compute, context,
             self.config.get("recordings_dir", "recordings"), hotwords,
             float(self.config.get("whisper_vad_threshold", 0.4) or 0.0),
-            bool(self.config.get("whisper_style_hint", True))
+            bool(self.config.get("whisper_style_hint", True)),
+            self.config.get("whisper_language", "en")
         )
         self.transcription_worker.moveToThread(self.transcription_thread)
         self.transcription_thread.started.connect(self.transcription_worker.run)
@@ -1732,6 +2032,12 @@ class MainWindow(QMainWindow):
         dlg.setModal(False)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         self._open_editors.append(dlg)
+        try:   # v2.66: what Reviewed lines and the speaker mapping were when it opened (voiceprints are saved only on a change)
+            self._open_signatures = getattr(self, "_open_signatures", {})
+            self._open_signatures[run["id"]] = review_signature(json.loads(run.get("segments_json") or "[]"),
+                                                                json.loads(run.get("speaker_map_json") or "{}"))
+        except Exception:
+            pass
         dlg.finished.connect(lambda result, editor=dlg, run_id=run["id"]: self._transcript_editor_finished(editor, run_id, result))
         dlg.show()
         # v2.65: open on the line you were on when you closed this transcript last (a line asked for, e.g. from the roll
@@ -1851,32 +2157,47 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self,"Transcript save issue",f"The editor closed, but the final save/export reported an error:\n{exc}")
         try: self._open_editors.remove(editor)
         except ValueError: pass
-        try: self.update_voiceprints_from_review(run_id, quiet=True)
+        try: self.update_voiceprints_from_review(run_id, quiet=True, only_if_changed=True)
         except Exception: self.logger.exception("Could not update voiceprints for run %s", run_id)
         self.refresh_recordings()
 
-    def update_voiceprints_from_review(self, run_id, quiet=False):
+    def update_voiceprints_from_review(self, run_id, quiet=False, only_if_changed=False):
         """v2.65: voiceprints saved again from the lines marked Reviewed now (when the editor closes), using the voice
         groups the last speaker identification of this transcript saved: no new run. Transcripts identified before
-        v2.65 have none saved: one more speaker identification run saves them. -> number of voiceprints saved."""
+        v2.65 have none saved: one more speaker identification run saves them. -> number of voiceprints saved.
+        v2.66: only_if_changed (the editor closing): nothing is done when no Reviewed tick or speaker mapping changed
+        since the editor opened or since voiceprints were last saved. The database is read here (connections are
+        thread-bound); the voiceprints are worked out on a background thread so the window keeps painting."""
         from .speaker_recheck import voiceprints_from_review
         row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
         if not row:
-            return 0
-        turns, centroids = self.db.voice_basis(run_id)
-        if not turns or not centroids:
-            if not quiet:
-                self._notify("This transcript has no saved voice groups yet: run Identify speakers on it once (v2.65 or later); "
-                             "after that, closing the editor saves voiceprints from your Reviewed lines.")
             return 0
         try:
             segments = json.loads(row['segments_json'] or "[]")
             speaker_map = json.loads(row['speaker_map_json'] or "{}")
         except Exception:
             return 0
-        prints = voiceprints_from_review(segments, turns, centroids, speaker_map)
+        signature = review_signature(segments, speaker_map)
+        if only_if_changed:
+            opened = getattr(self, "_open_signatures", {}).pop(run_id, None)
+            saved = self.db.meta_get(VOICEPRINT_SIG_KEY.format(run_id)) if hasattr(self.db, "meta_get") else None
+            if signature in (opened, saved):
+                self.logger.info("Voiceprints not saved again for run %s: no Reviewed tick or speaker mapping changed", run_id)
+                return 0
+        turns, centroids = self.db.voice_basis(run_id)
+        if not turns or not centroids:
+            if not quiet:
+                self._notify("This transcript has no saved voice groups yet: run Identify speakers on it once (v2.65 or later); "
+                             "after that, closing the editor saves voiceprints from your Reviewed lines.")
+            return 0
         rec = self.db.get_recording(row['recording_id'])
-        if not prints or not rec:
+        if not rec:
+            return 0
+        prints = run_blocking_in_thread(voiceprints_from_review, segments, turns, centroids, speaker_map, parent=self,
+                                        label="Saving voiceprints from your Reviewed lines…")
+        if hasattr(self.db, "meta_set"):
+            self.db.meta_set(VOICEPRINT_SIG_KEY.format(run_id), signature)
+        if not prints:
             return 0
         self.db.save_voiceprints(rec['campaign_id'], run_id, prints)
         self.logger.info("Voiceprints saved from Reviewed lines for run %s: %s", run_id,

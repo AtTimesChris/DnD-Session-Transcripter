@@ -4,7 +4,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.65"
+APP_VERSION = "2.67"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -30,6 +30,7 @@ def default_config() -> dict:
         # Neutral punctuated sentence (no names) before every window, so Whisper keeps
         # punctuating instead of cutting after every phrase (v2.29.1).
         "whisper_style_hint": True,
+        "whisper_language": "en",   # v2.66: every Whisper run is told the language
         # Lower = keeps quieter speech (faster-whisper default is 0.5). 0 = library default.
         "whisper_vad_threshold": 0.4,
         "audio_normalise_loudness": True,

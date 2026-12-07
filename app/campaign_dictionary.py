@@ -48,28 +48,36 @@ class CampaignDictionaryDialog(QDialog):
         self.table.horizontalHeaderItem(C_AKA).setToolTip(AKA_HELP)
         self.table.horizontalHeaderItem(C_MIS).setToolTip(MIS_HELP)
         root.addWidget(self.table,1)
-        actions=QHBoxLayout()
-        for label,fn in [("Add entry",self.add_row),("Bulk import names",self.bulk_import),("Set category of selected…",self.set_category),
-                         ("Make “also known as” of…",self.make_aka),("Import character sheet (PDF / JSON)",self.import_sheet),
-                         ("Import D&&D Beyond URL",self.import_ddb),("Refresh selected D&&D Beyond",self.refresh_ddb),("Refresh all D&&D Beyond",self.refresh_all_ddb),
-                         ("D&&D Beyond spells && items…",self.import_spells_items),("D&&D Beyond account…",self.ddb_account),
-                         ("Character history…",self.character_history),("Remove selected",self.remove_rows)]:
-            b=QPushButton(label); b.clicked.connect(fn); actions.addWidget(b)
-            if fn==self.make_aka:
-                b.setToolTip("Move the selected entry (for example Creeping Lyn) into another entry's “also known as” (Endelyn Moongrave), "
-                             "taking its mistranscriptions with it, so both names count as the same character. Asks first.")
-            if fn==self.character_history:
-                b.setToolTip("Every D&D Beyond refresh of each character, with its date: level, HP, AC (estimate), saves, skills, spells "
-                             "and items, and what changed between refreshes.")
-            if fn==self.refresh_ddb:
-                b.setToolTip("Read the selected characters (or all with a link) from D&D Beyond, using your connected account if there is "
-                             "one. Keeps a dated snapshot in Character history. The names you typed are not changed.")
-            if fn==self.ddb_account:
-                b.setToolTip("Optional: connect your own D&D Beyond account so spells and items can also be read from characters "
-                             "your account can see (other players' campaign-only characters). Saved encrypted for your Windows user only.")
-            if fn==self.import_spells_items:
-                b.setToolTip("Read the spells, magic items and feats of your characters (from the D&D Beyond links in this list, "
-                             "for characters set to Public, or from a saved character file) and tick which to add.")
+        # v2.67: the twelve buttons in a row are three menus (the tooltips are on the menu items)
+        from PySide6.QtWidgets import QToolButton, QMenu
+        TIPS={self.make_aka:"Move the selected entry (for example Creeping Lyn) into another entry's “also known as” (Endelyn Moongrave), "
+                            "taking its mistranscriptions with it, so both names count as the same character. Asks first.",
+              self.merge_near_duplicates:"List names that look like a short and a full name of the same thing (a first name and the "
+                            "full name), and make the ones you tick “also known as” of the fuller name. Nothing is saved until Save.",
+              self.character_history:"Every D&D Beyond refresh of each character, with its date: level, HP, AC (estimate), saves, skills, spells "
+                            "and items, and what changed between refreshes.",
+              self.refresh_ddb:"Read the selected characters (or all with a link) from D&D Beyond, using your connected account if there is "
+                            "one. Keeps a dated snapshot in Character history. The names you typed are not changed.",
+              self.ddb_account:"Optional: connect your own D&D Beyond account so spells and items can also be read from characters "
+                            "your account can see (other players' campaign-only characters). Saved encrypted for your Windows user only.",
+              self.import_spells_items:"Read the spells, magic items and feats of your characters (from the D&D Beyond links in this list, "
+                            "for characters set to Public, or from a saved character file) and tick which to add."}
+        actions=QHBoxLayout(); self.menu_buttons={}
+        add_btn=QPushButton("＋ Add entry"); add_btn.clicked.connect(self.add_row); actions.addWidget(add_btn)
+        for title,items in (("Names ▾",[("Bulk import names",self.bulk_import),("Set category of selected…",self.set_category),
+                                        ("Make “also known as” of…",self.make_aka),("Merge near-duplicates…",self.merge_near_duplicates),
+                                        ("Remove selected",self.remove_rows)]),
+                            ("Characters ▾",[("Import character sheet (PDF / JSON)",self.import_sheet),("Import D&&D Beyond URL",self.import_ddb),
+                                             ("Character history…",self.character_history)]),
+                            ("D&&D Beyond ▾",[("Refresh selected",self.refresh_ddb),("Refresh all",self.refresh_all_ddb),
+                                              ("Spells && items…",self.import_spells_items),("Account…",self.ddb_account)])):
+            b=QToolButton(); b.setText(title); b.setPopupMode(QToolButton.InstantPopup)
+            menu=QMenu(b); menu.setToolTipsVisible(True)
+            for label,fn in items:
+                act=menu.addAction(label); act.triggered.connect(lambda _=False,f=fn: f())
+                if fn in TIPS: act.setToolTip(TIPS[fn])
+            b.setMenu(menu); actions.addWidget(b); self.menu_buttons[title]=b
+        actions.addStretch()
         root.addLayout(actions)
         buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel); buttons.accepted.connect(self.save); buttons.rejected.connect(self.reject); root.addWidget(buttons)
         for e in db.campaign_dictionary_entries(campaign_id):
@@ -83,13 +91,27 @@ class CampaignDictionaryDialog(QDialog):
         r=self.table.rowCount(); self.table.insertRow(r)
         for c,v in ((C_NAME,name),(C_AKA,aka),(C_MIS,aliases),(C_CAT,category),(C_SRC,source),(C_URL,url),(C_REF,refreshed)):
             item=QTableWidgetItem(str(v)); self.table.setItem(r,c,item)
-            if c==C_REF: item.setFlags(item.flags() & ~Qt.ItemIsEditable); item.setToolTip(status)
+            if c==C_REF:
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable); item.setToolTip(status)
+                item.setData(Qt.UserRole,str(v)); item.setText(self._pretty_date(str(v)))   # v2.67
         check=QTableWidgetItem(); check.setFlags(Qt.ItemIsUserCheckable|Qt.ItemIsEnabled|Qt.ItemIsSelectable)
         check.setCheckState(Qt.Checked if approved else Qt.Unchecked); check.setToolTip(WHISPER_HELP)
         self.table.setItem(r,C_WHISPER,check)
 
+    @staticmethod
+    def _pretty_date(stamp):
+        """v2.67: "2026-10-31T14:05+00:00" shown as "31 Oct 2026 14:05" (the stored value is not changed)."""
+        from .session_list import format_day
+        day=format_day(stamp)
+        if not day: return stamp
+        clock=stamp[11:16] if len(stamp)>=16 and stamp[10] in "T " else ""
+        return day+(f" {clock}" if clock else "")
+
     def _text(self,r,c):
-        return self.table.item(r,c).text().strip() if self.table.item(r,c) else ""
+        item=self.table.item(r,c)
+        if item is None: return ""
+        if c==C_REF and item.data(Qt.UserRole) is not None: return str(item.data(Qt.UserRole)).strip()   # as stored
+        return item.text().strip()
 
     def ddb_names(self):
         """{D&D Beyond character id: the name typed in this list} (v2.36: shown instead of D&D Beyond's name)."""
@@ -139,6 +161,11 @@ class CampaignDictionaryDialog(QDialog):
                                 f"there too, and remove their own row(s)?\n\nNothing is saved until you press Save.",
                                 QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes:
             return
+        self._merge_rows_into(moving,t)
+        QMessageBox.information(self,"Make also known as","Done. Press Save to keep it.")
+
+    def _merge_rows_into(self,moving,t):
+        """The rows `moving` become "also known as" of row t (with their own other names and mistranscriptions)."""
         def merged(existing,extra):
             seen,out=set(),[]
             for x in [p.strip() for p in existing.split(",")]+extra:
@@ -153,7 +180,38 @@ class CampaignDictionaryDialog(QDialog):
         self.table.item(t,C_AKA).setText(merged(self._text(t,C_AKA),aka_add))
         self.table.item(t,C_MIS).setText(merged(self._text(t,C_MIS),[m for m in mis_add if m.casefold() not in akas]))
         for r in sorted(moving,reverse=True): self.table.removeRow(r)
-        QMessageBox.information(self,"Make also known as","Done. Press Save to keep it.")
+
+    def merge_near_duplicates(self):
+        """v2.67: a short name and a fuller name of the same thing: tick the pairs to merge as "also known as"."""
+        from .name_review import near_duplicate_names
+        from .notices import notify
+        names=[self._text(r,C_NAME) for r in range(self.table.rowCount()) if self._text(r,C_NAME)]
+        pairs=near_duplicate_names(names)
+        if not pairs:
+            notify("No near-duplicate names found in this list.",self); return
+        dlg=QDialog(self); dlg.setWindowTitle("Merge near-duplicates"); dlg.resize(560,420)
+        lay=QVBoxLayout(dlg)
+        note=QLabel("Tick the pairs that are the same character, place or thing. The shorter name becomes “also known as” of the "
+                    "fuller one (it stays a correct name). Nothing is saved until you press Save in Campaign names.")
+        note.setWordWrap(True); lay.addWidget(note)
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        lst=QListWidget(); lay.addWidget(lst,1)
+        for short,full in pairs:
+            it=QListWidgetItem(f"{short}   →   also known as of   {full}"); it.setFlags(it.flags()|Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked); it.setData(Qt.UserRole,(short,full)); lst.addItem(it)
+        bb=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel); bb.button(QDialogButtonBox.Ok).setText("Merge ticked")
+        bb.accepted.connect(dlg.accept); bb.rejected.connect(dlg.reject); lay.addWidget(bb)
+        dlg._list=lst   # for tests
+        if dlg.exec()!=QDialog.Accepted: return
+        done=0
+        for i in range(lst.count()):
+            if lst.item(i).checkState()!=Qt.Checked: continue
+            short,full=lst.item(i).data(Qt.UserRole)
+            find=lambda n: next((r for r in range(self.table.rowCount()) if self._text(r,C_NAME).casefold()==n.casefold()),-1)
+            m,t=find(short),find(full)
+            if m>=0 and t>=0 and m!=t:
+                self._merge_rows_into([m],find(full)); done+=1
+        notify(f"{done} name(s) made “also known as”. Press Save to keep it." if done else "Nothing was ticked.",self)
 
     def add_row(self):
         self._append(); self.table.setCurrentCell(self.table.rowCount()-1,C_NAME); self.table.editItem(self.table.item(self.table.rowCount()-1,C_NAME))
@@ -299,7 +357,7 @@ class CampaignDictionaryDialog(QDialog):
         lines = []
         for url, _payload, summary, diff, since in results:
             for r in url_rows.get(url, []):
-                self.table.item(r, C_REF).setText(stamp)
+                self.table.item(r, C_REF).setData(Qt.UserRole, stamp); self.table.item(r, C_REF).setText(self._pretty_date(stamp))
                 self.table.item(r, C_REF).setToolTip(one_line(summary) + ("\n" + "\n".join(diff) if diff else ""))
                 if self._text(r, C_SRC) in ("", "Manual"): self.table.item(r, C_SRC).setText("D&D Beyond")
                 typed = self._text(r, C_NAME)

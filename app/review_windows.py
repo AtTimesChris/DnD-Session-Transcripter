@@ -302,7 +302,8 @@ class SessionTimeline(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.length, self.fights, self.covered, self.marks = 1.0, [], [], []
-        self.setMinimumHeight(18); self.setMaximumHeight(18)
+        self.setMinimumHeight(34); self.setMaximumHeight(34)   # v2.67: taller (was 18)
+        self.current = None   # v2.67: the selected row's time, drawn as a marker
         self.fmt = lambda t: f"{int(t) // 3600}:{int(t) % 3600 // 60:02d}:{int(t) % 60:02d}"
         self.setMouseTracking(True)   # v2.65: the tooltip says the time under the pointer and what is there
         self.setToolTip("The whole session: red = fights, green band = checked with no rolls, ticks = rolls (green ✓ ticked, "
@@ -344,12 +345,19 @@ class SessionTimeline(QWidget):
         for a, b in self.fights:
             p.fillRect(self._x(a), 0, max(2, self._x(b) - self._x(a)), h, QColor(200, 60, 60, 90))
         for a, b in self.covered:
-            p.fillRect(self._x(a), h - 5, max(2, self._x(b) - self._x(a)), 5, QColor(60, 170, 80, 160))
+            p.fillRect(self._x(a), h - 8, max(2, self._x(b) - self._x(a)), 8, QColor(60, 170, 80, 170))
+        p.setPen(QColor(150, 150, 150, 160))   # v2.67: a mark and label every hour
+        hour = 3600
+        while hour < self.length:
+            x = self._x(hour); p.drawLine(x, 0, x, 5); p.drawText(x + 2, 11, f"{hour // 3600}h"); hour += 3600
         colours = {"ticked": QColor(40, 150, 60), "flag": QColor(230, 140, 20), "": QColor(110, 110, 110)}
         for t, kind in self.marks:
             p.setPen(colours.get(kind, colours[""]))
             x = self._x(t)
-            p.drawLine(x, 2, x, h - 7)
+            p.drawLine(x, 12, x, h - 10)
+        if self.current is not None:   # v2.67: where the selected row is
+            p.setPen(QColor(88, 166, 255)); x = self._x(self.current)
+            p.drawLine(x, 0, x, h); p.drawLine(x - 1, 0, x - 1, h)
         p.end()
 
     def mousePressEvent(self, e):

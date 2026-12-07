@@ -269,6 +269,44 @@ class NameIndex:
 BOOK_THRESHOLD = 0.85
 
 
+# v2.67: ordinary English words that are written with a capital (or start a sentence) and so slip past the lower-case
+# check, but are never misheard campaign names: "Christ" is not "Chris", "Aids" is not "Maid".
+COMMON_CAPITALISED = {
+    "christ", "jesus", "god", "gods", "lord", "hell", "heaven", "aids", "aid", "okay", "english", "british", "scottish",
+    "irish", "welsh", "american", "america", "england", "scotland", "ireland", "wales", "london", "europe", "christmas",
+    "easter", "halloween", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january",
+    "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "mister",
+    "missus", "mum", "mummy", "mom", "dad", "daddy", "google", "amazon", "netflix", "discord", "youtube", "facebook",
+    "twitter", "pokemon", "disney", "marvel", "batman", "superman", "lego", "tesco", "maths", "math", "bible", "satan",
+    "devil", "jeez", "geez", "gosh", "dude", "bro", "sir", "madam", "miss", "mate", "lads", "folks", "guys", "yeah",
+    "nope", "alright", "anyway", "anyways", "basically", "literally", "actually", "maybe", "please", "sorry", "thanks",
+}
+
+
+def near_duplicate_names(names):
+    """v2.67: (shorter, fuller) pairs that look like two names of the same thing: every word of the shorter name is a
+    word of the fuller one ("Zorbo" and "Zorbo the Bold"), or the two differ by a letter or two. Names that are one
+    ordinary short word (under 4 letters) are left out. Best guesses only: you choose which to merge."""
+    clean = [n.strip() for n in names if n and n.strip()]
+    out, seen = [], set()
+    words = {n: [w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z'’-]*", n)] for n in clean}
+    for a in clean:
+        for b in clean:
+            if a == b or (a.casefold(), b.casefold()) in seen:
+                continue
+            wa, wb = words[a], words[b]
+            if not wa or not wb:
+                continue
+            subset = len(wa) < len(wb) and all(w in wb for w in wa) and max(len(w) for w in wa) >= 4 \
+                and not all(w in _PHRASE_STOP for w in wa)
+            close = (len(wa) == len(wb) and len(a) < len(b) or (len(a) == len(b) and a < b)) and len(a) >= 5 \
+                and difflib.SequenceMatcher(None, a.casefold(), b.casefold()).ratio() >= 0.88
+            if subset or close:
+                seen.add((a.casefold(), b.casefold())); seen.add((b.casefold(), a.casefold()))
+                out.append((a, b))
+    return sorted(out, key=lambda p: (p[1].casefold(), p[0].casefold()))
+
+
 def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, skip_known=False, use_books=False,
                      book_threshold=BOOK_THRESHOLD, include_reviewed=False):
     """segments: dicts with _edit_id, start, speaker_id, text, speaker_confirmed.
@@ -335,6 +373,8 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
             folded = stem.casefold()
             if folded in lower_vocab or folded in index.correct_words or folded in index.known:
                 continue
+            if folded in COMMON_CAPITALISED:
+                continue   # v2.67: an ordinary word, not a misheard name
             if skip_known and folded in index.known_words:
                 continue   # v2.46: already spelled like a known name (a word you chose before)
             span = (m.start(), m.start() + len(stem))
@@ -358,6 +398,15 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
                 taken.append(span)
                 found.append({"heard": stem, "offset": span[0], "length": len(stem),
                               "options": options, "kind": "near", "score": round(score, 2)})
+        if not found:
+            continue
+        # v2.67: a book spelling that is close to one of your Campaign names is offered in the Campaign names spelling
+        for f in found:
+            if f.get("kind") == "book" and f.get("options"):
+                camp = near(f["options"][0])
+                if camp and camp[0] >= 0.8 and camp[2] != f["options"][0] and not index.is_rejected(f["heard"], camp[2]):
+                    f["options"] = [camp[2]]; f["kind"] = "near"; f.pop("book", None); f.pop("level", None)
+        found = [f for f in found if f.get("options")]
         if not found:
             continue
         reviewed = bool(seg.get("speaker_confirmed"))

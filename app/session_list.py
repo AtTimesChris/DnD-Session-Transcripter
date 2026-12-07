@@ -1,0 +1,149 @@
+"""v2.66: what the main window's session list shows, without Qt (tested in tests/test_v266_session_list.py).
+
+Session titles from file names, "played on" dates as "31 Oct 2026", the three progress shares (speakers reviewed, gaps
+checked, rolls checked) and the fingerprint that says whether voiceprints need saving again when an editor closes."""
+import hashlib
+import json
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+# app_metadata keys, one per transcript version
+ROLL_PROGRESS_KEY = "roll_progress|{}"      # {"pct": 0-100, "done": n, "rows": n} saved when the roll finder closes
+GAP_PROGRESS_KEY = "gap_progress|{}"        # {"checked": n, "total": n} saved when Suggested ranges closes
+GAPS_CHECKED_KEY = "gaps_checked|{}"        # [[start, end, is_gap], ...] rows marked checked (rounded to 0.1 s)
+VOICEPRINT_SIG_KEY = "voiceprint_sig|{}"    # review_signature() when voiceprints were last saved from Reviewed lines
+
+# Words a file name carries that are not part of the session's name
+_DROP_WORDS = re.compile(r"\b(trimmed\s+copy|trimmed|full|copy)\b", re.IGNORECASE)
+_LEADING = re.compile(r"^\s*(dnd|d\s*&\s*d|d\s*and\s*d)\b[\s_\-:.]*", re.IGNORECASE)
+
+
+def default_title(filename):
+    """A friendly title from a file name: no extension, no leading "DnD ", no "Trimmed copy" / "Full" / "Copy".
+    "DnD Moonfall 06 - Trimmed copy.m4a" -> "Moonfall 06". Falls back to the plain name when nothing is left."""
+    stem = Path(str(filename or "")).stem
+    text = stem.replace("_", " ")
+    text = _LEADING.sub("", text)
+    text = _DROP_WORDS.sub(" ", text)
+    text = re.sub(r"\(\s*\)|\[\s*\]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" -–_.,:;()[]")
+    return text or stem or str(filename or "")
+
+
+def shown_title(display_title, filename):
+    """The title you set (Rename session…), or the one made from the file name."""
+    title = str(display_title or "").strip()
+    return title or default_title(filename)
+
+
+_FORMATS = ("%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%b %d %Y", "%B %d %Y")
+
+
+def parse_day(text):
+    """A typed or stored date -> "YYYY-MM-DD", or None. Accepts ISO (also with a time), "31 Oct 2026", "31/10/2026"."""
+    value = str(text or "").strip().replace(",", " ")
+    if not value:
+        return None
+    value = re.sub(r"\s+", " ", value)
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ]", value)
+    if m:
+        value = m.group(1)
+    for fmt in _FORMATS:
+        try:
+            return datetime.strptime(value, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def format_day(value):
+    """"2026-10-31" (or an ISO date-time) -> "31 Oct 2026"; "" when there is no date or it cannot be read."""
+    iso = parse_day(value)
+    if not iso:
+        return ""
+    d = date.fromisoformat(iso)
+    return f"{d.day} {d.strftime('%b')} {d.year}"
+
+
+def share(done, total):
+    """Whole percent done of total, or None when there is nothing to count."""
+    try:
+        done, total = int(done or 0), int(total or 0)
+    except (TypeError, ValueError):
+        return None
+    if total <= 0:
+        return None
+    return max(0, min(100, int(round(100 * done / total))))
+
+
+def read_json(text, default=None):
+    try:
+        value = json.loads(text) if text else default
+    except (TypeError, ValueError):
+        value = default
+    return value if value is not None else default
+
+
+def speakers_progress(run):
+    """(percent or None, bar text, tooltip) for the Speakers reviewed column. run: a run_stats_list entry or None."""
+    if not run:
+        return None, "not transcribed", "Not transcribed yet."
+    total, reviewed = int(run.get("segments") or 0), int(run.get("reviewed") or 0)
+    pct = share(reviewed, total)
+    if pct is None:
+        return None, "no lines", "This transcript has no lines."
+    if not run.get("has_speakers"):
+        return pct, f"{reviewed}/{total}", f"{reviewed} of {total} lines ticked Reviewed. Speakers not identified yet."
+    return pct, f"{reviewed}/{total}", f"{reviewed} of {total} lines ticked Reviewed."
+
+
+def gaps_progress(saved):
+    """(percent or None, bar text, tooltip) for the Gaps checked column, from the saved GAP_PROGRESS_KEY value."""
+    data = read_json(saved, None) if isinstance(saved, (str, bytes)) or saved is None else saved
+    if not isinstance(data, dict):
+        return None, "not opened", "Suggested ranges has not been opened for this transcript version yet."
+    checked, total = int(data.get("checked") or 0), int(data.get("total") or 0)
+    if total <= 0:
+        return 100, "no gaps", "Suggested ranges found no gaps with sound when it was last opened."
+    return share(checked, total), f"{checked}/{total}", (f"{checked} of {total} gaps with sound marked checked in "
+                                                         "Suggested ranges (as it was last closed).")
+
+
+def rolls_progress(saved):
+    """(percent or None, bar text, tooltip) for the Rolls checked column, from the saved ROLL_PROGRESS_KEY value."""
+    data = read_json(saved, None) if isinstance(saved, (str, bytes)) or saved is None else saved
+    if not isinstance(data, dict) or data.get("pct") is None:
+        return None, "not opened", "The roll finder has not been opened (and closed) for this transcript version yet."
+    pct = max(0, min(100, int(data.get("pct") or 0)))
+    done, rows = data.get("done"), data.get("rows")
+    tip = f"The roll finder's own figure when it was last closed: {pct}% of the session checked"
+    if done is not None and rows is not None:
+        tip += f" · ✓ {done} of {rows} rows ticked"
+    return pct, f"{pct}%", tip + "."
+
+
+def gap_key(start, end):
+    return (round(float(start), 1), round(float(end), 1))
+
+
+def gap_counts(ranges, checked_keys, gap_reason="Gap with sound"):
+    """(checked, total) gaps with sound. A gap you marked checked that is no longer listed (re-transcribed and filled,
+    for example) still counts as checked, so the share never drops because a gap was dealt with."""
+    gaps = {gap_key(r["start"], r["end"]) for r in ranges if gap_reason in (r.get("reasons") or [])}
+    # entries are (start, end) or (start, end, is_gap); only gaps count here
+    checked = {gap_key(k[0], k[1]) for k in checked_keys if len(k) < 3 or k[2]}
+    listed_checked = gaps & checked
+    gone_checked = checked - gaps
+    total = len(gaps) + len(gone_checked)
+    return len(listed_checked) + len(gone_checked), total
+
+
+def review_signature(segments, speaker_map):
+    """A fingerprint of what voiceprints from Reviewed lines depend on: each Reviewed line's time and speaker, and the
+    speaker mapping. Equal fingerprints -> saving voiceprints again would give the same result."""
+    reviewed = [(round(float(s.get("start", 0) or 0), 2), round(float(s.get("end", 0) or 0), 2), str(s.get("speaker_id") or ""))
+                for s in (segments or []) if s.get("speaker_confirmed")]
+    mapping = {str(k): v for k, v in (speaker_map or {}).items() if not str(k).startswith("_")}
+    body = json.dumps([reviewed, mapping], sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()

@@ -26,5 +26,7 @@ def run_blocking_in_thread(fn, *args, parent=None, label="Working…"):
         if not future.done():
             loop.exec()
         timer.stop()
-        dialog.close()
+        # v2.68: reset() stops the dialog's own show-after-300-ms timer; without it, work that finished sooner left the
+        # busy window to appear afterwards with nothing to close it
+        dialog.reset(); dialog.close(); dialog.deleteLater()
         return future.result()

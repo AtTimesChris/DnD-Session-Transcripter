@@ -147,3 +147,44 @@ def review_signature(segments, speaker_map):
     mapping = {str(k): v for k, v in (speaker_map or {}).items() if not str(k).startswith("_")}
     body = json.dumps([reviewed, mapping], sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha1(body.encode("utf-8")).hexdigest()
+
+
+# ---- v2.68: sorting the session list by a column (a view only: the saved order is not changed) ----
+def natural_key(text):
+    """"Session 2" before "Session 10"."""
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", str(text or ""))]
+
+
+def sort_value(column, rec, run=None, meta=None):
+    """What a session sorts by in this column, or None when it has nothing there (those go last either way).
+    column: title / played / speakers / gaps / rolls / size / imported. rec: a recordings row (mapping); run: the
+    run_stats_list entry shown; meta: {key: saved value} holding the roll and gap progress."""
+    meta = meta or {}
+    keys = rec.keys() if hasattr(rec, "keys") else rec
+    get = lambda k: rec[k] if k in keys else None
+    if column == "title":
+        return natural_key(shown_title(get("display_title") or "", get("filename") or ""))
+    if column == "played":
+        return parse_day(get("played_on")) or parse_day(get("file_modified")) or None
+    if column == "imported":
+        return str(get("imported_at") or "") or None
+    if column == "size":
+        return float(get("file_size") or 0)
+    if column == "speakers":
+        return speakers_progress(run)[0]
+    if column == "gaps":
+        return gaps_progress(meta.get(GAP_PROGRESS_KEY.format(run["id"])))[0] if run else None
+    if column == "rolls":
+        return rolls_progress(meta.get(ROLL_PROGRESS_KEY.format(run["id"])))[0] if run else None
+    return None
+
+
+def sort_sessions(recs, column, descending=False, run_of=None, meta=None):
+    """recs in the order of this column; sessions with nothing in it stay last, in their saved order."""
+    run_of = run_of or (lambda rec: None)
+    have, none = [], []
+    for rec in recs:
+        v = sort_value(column, rec, run_of(rec), meta)
+        (none if v is None else have).append((v, rec))
+    have.sort(key=lambda p: p[0], reverse=bool(descending))
+    return [r for _v, r in have] + [r for _v, r in none]

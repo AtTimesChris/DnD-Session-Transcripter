@@ -9,7 +9,7 @@ import re
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QTableWidget, QTableWidgetItem,
                                QHeaderView, QAbstractItemView, QPushButton, QDialogButtonBox, QGridLayout, QSplitter,
-                               QWidget, QGroupBox, QMessageBox, QInputDialog, QCheckBox)
+                               QWidget, QGroupBox, QMessageBox, QInputDialog, QCheckBox, QSizePolicy)
 from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
@@ -132,6 +132,29 @@ class RollContext:
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
+
+
+def _cell_text(table, row, col):
+    """v2.68: what a cell shows: its item, its list or box, or (a cell built of several widgets) each part's text."""
+    w = table.cellWidget(row, col)
+    if w is None:
+        it = table.item(row, col)
+        return it.text() if it is not None else ""
+    for name in ("currentText", "text", "toPlainText"):
+        if hasattr(w, name):
+            try:
+                return str(getattr(w, name)() or "")
+            except Exception:
+                return ""
+    from PySide6.QtWidgets import QLineEdit as _LE, QLabel as _LB
+    out = []
+    for child in w.findChildren(QComboBox) + w.findChildren(_LE) + w.findChildren(_LB):
+        if isinstance(child.parent(), QComboBox):
+            continue   # an editable list's own line edit
+        t = child.currentText() if hasattr(child, "currentText") else child.text()
+        if t and t not in out:
+            out.append(t)
+    return " · ".join(out)
 
 
 class RollFinderDialog(QDialog, _RowPlayback):
@@ -315,7 +338,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.ctx_table.cellPressed.connect(lambda *_: setattr(self, "_go_from", "ctx"))   # v2.57: Go to line uses it
         self.table.cellPressed.connect(lambda *_: setattr(self, "_go_from", "table"))   # v2.50.5: one speaker list at a time, made on click
         bl.addWidget(self.ctx_table, 1)
-        crow = QHBoxLayout()
+        crow = QGridLayout(); crow.setHorizontalSpacing(4); crow.setVerticalSpacing(4)   # v2.68: two rows of three, so the right side can be narrow
         earlier = QPushButton("◀ Earlier 30 s"); earlier.clicked.connect(lambda: self._extend_context(-30))
         earlier.setToolTip("Show 30 more seconds before the roll (press again for more): to find the spell cast or what led to it.")
         later = QPushButton("Later 30 s ▶"); later.clicked.connect(lambda: self._extend_context(30))
@@ -329,10 +352,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
         go = QPushButton("Go to line in editor"); go.clicked.connect(lambda: self._go(self.table.currentRow()))
         go.setToolTip("Goes to the line you clicked last: a line in the lines below, or the selected roll.")
         pause_btn = QPushButton("⏯ Pause / resume"); pause_btn.clicked.connect(self._toggle_current)
-        for w in (earlier, later, self.play_on, pause_btn, self.apply_btn, go):
-            crow.addWidget(w)
-        crow.addStretch(); bl.addLayout(crow)
-        right.addWidget(box); right.setSizes([230, 420])
+        for n, w in enumerate((earlier, later, self.play_on, pause_btn, self.apply_btn, go)):
+            w.setMinimumWidth(0); w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            crow.addWidget(w, n // 3, n % 3)
+        bl.addLayout(crow)
+        right.addWidget(box); right.setSizes([230, 420]); right.setMinimumWidth(240)
         split.addWidget(right)
         split.setStretchFactor(0, 3); split.setStretchFactor(1, 2); split.setSizes([800, 560])
         layout.addWidget(split, 1)
@@ -692,6 +716,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         by_old = {}
         for (k, f), v in getattr(self, "_raw_overrides", self.overrides).items():
             by_old.setdefault(k, []).append((f, v))
+        added_used = set()
         for e0 in self.events:
             results = list(e0["results"])
             if e0["check"][0] == "dm_attack" and not any(r.get("kind") == "d20" for r in results):
@@ -702,6 +727,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
             # a roll you added (Add roll here) keeps its own key: it is already tied to its "added|n" choice
             keys = [self._alias(None if e0.get("added_key") else line_key(e0, results, i), roll_key(e0, i), by_old)
                     for i in range(len(results))]
+            if e0.get("added_key"):
+                # v2.68: two rolls you added on the same ask (two players, one check, no number said) had the same key,
+                # so they shared one set of choices and the second showed the first one's Pass / fail. The later one
+                # gets its own key; the first keeps the old key and the choices saved under it
+                if any(k in added_used for k in keys):
+                    keys = [f"{k}|{e0['added_key']}" for k in keys]
+                added_used.update(keys)
             key0 = keys[0]
             self._apply_presets(e0, keys)   # v2.63: a roll you added: the choices made in its window
             # v2.44: "Asked for" you set (kept under the roll's first key), used for the sheet and the stats
@@ -821,7 +853,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                                and kind != "dc" else "")
                 vs, vs_suggest, effect, effect_suggest = self._combat_fields(key, key0, e, r, side)
                 out.append({"type": "roll", "key": key, "key0": key0, "key_old": roll_key(e0, i), "event": e, "result": r, "summary": summary,
-                            "check": row_e["check"], "check_set": bool(row_e.get("check_set")), "used": row_used, "flags": [], "sid": sid if not (who_override or name) else "",
+                            "check": row_e["check"], "check_set": bool(own) if i else bool(row_e.get("check_set")),   # v2.68: "set by you" is per row: the first row's choice marked every row, which hid Damage on an attack's damage rows
+                            "used": row_used, "flags": [], "sid": sid if not (who_override or name) else "",
                             "player": player, "character": character, "info": info, "odd": odd, "info_only": info_only, "sheet_note": note, "kind": kind,
                             "dm_attack": dm_attack, "outcome": outcome or "", "auto": row_auto or "", "evidence": row_evidence,
                             "reason": self.overrides.get((key, "reason"), ""),
@@ -2010,18 +2043,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self.details.setText("Select a row."); return
         import html as _html
         parts = []
+        # v2.68: every column of the row, the empty ones too (—), then its flags and mix-up notes: nothing is left out
+        # of the short list's details
         for c in (C_SAID, C_CHECK, C_WHO, C_READ, C_OUT, C_USED, C_SHEET, C_NOTE, C_TARGET, C_ADV, C_EFFECT, C_ASKER, C_LINE):
-            w = self.table.cellWidget(i, c)
-            text = ""
-            if w is not None and hasattr(w, "currentText"):
-                text = w.currentText()
-            elif w is not None and hasattr(w, "text"):
-                text = w.text()
-            elif self.table.item(i, c) is not None:
-                text = self.table.item(i, c).text()
-            text = " ".join(str(text or "").split())
-            if text and text not in ("?", "—"):
-                parts.append(f"<b>{_html.escape(COLS[c])}:</b> {_html.escape(text)}")
+            text = " ".join(_cell_text(self.table, i, c).split())
+            shown = _html.escape(text) if text and text not in ("?", "—") else "<span style='color:#8b949e'>—</span>"
+            parts.append(f"<b>{_html.escape(summary_label(COLS[c]))}:</b> {shown}")
+        x = self.shown[i] if 0 <= i < len(getattr(self, "shown", [])) else {}
+        for label, value in (("Flags", "; ".join(x.get("flags") or [])), ("Check this", x.get("odd") or ""),
+                             ("Why not counted", x.get("reason") or "")):
+            if value:
+                parts.append(f"<b>{label}:</b> {_html.escape(' '.join(str(value).split()))}")
         when = self.table.item(i, C_TIME).text() if self.table.item(i, C_TIME) else ""
         try:
             if hasattr(self, "timeline") and 0 <= i < len(getattr(self, "shown", [])):
@@ -3678,6 +3710,33 @@ class SessionSummaryDialog(QDialog):
             QTimer.singleShot(0, lambda: opener(wanted))
 
 
+LINE_LABEL = 150   # v2.68: letters of a line shown in the Add roll window's line lists
+
+
+class LineCombo(QComboBox):
+    """v2.68: a list of transcript lines. With no line chosen it opens scrolled to the roll's line (it opened at the
+    top, minutes away); the list is as wide as the screen allows so a long line can be read."""
+
+    def __init__(self, anchor=None, parent=None):
+        super().__init__(parent)
+        self._anchor = anchor
+
+    def showPopup(self):
+        view = self.view()
+        try:
+            screen = self.screen().availableGeometry().width() if self.screen() else 1600
+            view.setMinimumWidth(min(max(self.width(), view.sizeHintForColumn(0) + 30), int(screen * 0.7)))
+        except Exception:
+            pass
+        super().showPopup()
+        if not self.currentData():
+            i = self.findData(self._anchor() if callable(self._anchor) else self._anchor)
+            if i >= 0:
+                from PySide6.QtWidgets import QAbstractItemView as _V
+                view.scrollTo(self.model().index(i, 0), _V.PositionAtCenter)
+                view.setCurrentIndex(self.model().index(i, 0))
+
+
 class AddRollDialog(QDialog):
     """v2.46: a roll the finder missed, added at one line. v2.63: the whole roll (lines, type fields, Loot, types of your
     own, damage of an earlier attack). v2.63.1: only the fields and line names of the type chosen, numbers typed, re-rolls,
@@ -3704,6 +3763,7 @@ class AddRollDialog(QDialog):
         a = dict(existing or {})
         pre = dict(a.get("lines") or {})
         pre.update(preselect or {})
+        self._anchor_id = anchor_id or pre.get("roll") or pre.get("ask")
         if anchor_id and not pre.get("roll") and not pre.get("ask"):
             pre["roll"] = anchor_id
         self.setWindowTitle(title or ("Edit the roll you added" if a.get("_editing") else "Add roll here"))
@@ -3722,6 +3782,12 @@ class AddRollDialog(QDialog):
             c = QComboBox(); c.setEditable(editable)
             c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); c.setMinimumContentsLength(18)
             c.addItems(list(items))
+            return c
+
+        def line_combo():
+            # v2.68: a list of lines opens at the roll's own line when none is chosen yet, and is wide enough to read
+            c = LineCombo(lambda: self._anchor_id); c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            c.setMinimumContentsLength(18)
             return c
 
         self.form = top = QFormLayout()
@@ -3764,7 +3830,7 @@ class AddRollDialog(QDialog):
         self.slot, self._slot_rows = {}, {}
         for name in self.SLOTS:
             row = QWidget(); h = QHBoxLayout(row); h.setContentsMargins(0, 0, 0, 0)
-            c = combo(); self._fill_lines(c)
+            c = line_combo(); self._fill_lines(c)
             want = pre.get(name)
             if name in ("damage", "damage2"):
                 d = list(pre.get("damage") or [])
@@ -3854,7 +3920,7 @@ class AddRollDialog(QDialog):
         for n in range(3):
             row = QWidget(); h = QHBoxLayout(row); h.setContentsMargins(0, 0, 0, 0)
             nb = num("—"); natc = combo(); natc.addItem("—", None); natc.addItem("nat 20", 20); natc.addItem("nat 1", 1)
-            ln = combo(); self._fill_lines(ln, empty="its line —")
+            ln = line_combo(); self._fill_lines(ln, empty="its line —")
             h.addWidget(nb); h.addWidget(natc); h.addWidget(ln, 1)
             self.rerolls.append((nb, natc, ln))
             rf.addRow(f"Re-roll {n + 1}", row)
@@ -3884,7 +3950,7 @@ class AddRollDialog(QDialog):
             for label, v in self.ADV:
                 adv.addItem(label, v)
             by = combo(True, [""] + list(targets)); by.setToolTip("Who rolled it (Guard 1, the captain…)")
-            ln = combo(); self._fill_lines(ln, empty="its line —")
+            ln = line_combo(); self._fill_lines(ln, empty="its line —")
             g.addWidget(nb, 0, 0); g.addWidget(adv, 0, 1); g.addWidget(by, 0, 2); g.addWidget(ln, 1, 0, 1, 3)
             self.against.append((nb, adv, by, ln)); self._against_rows.append(row)
             kf.addRow(f"Their roll {n + 1}", row)
@@ -4011,7 +4077,7 @@ class AddRollDialog(QDialog):
     # ---- the line lists ----
     def _label(self, s):
         text = str(s.get("text") or "").strip()
-        return f"{self.fmt(float(s['start']))[:8]}  {self.who_of(s.get('speaker_id', ''))}: {text[:60]}" + ("…" if len(text) > 60 else "")
+        return f"{self.fmt(float(s['start']))[:8]}  {self.who_of(s.get('speaker_id', ''))}: {text[:LINE_LABEL]}" + ("…" if len(text) > LINE_LABEL else "")   # v2.68: was 60 letters
 
     def _fill_lines(self, c, empty="—", keep=None):
         c.blockSignals(True)

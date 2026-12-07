@@ -1,7 +1,7 @@
 """v2.67: a box that folds to its title line (▸ / ▾), with the folded state remembered in window_state.ini.
 Used for the editor's lower panels (speaker mapping, Segments, Speakers, Transcript)."""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QToolButton, QVBoxLayout, QWidget, QSizePolicy
+from PySide6.QtWidgets import QFrame, QPushButton, QVBoxLayout, QWidget, QSizePolicy
 
 
 class FoldBox(QFrame):
@@ -12,9 +12,14 @@ class FoldBox(QFrame):
         self.key = key
         self.setFrameShape(QFrame.StyledPanel)
         lay = QVBoxLayout(self); lay.setContentsMargins(4, 2, 4, 4); lay.setSpacing(2)
-        self.header = QToolButton(); self.header.setCheckable(True); self.header.setAutoRaise(True)
-        self.header.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.header.setStyleSheet("QToolButton { font-weight: 600; border: none; }")
+        # v2.68: a flat button across the whole box (a click anywhere on the title line folds it), text on the left,
+        # and the same text colour open or folded (the checked state was dark on a dark theme)
+        self.header = QPushButton(); self.header.setCheckable(True); self.header.setFlat(True)
+        self.header.setCursor(Qt.PointingHandCursor)
+        self.header.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.header.setStyleSheet("QPushButton, QPushButton:checked, QPushButton:hover, QPushButton:pressed "
+                                  "{ font-weight: 600; border: none; background: transparent; text-align: left; "
+                                  "padding: 3px 2px; color: palette(window-text); }")
         self.title = title
         self.content = content
         lay.addWidget(self.header); lay.addWidget(content, 1)

@@ -456,6 +456,10 @@ class MainWindow(QMainWindow):
                          (COL_GAPS, "Gaps with sound marked checked in Suggested ranges, out of all of them (as it was last closed)."),
                          (COL_ROLLS, "The roll finder's own “% checked” when it was last closed. “not opened” until then.")):
             self.recording_table.horizontalHeaderItem(col).setToolTip(tip)
+        # v2.68: click a column title to sort by it (again: reversed; a third time: your own order). A view only.
+        self._rec_sort = None
+        self.recording_table.horizontalHeader().setSectionsClickable(True)
+        self.recording_table.horizontalHeader().sectionClicked.connect(self._sort_recordings_by_column)
         self.recording_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.recording_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.recording_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -829,6 +833,7 @@ class MainWindow(QMainWindow):
         run_ids = [run["id"] for runs in self._run_stats.values() for run in runs]
         if run_ids and hasattr(self.db, "meta_many"):
             self._run_meta = self.db.meta_many([ROLL_PROGRESS_KEY.format(i) for i in run_ids] + [GAP_PROGRESS_KEY.format(i) for i in run_ids])
+        recs = self._sorted_recordings(recs)
         for row in recs:
             r = self.recording_table.rowCount()
             self.recording_table.insertRow(r)
@@ -921,8 +926,15 @@ class MainWindow(QMainWindow):
         if rid is None and ids:
             rid = ids[0]
         rec = self.db.get_recording(rid) if rid else None
+        # v2.68: with no session picked the strip is one line (like the folded queue), so the list gets the room
+        box = self.session_stack.parentWidget()
         if not rec:
-            self.session_stack.setCurrentIndex(0); return
+            self.session_stack.setCurrentIndex(0)
+            self.session_stack.setMaximumHeight(self.session_hint.sizeHint().height() + 6)
+            if box is not None: box.setMaximumHeight(self.session_hint.sizeHint().height() + 44)
+            return
+        self.session_stack.setMaximumHeight(16777215)
+        if box is not None: box.setMaximumHeight(16777215)
         self.session_stack.setCurrentIndex(1)
         keys = rec.keys()
         title = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
@@ -1403,11 +1415,40 @@ class MainWindow(QMainWindow):
         self.recording_table.setSelectionMode(mode)
 
     def move_selected_recordings(self, delta):
+        self._rec_sort = None   # v2.68: moving a session is in your own order, not a column's
         ids = self.selected_recording_ids()
         if not ids or not self.current_campaign_id:
             self._notify("Select one or more recordings to move."); return
         self.db.move_recordings(self.current_campaign_id, ids, delta)
         self.refresh_recordings(); self._select_recordings(ids)
+
+    SORT_COLUMNS = {COL_TITLE: "title", COL_PLAYED: "played", COL_SPEAKERS: "speakers", COL_GAPS: "gaps", COL_ROLLS: "rolls",
+                    COL_SIZE: "size", COL_IMPORTED: "imported"}
+
+    def _sorted_recordings(self, recs):
+        """v2.68: the sessions in the order of the column title clicked (the saved order is not changed)."""
+        header = self.recording_table.horizontalHeader()
+        chosen = getattr(self, "_rec_sort", None)
+        if not chosen:
+            header.setSortIndicatorShown(False)
+            return recs
+        col, desc = chosen
+        from .session_list import sort_sessions
+        def run_of(rec):
+            runs = self._run_stats.get(rec["id"], [])
+            return runs[min(self._stats_pos.get(rec["id"], 0), len(runs) - 1)] if runs else None
+        header.setSortIndicatorShown(True); header.setSortIndicator(col, Qt.DescendingOrder if desc else Qt.AscendingOrder)
+        return sort_sessions(list(recs), self.SORT_COLUMNS[col], desc, run_of, getattr(self, "_run_meta", {}))
+
+    def _sort_recordings_by_column(self, col):
+        if col not in self.SORT_COLUMNS:
+            return
+        now = getattr(self, "_rec_sort", None)
+        self._rec_sort = (col, False) if not now or now[0] != col else ((col, True) if not now[1] else None)
+        self.refresh_recordings()
+        name = RECORDING_COLUMNS[col]
+        self._notify(f"Sorted by {name}" + (", highest first" if self._rec_sort[1] else "") + ". Click the title again to reverse, a third time for your own order."
+                     if self._rec_sort else "Back to your own order.")
 
     def sort_recordings_by_name(self):
         if not self.current_campaign_id: return

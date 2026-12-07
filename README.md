@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.67
+# Local SessionKeeper — v2.68
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.67 (current)
+## v2.68 (current)
+
+Fixes from the screen tests of v2.66 and v2.67: a busy window that stayed open after quick work, fold titles, rows as tall as their text, Suggested ranges beside the editor, two rolls added on one ask. The playback bar has Start here / End here again, the session list sorts by a column title, and the roll finder's details show every field.
+
+## v2.67
 
 Every Whisper run is told the language (English; Audio settings → Language). The selected session is a strip under the list, with the file's date offered as the played-on date. The editor has one transport bar, folding lower panels and a tools strip with live counts; the roll finder has a short list on the left and the selected roll's details and lines on the right, a taller timeline, and Possible rolls… for numbers it did not take. Correct names leaves ordinary words alone; Campaign names has three menus and Merge near-duplicates…. Details in CHANGELOG.md.
 

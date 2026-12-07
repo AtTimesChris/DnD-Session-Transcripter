@@ -129,6 +129,15 @@ class TranscriptSaveWorker(QThread):
                 except Exception: pass
 
 
+TEXT_ROW_MAX=420   # v2.68: a line's text box grows to this height (was 170), then scrolls
+
+
+def text_row_height(lines,line_spacing,margin=4,frame=1,most=TEXT_ROW_MAX):
+    """v2.68: the height in pixels of a line's text box that shows `lines` lines of text whole."""
+    px=int(max(1,round(float(lines or 1)))*line_spacing+2*margin+2*frame+2)
+    return max(30,min(most,px))
+
+
 class TranscriptEditor(QDialog):
     def __init__(self, run, parent=None, audio_path=None, vocabulary_terms=None, edit_events=None, vocabulary_aliases=None, backup_dir="backups", autosave_callback=None, database_path=None, logger=None, name_db=None, campaign_id=None, book_terms=None):
         build_started=time.perf_counter()
@@ -416,18 +425,23 @@ class TranscriptEditor(QDialog):
             b.setText(text)
             if tip: b.setToolTip(tip)
         self._more_hidden=QWidget(self); self._more_hidden.hide()
-        for b in (self.play_filtered_btn,self.play_previous_same_btn,self.set_start_here_btn,self.set_end_here_btn): b.setParent(self._more_hidden)
+        # v2.68: set start / end at the playhead are back on the bar (used all the time while fixing times)
+        self.set_start_here_btn.setText("⇤ Start here"); self.set_end_here_btn.setText("⇥ End here")
+        for b in (self.play_filtered_btn,self.play_previous_same_btn): b.setParent(self._more_hidden)
         from PySide6.QtWidgets import QToolButton, QMenu
         self.more_btn=QToolButton(); self.more_btn.setText("⋯ More"); self.more_btn.setPopupMode(QToolButton.InstantPopup)
-        self.more_btn.setToolTip("Play filtered segments, previous line of the same speaker, set start / end at the playhead.")
+        self.more_btn.setToolTip("Play filtered segments, previous line of the same speaker.")
         more=QMenu(self.more_btn); more.setToolTipsVisible(True); self._more_actions=[]
-        for b in (self.play_filtered_btn,self.play_previous_same_btn,self.set_start_here_btn,self.set_end_here_btn):
+        for b in (self.play_filtered_btn,self.play_previous_same_btn):
             act=more.addAction(b.text()); act.setToolTip(b.toolTip()); act.triggered.connect(lambda _=False,btn=b: btn.click()); self._more_actions.append((act,b))
         more.aboutToShow.connect(lambda: [ (a.setEnabled(b.isEnabled()), a.setText(b.text())) for a,b in self._more_actions])
         self.more_btn.setMenu(more)
-        self.transport=QHBoxLayout(); self.transport.setSpacing(4)
-        for w in (self.play_previous_btn,self.play_segment_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn,self.set_end_btn,self.more_btn):
-            self.transport.addWidget(w)
+        self.transport=QHBoxLayout(); self.transport.setSpacing(6)
+        # v2.68: three groups with a gap between them: play, times, more
+        for group in ((self.play_previous_btn,self.play_segment_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn),
+                      (self.set_end_btn,self.set_start_here_btn,self.set_end_here_btn),(self.more_btn,)):
+            for w in group: self.transport.addWidget(w)
+            self.transport.addSpacing(10)
         self.transport.addSpacing(8); self.transport.addWidget(self.seek_slider,1); self.transport.addWidget(self.seek_label)
         self.transport.addSpacing(8); self.transport.addWidget(QLabel("Speed")); self.transport.addWidget(self.speed_slider); self.transport.addWidget(self.speed_label)
         self.transport.addWidget(QLabel("🔊")); self.transport.addWidget(self.volume_slider); self.transport.addWidget(self.volume_label)
@@ -591,6 +605,7 @@ class TranscriptEditor(QDialog):
         self._text_resize_timer=QTimer(self); self._text_resize_timer.setSingleShot(True); self._text_resize_timer.setInterval(70)
         self._pending_resize_editor=None
         self._text_resize_timer.timeout.connect(self._apply_pending_text_resize)
+        self.table.horizontalHeader().sectionResized.connect(lambda col,*_: self._refit_built_rows() if col==3 else None)
         self.suggestion_toggle = QPushButton("Hide suggestions")
         self.suggestion_toggle.setCheckable(True)
         self.suggestion_toggle.toggled.connect(self.toggle_suggestions)
@@ -637,14 +652,14 @@ class TranscriptEditor(QDialog):
         actions=QGridLayout(); actions.setSpacing(8); actions.setContentsMargins(0,0,0,0)
         actions.addWidget(action_group("Segments",[("＋ Add below",self.add_below),("Remove",self.remove_selected),
             ("Split at cursor",self.split_at_cursor),("Split at | …",self.split_markup),("Merge previous",self.merge_previous),
-            ("Remove duplicates…",self.remove_duplicates),("Review duplicates…",self.review_duplicates)]),0,0)
+            ("Remove duplicates…",self.remove_duplicates),("Review duplicates…",self.review_duplicates)]),0,0,Qt.AlignTop)
         actions.addWidget(action_group("Speakers",[("Add speaker",self.add_speaker),("Merge IDs…",self.merge_speakers),
             ("Undo merge",self.undo_speaker_merge),("Reset…",self.reset_speaker_assignments),
             ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers),
-            ("Save voiceprints",self.save_voiceprints_now)]),0,1)
+            ("Save voiceprints",self.save_voiceprints_now)]),0,1,Qt.AlignTop)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
             ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Roll finder…",self.roll_finder),
-            ("Mark roll at line…",self.mark_roll)]),1,0,1,2)
+            ("Mark roll at line…",self.mark_roll)]),1,0,1,2,Qt.AlignTop)
         actions.setRowStretch(2,1)
         actions_panel=QWidget(); actions_panel.setLayout(actions)
         mapping_inner=QWidget()
@@ -1153,7 +1168,7 @@ class TranscriptEditor(QDialog):
         speaker.setCurrentIndex(max(0,speaker.findData(sid)))
         self._style_speaker_combo(speaker,sid)
         self._register_speaker_combo(speaker)
-        text=QPlainTextEdit(); text.setPlainText(seg.get('text','')); text.setMinimumHeight(44); text.setMaximumHeight(170)
+        text=QPlainTextEdit(); text.setPlainText(seg.get('text','')); text.setMinimumHeight(30); text.setMaximumHeight(TEXT_ROW_MAX)
         text.setToolTip("The text area grows with its contents. You can also resize the row.")
         text.setProperty("table_row",row)
         text.installEventFilter(self)   # v2.44: Enter on a line with | offers to split it
@@ -1169,6 +1184,7 @@ class TranscriptEditor(QDialog):
         speaker.currentIndexChanged.connect(lambda _=None,w=speaker,c=confirmed: self._speaker_changed(w,c))
         speaker.currentIndexChanged.connect(self._schedule_draft_save)
         text.textChanged.connect(lambda w=text: self._schedule_text_resize(w))
+        self._queue_fit(text)   # v2.68: a row is as tall as its text from the moment it is built
         text.textChanged.connect(self._schedule_draft_save)
         confirmed.toggled.connect(self._schedule_draft_save); sample.toggled.connect(self._schedule_draft_save)
         # v2.47: a Reviewed line gets a faint tint, so what is left to check stands out (set once per row, only when it changes)
@@ -1328,18 +1344,40 @@ class TranscriptEditor(QDialog):
         self._pending_resize_editor=editor
         self._text_resize_timer.start()
 
+    def _queue_fit(self, editor):
+        """v2.68: fit this line's row to its text shortly (rows are built in batches as they scroll into view)."""
+        queue=getattr(self,"_fit_queue",None)
+        if queue is None: queue=self._fit_queue=[]
+        queue.append(editor)
+        timer=getattr(self,"_text_resize_timer",None)
+        if timer is not None and not timer.isActive(): timer.start()   # not restarted: rows built while scrolling must not put it off
+
+    def _refit_built_rows(self,*_):
+        """v2.68: the text column changed width: the built rows are fitted again."""
+        for row in range(self.table.rowCount()):
+            w=self.table.cellWidget(row,3)
+            if w is not None: self._queue_fit(w)
+
     def _apply_pending_text_resize(self):
         editor=self._pending_resize_editor
         self._pending_resize_editor=None
-        if editor is None:
-            return
-        self._resize_text_editor(editor, self._find_widget_row(editor))
+        queue=getattr(self,"_fit_queue",None) or []
+        self._fit_queue=[]
+        seen=set()
+        for ed in ([editor] if editor is not None else [])+queue:
+            if id(ed) in seen: continue
+            seen.add(id(ed))
+            try: row=self._find_widget_row(ed)
+            except RuntimeError: continue
+            self._resize_text_editor(ed,row)
 
     def _resize_text_editor(self, editor, row):
         try:
             if row < 0: return
-            doc_height=editor.document().size().height()
-            height=max(30,min(170,int(doc_height+10)))   # v2.67: one-line text gets a shorter row (was at least 44)
+            # v2.68: a QPlainTextEdit's document height is its number of lines (wrapped ones counted), not pixels: it
+            # was used as pixels, so every row stayed at the smallest height and long lines had to be scrolled
+            height=text_row_height(editor.document().size().height(),editor.fontMetrics().lineSpacing(),
+                                   editor.document().documentMargin(),editor.frameWidth())
             if editor.height()!=height: editor.setFixedHeight(height)
             if row < self.table.rowCount() and self.table.rowHeight(row)!=height+6:
                 self.table.setRowHeight(row,height+6)
@@ -1387,8 +1425,11 @@ class TranscriptEditor(QDialog):
             if lay is not None: lay.setAlignment(self.mapping_fold, Qt.Alignment() if self.mapping_fold.is_open() else Qt.AlignTop)
             sizes=self._left_split.sizes(); total=sum(sizes)
             if total<=0: return
+            # v2.68: only the height the open boxes need (any open box used to force 300 px or 45%); an open speaker
+            # mapping keeps room for its table
+            self._bottom_panel.layout().activate()
             want=self._bottom_panel.sizeHint().height()
-            if any(f.is_open() for f in self._folds): want=max(want,min(300,int(total*0.45)))
+            if self.mapping_fold.is_open(): want=max(want,min(260,int(total*0.4)))
             want=min(want,int(total*0.6))
             self._left_split.setSizes([total-want,want])
         except (RuntimeError, AttributeError):
@@ -1453,6 +1494,7 @@ class TranscriptEditor(QDialog):
         focus=QApplication.focusWidget()
         if focus is not None and any(w is not None and (focus is w or w.isAncestorOf(focus)) for w in widgets): return False
         if self._pending_resize_editor is widgets[3]: return False
+        self._fit_queue=[w for w in getattr(self,'_fit_queue',[]) if w is not widgets[3]]   # v2.68: a recycled row is not fitted
         try: seg=self._row_segment(row)
         except Exception: return False
         seg['text']=widgets[3].toPlainText()   # as typed (reading strips it; staging keeps it whole, like the widget)
@@ -1967,18 +2009,27 @@ class TranscriptEditor(QDialog):
         marked=read_json(db.meta_get(GAPS_CHECKED_KEY.format(self.run["id"])),[]) if db else []
         dlg=SuggestedRangesDialog(compute,fmt_time,self._play_range,self._pause_or_resume_clip,tried,checked,getattr(self,"_suggest_loose",False),self,
                                   checked=marked)
-        result=dlg.exec(); self._suggest_loose=dlg.loose.isChecked()
-        if db:   # v2.66: the rows marked checked, and the gaps count for the main window's Gaps checked column
-            try:
-                done,total=dlg.gap_counts()
-                db.meta_set(GAPS_CHECKED_KEY.format(self.run["id"]),json.dumps(dlg.checked_entries()))
-                db.meta_set(GAP_PROGRESS_KEY.format(self.run["id"]),json.dumps({"checked":done,"total":total}))
-                self._main_window_refresh()
-            except Exception:
-                if self.logger: self.logger.exception("Could not save the checked gaps")
-        if result!=QDialog.Accepted or not dlg.chosen: return
-        self._suggest_return=True
-        self.retranscribe_range(preset=dlg.chosen)
+        # v2.68: not blocking: the editor can be used (and lines corrected) while the list is open
+        open_one=getattr(self,"_suggest_dlg",None)
+        try:
+            if open_one is not None and open_one.isVisible(): open_one.close()
+        except RuntimeError: pass
+        def finished(result):
+            self._suggest_dlg=None
+            self._suggest_loose=dlg.loose.isChecked()
+            if db:   # v2.66: the rows marked checked, and the gaps count for the main window's Gaps checked column
+                try:
+                    done,total=dlg.gap_counts()
+                    db.meta_set(GAPS_CHECKED_KEY.format(self.run["id"]),json.dumps(dlg.checked_entries()))
+                    db.meta_set(GAP_PROGRESS_KEY.format(self.run["id"]),json.dumps({"checked":done,"total":total}))
+                    self._main_window_refresh()
+                except Exception:
+                    if self.logger: self.logger.exception("Could not save the checked gaps")
+            if result!=QDialog.Accepted or not dlg.chosen: return
+            self._suggest_return=True
+            self.retranscribe_range(preset=dlg.chosen)
+        dlg.setModal(False); dlg.finished.connect(finished); self._suggest_dlg=dlg
+        dlg.show(); dlg.raise_(); dlg.activateWindow()
 
     def _save_roll_progress(self,run_id,pct,done,rows):
         """v2.66: the roll finder's "% checked" when it closes, for the main window's Rolls checked column."""

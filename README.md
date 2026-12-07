@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.69
+# Local SessionKeeper — v2.70
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.69 (current)
+## v2.70 (current)
+
+The Session summary makes achievements from the rolls you ticked (natural 20s, biggest hit, killing blows, healing and more) and shows each character's luck from the d20 faces that were said, with how much is just chance.
+
+## v2.69
 
 The roll finder has What you corrected…: your choices in a session grouped by what the finder got wrong, biggest group first, to copy into notes. Healing given as "N points of HP" is found.
 

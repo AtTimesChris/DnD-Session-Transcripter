@@ -1,0 +1,141 @@
+"""v2.70: achievements made automatically from the roll finder's rows (no AI). Only rows ticked ✓ Checked count, so an
+award is only ever given for something you confirmed. Each award names who earned it, why (with the number) and,
+where it is one roll, the time to go to. Fun titles come from a built-in list per award, picked by the session's name
+so they vary between sessions but stay the same each time a session is opened. Qt-free; tested in
+tests/test_v270_achievements.py.
+
+rows: the roll log rows the roll finder saves (see roll_finder.session_stats), each with "checked" since v2.70."""
+import zlib
+
+from .roll_finder import session_stats
+
+DM = "DM"
+
+# award -> (plain name, title templates). The first title is the plain one.
+TITLES = {
+    "nat20": ("Most natural 20s", ["Fortune's Favourite", "The Dice Whisperer", "Twenty Again", "Lady Luck's Chosen"]),
+    "nat1": ("Most natural 1s", ["Cursed Dice", "Friend of the Floor", "One of Those Nights", "The Fumbler"]),
+    "big_hit": ("Biggest hit", ["Heavy Hitter", "That Left a Mark", "One Big Swing", "The Haymaker"]),
+    "damage": ("Most damage dealt", ["The Wrecking Ball", "Damage Dealer", "Leading the Charge", "Unstoppable"]),
+    "kills": ("Most killing blows", ["The Finisher", "Last Word", "Closing Time", "Reaper's Apprentice"]),
+    "downs": ("Went down most", ["Floor Inspector", "Down but Not Out", "Gravity's Friend", "Taking a Nap"]),
+    "deaths": ("Died", ["Gone Too Soon", "A Hero's End", "See You on the Other Side"]),
+    "healing": ("Most healing done", ["The Lifeline", "Patch-Up Artist", "Keeper of the Party", "Field Medic"]),
+    "accuracy": ("Best aim", ["Sharpshooter", "Never Misses", "Dead Eye", "On Target"]),
+    "skill": ("Most checks of one skill", ["Specialist", "One-Trick Wonder", "Practice Makes Perfect", "The Expert"]),
+    "saves": ("Most saves passed", ["Unshakeable", "Iron Will", "Not Today", "Tough as Nails"]),
+    "target": ("Most attacked by the DM", ["The Lightning Rod", "Everyone's Favourite Target", "Punching Bag", "Front Line"]),
+    "dm_hits": ("DM: most attacks that hit", ["The Dungeon Master Strikes", "No Mercy", "Behind the Screen", "Rolling Hot"]),
+}
+ORDER = list(TITLES)
+MIN_ATTACKS = 4      # attacks needed before Best aim is given
+MIN_SKILL = 3        # checks of one skill before Specialist is given
+
+
+def _counted(rows, checked_only=True):
+    return [r for r in rows if (r.get("checked") or not checked_only)]
+
+
+def title_for(award, seed="", names=None):
+    """The fun title of an award: yours when you renamed it (names: {award: title}), else one from the list, picked by
+    the seed (the session's name)."""
+    if names and names.get(award):
+        return names[award]
+    options = TITLES[award][1]
+    return options[zlib.crc32(f"{seed}|{award}".encode("utf-8")) % len(options)]
+
+
+def _best(stats, key, least=1, skip=()):
+    """([who], value) of the highest stats[who][key] (ties share it), or None under `least`."""
+    top = max((s.get(key, 0) for w, s in stats.items() if w not in skip), default=0)
+    if top < least:
+        return None
+    return sorted(w for w, s in stats.items() if w not in skip and s.get(key, 0) == top), top
+
+
+def achievements(rows, seed="", names=None, checked_only=True):
+    """-> [{"award", "name", "title", "who": [names], "reason", "start": time or None, "keys": [row keys]}] in a fixed
+    order. Only ticked rows count (checked_only). An award nobody earned is left out."""
+    used = _counted(rows, checked_only)
+    stats = session_stats(used)
+    players = {w: s for w, s in stats.items() if w not in (DM, "(not set)", "")}
+    out = []
+
+    def add(award, who, reason, start=None, keys=()):
+        out.append({"award": award, "name": TITLES[award][0], "title": title_for(award, seed, names), "who": list(who),
+                    "reason": reason, "start": start, "keys": [k for k in keys if k]})
+
+    def plural(n, one, many=None):
+        return f"{n} {one if n == 1 else (many or one + 's')}"
+
+    for award, key, least, word in (("nat20", "nat20", 1, "natural 20"), ("nat1", "nat1", 1, "natural 1")):
+        best = _best(players, key, least)
+        if best:
+            add(award, best[0], plural(best[1], word))
+    hits = [r for r in used if r.get("kind") == "damage" and r.get("damage") is not None and r.get("role") != "DM"
+            and (r.get("character") or r.get("player"))]
+    if hits:
+        top = max(hits, key=lambda r: (int(r["damage"]), -float(r.get("start") or 0)))
+        target = f" on {top['vs']}" if top.get("vs") else ""
+        add("big_hit", [top.get("character") or top.get("player")], f"{int(top['damage'])} damage in one hit{target}",
+            float(top.get("start") or 0), [top.get("key")])
+    for award, key, least, text in (("damage", "damage_dealt", 1, "{} damage dealt (totals said)"),
+                                    ("kills", "kills", 1, None), ("downs", "downs", 1, None), ("deaths", "deaths", 1, None),
+                                    ("healing", "healing_done", 1, "{} hit points healed")):
+        best = _best(players, key, least)
+        if not best:
+            continue
+        n = best[1]
+        reason = text.format(n) if text else {"kills": plural(n, "killing blow"), "downs": f"went down {plural(n, 'time')}",
+                                              "deaths": f"died {plural(n, 'time')}"}[key]
+        add(award, best[0], reason)
+    aim = {w: s["hits"] / s["attacks"] for w, s in players.items() if s.get("attacks", 0) >= MIN_ATTACKS and s.get("hits", 0)}
+    if aim:
+        top = max(aim.values())
+        who = sorted(w for w, v in aim.items() if v == top)
+        s = players[who[0]]
+        add("accuracy", who, f"{s['hits']} of {s['attacks']} attacks hit ({round(100 * top)}%)")
+    skills, saves = {}, {}
+    for r in used:
+        who = r.get("character") or r.get("player")
+        if not who or r.get("kind") != "roll" or r.get("role") == "DM":
+            continue
+        if r.get("check_kind") in ("skill", "check") and r.get("check"):
+            skills.setdefault((who, r["check"]), []).append(r)
+        if r.get("check_kind") in ("save", "death") and r.get("outcome") == "pass":
+            saves.setdefault(who, []).append(r)
+    if skills:
+        (who, check), found = max(skills.items(), key=lambda kv: (len(kv[1]), kv[0]))
+        if len(found) >= MIN_SKILL:
+            passed = sum(1 for r in found if r.get("outcome") == "pass")
+            add("skill", [who], f"{len(found)} {check}s" + (f", {passed} passed" if passed else ""), None, [r.get("key") for r in found])
+    if saves:
+        top = max(len(v) for v in saves.values())
+        if top >= 2:
+            add("saves", sorted(w for w, v in saves.items() if len(v) == top), plural(top, "save") + " passed")
+    best = _best(players, "attacked", 2)
+    if best:
+        who = best[0]
+        add("target", who, f"attacked {plural(best[1], 'time')} by the DM" + (f", hit {players[who[0]].get('hit_by_dm', 0)}" if len(who) == 1 else ""))
+    dm_hits = sum(s.get("hit_by_dm", 0) for s in players.values())
+    dm_tries = sum(s.get("attacked", 0) for s in players.values())
+    if dm_hits >= 2:
+        add("dm_hits", [DM], f"{dm_hits} of {dm_tries} attacks hit")
+    out.sort(key=lambda a: ORDER.index(a["award"]))
+    return out
+
+
+def coverage(rows):
+    """(ticked, all) rows that could count: how much of the session the awards are worked out from."""
+    real = [r for r in rows if r.get("kind") not in ("ignored", "cancelled")]
+    return sum(1 for r in real if r.get("checked")), len(real)
+
+
+def as_text(awards, dm_label="DM", fmt_time=None):
+    """The awards as Markdown lines, for a session note."""
+    lines = []
+    for a in awards:
+        who = ", ".join(dm_label if w == DM else w for w in a["who"])
+        when = f" ({fmt_time(a['start'])})" if fmt_time and a.get("start") is not None else ""
+        lines.append(f"- **{a['title']}** ({a['name']}): {who}, {a['reason']}{when}")
+    return "\n".join(lines)

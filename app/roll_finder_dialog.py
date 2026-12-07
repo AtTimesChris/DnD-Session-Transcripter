@@ -1458,7 +1458,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 continue   # v2.57: a folder's own lines (what for, asked, against, result) are not rolls
             if x["type"] == "taken":
                 rows.append({"kind": "taken", "key": x["key"], "start": x["start"], "amount": x["taken"]["amount"], "target": x["target"],
-                             "text": x["taken"]["text"], "vs": x.get("vs", ""), "effect": x.get("effect", "")})
+                             "text": x["taken"]["text"], "vs": x.get("vs", ""), "effect": x.get("effect", ""),
+                             "checked": bool(x.get("checked"))})   # v2.70: achievements count ticked rows only
                 continue
             e, r = x["event"], x["result"]
             if not r and not x["character"] and not x["player"] and not x["dm_attack"] and x["outcome"] != "none":
@@ -1471,7 +1472,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "damage": damage_total(r) if r else None, "note": x["odd"], "text": (r or {}).get("text") or e["ask_text"],
                          "shield": bool(e.get("shield")), "context": (e.get("context") or "")[:300],
                          "vs": x.get("vs", ""), "effect": x.get("effect", ""),
-                         "effect_suggest": "" if x.get("effect") else x.get("effect_suggest", "")})   # v2.59: counted in the summary title
+                         "effect_suggest": "" if x.get("effect") else x.get("effect_suggest", ""),   # v2.59: counted in the summary title
+                         "checked": bool(x.get("checked")),
+                         # v2.70: the d20 face said ("17 plus 5": 17), for the luck figures
+                         "die": ((r or {}).get("die") or (r or {}).get("nat")) if (r or {}).get("kind") == "d20" else None})
             if x["kind"] == "damage" and rows[-1]["damage"] is not None and last_damage.get((e["start"], x["character"] or x["player"])) != x["key"]:
                 rows[-1]["kind"] = "damage_repeat"   # an earlier figure for the same roll: shown, not added up
             if x.get("repeat") and not x["dm_attack"]:   # v2.55: the same roll is counted on another row
@@ -3599,6 +3603,8 @@ class SessionSummaryDialog(QDialog):
                                                                                    ms[l.row(it)].get("session", "")))
             bl.addWidget(lst); layout.addWidget(box)
         self._combat_box(layout)
+        self._achievements_box(layout, title)
+        self._luck_box(layout)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
         # v2.50.3: wide enough for every column the first time, then the size you left it.
         # v2.50.5: tall enough for every row too (it opened 360 high: two rows showed). Saved under new names so
@@ -3613,6 +3619,60 @@ class SessionSummaryDialog(QDialog):
         self.resize(max(1000, min(wanted, screen_w - 40)), min(wanted_h, screen_h - 60))
         from .window_state import remember
         remember(self, "campaign_summary_v2" if title.startswith("Campaign") else "session_summary_v2")
+
+    def _achievements_box(self, layout, seed=""):
+        """v2.70: awards made from the ticked rows (achievements.py): title, who, why. Double-click one that is a single
+        roll to go to it; Copy puts them on the clipboard as text for a session note."""
+        from .achievements import achievements, as_text, coverage
+        if not any("checked" in r for r in self.rows):
+            return   # a roll log saved before v2.70 (campaign summary): no ticks to go by
+        sessions = sorted({str(r.get("session") or "") for r in self.rows})
+        awards = achievements(self.rows, seed="|".join(sessions) or seed)
+        ticked, total = coverage(self.rows)
+        box = QGroupBox(f"Achievements ({len(awards)}) · from the {ticked} of {total} rows ticked ✓")
+        box.setToolTip("Made automatically from rows ticked ✓ Checked only, so an award is for something you confirmed. "
+                       "Tick more rows in the roll finder and open the summary again for more.")
+        bl = QVBoxLayout(box)
+        from PySide6.QtWidgets import QListWidget, QApplication
+        lst = QListWidget(); lst.setMaximumHeight(170)
+        for a in awards:
+            who = ", ".join(self.dm_label if w == DM_ROW else w for w in a["who"])
+            when = f"  ·  {self.fmt_time(float(a['start']))[:8]}" if a.get("start") is not None else ""
+            lst.addItem(f"🏆 {a['title']} ({a['name']}): {who}, {a['reason']}{when}")
+        if not awards:
+            lst.addItem("None yet: tick ✓ the rows you have checked in the roll finder.")
+        if self.go:
+            lst.itemDoubleClicked.connect(lambda it, l=lst, aw=awards: (self.go(float(aw[l.row(it)]["start"]), "")
+                                          if l.row(it) < len(aw) and aw[l.row(it)].get("start") is not None and len(sessions) <= 1 else None))
+        self.awards, self.awards_list = awards, lst
+        copy = QPushButton("Copy as text"); copy.setToolTip("The awards as text (Markdown), for the session note.")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(
+            as_text(awards, self.dm_label, lambda t: self.fmt_time(float(t))[:8])))
+        row = QHBoxLayout(); row.addWidget(copy); row.addStretch()
+        bl.addWidget(lst); bl.addLayout(row); layout.addWidget(box)
+
+    def _luck_box(self, layout):
+        """v2.70: luck from the d20 faces said on ticked rows (luck.py): rolls, average, how far from 10.5 and whether
+        that is more than chance gives."""
+        from .luck import luck_table, line
+        if not any("checked" in r for r in self.rows):
+            return
+        table = luck_table(self.rows)
+        box = QGroupBox(f"Luck (d20 faces said on ticked rows, no advantage / disadvantage) · {sum(e['rolls'] for e in table)} rolls")
+        box.setToolTip("A fair d20 averages 10.5. With few rolls the average wanders, so each line says what chance alone "
+                       "gives (±). Only a number said as the die face counts (“17 plus 5”), not a bare total.")
+        bl = QVBoxLayout(box)
+        from PySide6.QtWidgets import QListWidget
+        lst = QListWidget(); lst.setMaximumHeight(120)
+        for e in table:
+            text = line(e)
+            if e["low_run"]:
+                text += f"  ·  three low in a row at {self.fmt_time(e['low_run'][0])[:8]} ({', '.join(str(f) for f in e['low_run'][1])})"
+            lst.addItem(text)
+        if not table:
+            lst.addItem("No d20 faces on ticked rows yet.")
+        self.luck, self.luck_list = table, lst
+        bl.addWidget(lst); layout.addWidget(box)
 
     def _combat_box(self, layout):
         """v2.53: who killed what, who went down or died and to what, and damage by target (from Target / by and Result).

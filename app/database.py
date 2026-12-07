@@ -283,6 +283,23 @@ CREATE TABLE IF NOT EXISTS roll_override_times (
     PRIMARY KEY(run_id, row_key, field)
 );
 
+-- v2.71: notable quotes: a transcript line you chose to keep (its words as they were then), who said it, and a note
+-- on what was going on. Tied to the recording, so a quote stays when the session is transcribed again.
+CREATE TABLE IF NOT EXISTS quotes (
+    id TEXT PRIMARY KEY,
+    recording_id TEXT NOT NULL,
+    run_id TEXT NOT NULL DEFAULT '',
+    edit_id TEXT NOT NULL DEFAULT '',
+    start_time REAL NOT NULL DEFAULT 0,
+    end_time REAL NOT NULL DEFAULT 0,
+    speaker_id TEXT NOT NULL DEFAULT '',
+    speaker_name TEXT NOT NULL DEFAULT '',
+    quote_text TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quotes_recording ON quotes(recording_id);
+
 CREATE TABLE IF NOT EXISTS app_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -1146,6 +1163,42 @@ class Database:
                               "FROM roll_overrides WHERE run_id=? AND row_key=? AND field=?", (new_key, run_id, old_key, field))
             self.conn.execute("INSERT OR IGNORE INTO roll_override_times(run_id,row_key,field,changed_at) SELECT run_id,?,field,changed_at "
                               "FROM roll_override_times WHERE run_id=? AND row_key=? AND field=?", (new_key, run_id, old_key, field))
+
+    # ---- v2.71: notable quotes ----
+    def quotes(self, recording_id):
+        """The quotes kept for a recording, in time order: [{id, run_id, edit_id, start, end, speaker_id, speaker_name,
+        text, note, created_at}]."""
+        return [{"id": r["id"], "run_id": r["run_id"], "edit_id": r["edit_id"], "start": r["start_time"], "end": r["end_time"],
+                 "speaker_id": r["speaker_id"], "speaker_name": r["speaker_name"], "text": r["quote_text"], "note": r["note"],
+                 "created_at": r["created_at"]}
+                for r in self.conn.execute("SELECT * FROM quotes WHERE recording_id=? ORDER BY start_time, created_at", (recording_id,))]
+
+    def add_quote(self, recording_id, run_id, edit_id, start, end, speaker_id, speaker_name, text, note=""):
+        """Keep a line as a quote; the same line of the same recording is kept once (its words and speaker are
+        brought up to date). -> the quote's id."""
+        old = self.conn.execute("SELECT id FROM quotes WHERE recording_id=? AND edit_id=? AND edit_id<>''",
+                                (recording_id, str(edit_id or ""))).fetchone()
+        with self.conn:
+            if old:
+                self.conn.execute("UPDATE quotes SET quote_text=?, speaker_id=?, speaker_name=?, start_time=?, end_time=?, run_id=? WHERE id=?",
+                                  (str(text), str(speaker_id or ""), str(speaker_name or ""), float(start or 0), float(end or 0),
+                                   str(run_id or ""), old["id"]))
+                return old["id"]
+            qid = str(uuid.uuid4())
+            self.conn.execute("INSERT INTO quotes(id,recording_id,run_id,edit_id,start_time,end_time,speaker_id,speaker_name,quote_text,note,created_at) "
+                              "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                              (qid, recording_id, str(run_id or ""), str(edit_id or ""), float(start or 0), float(end or 0),
+                               str(speaker_id or ""), str(speaker_name or ""), str(text), str(note or ""), now_iso()))
+            return qid
+
+    def set_quote_note(self, quote_id, note):
+        with self.conn:
+            self.conn.execute("UPDATE quotes SET note=? WHERE id=?", (str(note or ""), quote_id))
+
+    def remove_quote(self, quote_id):
+        """Take a quote off the list (only the quote: the transcript line is not touched)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM quotes WHERE id=?", (quote_id,))
 
     def roll_override_times(self, run_id):
         """{(row_key, field): when it was set} (v2.46; choices made before v2.46 have no time)."""

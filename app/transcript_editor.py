@@ -514,7 +514,12 @@ class TranscriptEditor(QDialog):
         self.tool_gaps_btn.setToolTip("Gaps with sound and other places Whisper may have missed. The figure counts the gaps you ticked Checked.")
         self.tool_dupes_btn=QPushButton("Review duplicates"); self.tool_dupes_btn.clicked.connect(self.review_duplicates)
         self.tool_dupes_btn.setToolTip("Possible duplicate lines side by side, to remove the ones you choose.")
-        for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_dupes_btn): self.tools_row.addWidget(b)
+        # v2.71: notable quotes: the Quotes window (kept quotes and suggestions); Ctrl+Shift+Q keeps the selected line
+        self.tool_quotes_btn=QPushButton("❝ Quotes"); self.tool_quotes_btn.clicked.connect(self.quotes_window)
+        self.tool_quotes_btn.setToolTip("The quotes you kept for this session and a list of suggestions (lines the table reacted to). "
+                                        "Ctrl+Shift+Q keeps the selected line as a quote. Nothing is kept by itself.")
+        QShortcut(QKeySequence("Ctrl+Shift+Q"),self,activated=self.mark_quote)
+        for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.tool_quotes_btn): self.tools_row.addWidget(b)
         tone(self.playback_label,"dim"); self.tools_row.addSpacing(10); self.tools_row.addWidget(self.playback_label,1)
         root.addLayout(self.tools_row)
         self._dupes_timer=QTimer(self); self._dupes_timer.setSingleShot(True); self._dupes_timer.setInterval(2500)
@@ -1092,7 +1097,7 @@ class TranscriptEditor(QDialog):
     def done(self, result):
         # Every way of closing (Save & close, Close, the window's X, Esc) ends here.
         # If the edits cannot be saved, keep the editor open instead of losing them.
-        for attr in ("_roll_finder","_name_review","_alternatives"):
+        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg"):
             w=getattr(self,attr,None)
             if w is not None:
                 try: w.close()   # v2.45/v2.46: the windows beside the editor close with it (the roll finder saves its log)
@@ -1449,6 +1454,8 @@ class TranscriptEditor(QDialog):
             from .run_import import duplicate_pairs
             n=len(duplicate_pairs(self._read_rows()))
             self.tool_dupes_btn.setText(f"Review duplicates · {n}")
+            if db and hasattr(db,"quotes") and self.run.get("recording_id"):
+                self.tool_quotes_btn.setText(f"❝ Quotes · {len(db.quotes(self.run['recording_id']))}")
         except Exception:
             if self.logger: self.logger.debug("Tool counts not updated", exc_info=True)
 
@@ -2370,6 +2377,57 @@ class TranscriptEditor(QDialog):
         self.history.addItem("Roll finder · line edited"); self._schedule_draft_save(); self._undo_capture()
         return True
 
+    # ---- v2.71: notable quotes ----
+    def _quotes_db(self):
+        db=self.name_db
+        return db if (db is not None and hasattr(db,"add_quote") and self.run.get("recording_id")) else None
+
+    def mark_quote(self):
+        """Keep the selected line as a quote (Ctrl+Shift+Q), asking for a short note on what was going on. The line's
+        speaker is the one shown on it; the transcript is not changed."""
+        db=self._quotes_db()
+        if db is None:
+            self._notify("Quotes need the session's database (open the transcript from the main window)."); return
+        row=self.table.currentRow()
+        if row<0:
+            self._notify("Select a line first."); return
+        try: seg=self._row_segment(row)
+        except Exception as e: self._timestamp_problem(e); return
+        text=" ".join(str(seg.get("text") or "").split())
+        if not text:
+            self._notify("This line has no words to quote."); return
+        note,ok=QInputDialog.getText(self,"Keep as a quote",f"“{text[:200]}”\n\nNote: what was going on (optional)")
+        if not ok: return
+        sid=seg.get("speaker_id") or ""
+        db.add_quote(self.run["recording_id"],self.run.get("id",""),seg.get("_edit_id") or self._row_edit_id(row),seg.get("start",0),
+                     seg.get("end",0),sid,self._who(sid) if sid else "",text,note.strip())
+        self._notify("Kept as a quote"+("" if seg.get("speaker_confirmed") else " (its speaker is not ticked Reviewed yet: check who said it)")+". ❝ Quotes lists them.")
+        self._update_tool_counts()
+        win=getattr(self,"_quotes_win",None)
+        try:
+            if win is not None and win.isVisible(): win.refill()
+        except RuntimeError: pass
+
+    def quotes_window(self):
+        db=self._quotes_db()
+        if db is None:
+            self._notify("Quotes need the session's database (open the transcript from the main window)."); return None
+        win=getattr(self,"_quotes_win",None)
+        try:
+            if win is not None and win.isVisible():
+                win.refill(); win.raise_(); win.activateWindow(); return win
+        except RuntimeError: pass
+        from .quotes_window import QuotesDialog
+        def lines():
+            try: return self._read_rows()
+            except Exception: return []
+        win=QuotesDialog(db,self.run["recording_id"],self.run.get("id",""),lines,self._who,play=self._play_range,
+                         go_to=self._select_edit_id,session=str(self.run.get("recording_name") or ""),parent=self,
+                         on_change=lambda: QTimer.singleShot(0,self._update_tool_counts))
+        win.setAttribute(Qt.WA_DeleteOnClose,True)
+        self._quotes_win=win; win.show()
+        return win
+
     def mark_roll(self):
         """v2.62: mark a roll from the editor: on the selected line, add a roll the roll finder missed, or show its roll in
         the roll finder (opened beside the editor if it is not open)."""
@@ -2814,7 +2872,7 @@ class TranscriptEditor(QDialog):
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
               ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),
               ("Ctrl+G","Go to a time (1:22:14, 82:14 or seconds)"),
-              ("Ctrl+Shift+A / R / D / T / O","With the roll finder's Add roll window open: the selected line goes to its Asked / Roll / Damage / Target / What came of it list"),("F1","This list")]
+              ("Ctrl+Shift+Q","Keep the selected line as a quote (❝ Quotes lists them)"),("Ctrl+Shift+A / R / D / T / O","With the roll finder's Add roll window open: the selected line goes to its Asked / Roll / Damage / Target / What came of it list"),("F1","This list")]
         html="<table cellspacing='0' cellpadding='4'>"+"".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k,v in rows)+"</table>"
         box=QMessageBox(self); box.setWindowTitle("Keyboard shortcuts"); box.setTextFormat(Qt.RichText); box.setText(html)
         box.setWindowModality(Qt.NonModal); box.show()

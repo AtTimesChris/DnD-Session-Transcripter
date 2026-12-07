@@ -1,28 +1,34 @@
 """v2.71: the Quotes window of a session: the quotes you kept (with a note each) and a ranked list of suggestions to
-keep or dismiss. Opened from the editor; it reads the transcript through callbacks and never changes it."""
+keep or dismiss. Opened from the editor; it reads the transcript through callbacks and never changes it.
+v2.72: suggestions can be shown by kind and in time order, several can be kept together as one quote, a kept quote
+can take the line before or after it, and Copy copies all or only the selected one."""
 import json
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .quotes import clock, quotes_markdown, suggest_quotes
+from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, suggest_quotes
 from .theme import tone
 
 DISMISSED_KEY = "quotes_dismissed|{}"   # app_metadata: the line ids of suggestions you dismissed, per recording
+TAG_NAMES = {"funny": "funny", "campaign": "campaign", "character": "in character", "again": "said again", "called": "called a quote"}
 
 
 class QuotesDialog(QDialog):
-    def __init__(self, db, recording_id, run_id, lines_fn, who, play=None, go_to=None, session="", parent=None, on_change=None):
+    def __init__(self, db, recording_id, run_id, lines_fn, who, play=None, go_to=None, session="", parent=None, on_change=None,
+                 names=(), dm=()):
         super().__init__(parent)
         self.db, self.recording_id, self.run_id = db, recording_id, run_id
         self.lines_fn, self.who, self.play, self.go_to, self.session, self.on_change = lines_fn, who, play, go_to, session, on_change
-        self.setWindowTitle("Quotes" + (f": {session}" if session else "")); self.resize(1100, 640)
+        self.names, self.dm = list(names or ()), set(dm or ())
+        self.setWindowTitle("Quotes" + (f": {session}" if session else "")); self.resize(1100, 680)
         lay = QVBoxLayout(self)
         intro = QLabel("Quotes you keep go into the session's notes with who said them and when. The suggestions are lines "
-                       "the table reacted to; nothing is kept by itself. K keeps the selected suggestion, D dismisses it, "
-                       "Space plays it. Type in the Note column to say what was going on.")
+                       "the table reacted to, or in-character lines about the campaign; nothing is kept by itself. K keeps the "
+                       "selected suggestion(s), D dismisses, Space plays. Select two or more suggestions (Ctrl- or Shift-click) "
+                       "and K keeps them together as one quote. Type in the Note column to say what was going on.")
         intro.setWordWrap(True); tone(intro, "dim"); lay.addWidget(intro)
         split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False)
 
@@ -36,35 +42,58 @@ class QuotesDialog(QDialog):
         kl.addWidget(self.kept, 1)
         row = QHBoxLayout()
         for label, fn, tip in (("▶ Play", lambda: self._play(self._kept_item()), "Play the quote."),
-                               ("Go to line", lambda: self._go(self._kept_item()), "Select the quote's line in the editor."),
+                               ("Go to line", lambda: self._go(self._kept_item()), "Select the quote's first line in the editor."),
+                               ("＋ Line before", lambda: self.extend_current(True), "Add the transcript line just before this quote to it (the set-up)."),
+                               ("＋ Line after", lambda: self.extend_current(False), "Add the transcript line just after this quote to it (the pay-off or the reply)."),
                                ("Remove", self.remove_current, "Take it off the list. The transcript line is not touched."),
-                               ("Copy as text", self.copy_text, "The kept quotes as text (Markdown) for the session note.")):
+                               ("Copy all as text", self.copy_text, "Every kept quote as text (Markdown) for the session note."),
+                               ("Copy selected", self.copy_selected, "Only the selected quote as text.")):
             b = QPushButton(label); b.clicked.connect(fn); b.setToolTip(tip); row.addWidget(b)
         row.addStretch(); kl.addLayout(row)
         split.addWidget(self.kept_box)
 
         self.sug_box = QGroupBox("Suggestions"); sl = QVBoxLayout(self.sug_box)
+        top = QHBoxLayout()
+        self.kind = QComboBox(); self.kind.addItem("All kinds", "")
+        for tag, label in TAGS:
+            self.kind.addItem(label, tag)
+        self.kind.setToolTip("Show only suggestions of one kind.")
+        self.order = QComboBox(); self.order.addItem("Best first", "score"); self.order.addItem("In time order", "time")
+        self.order.setToolTip("Best first: the strongest signs at the top. In time order: as the session went.")
+        self.table_talk = QComboBox(); self.table_talk.addItem("Table talk last", "last"); self.table_talk.addItem("Hide table talk", "hide")
+        self.table_talk.setToolTip("Lines that look like talk about the game night itself (phones, breaks, sheets, rules).")
+        from .window_state import get_value
+        for combo, key in ((self.order, "quotes/order"), (self.table_talk, "quotes/table_talk")):
+            i = combo.findData(get_value(key, combo.itemData(0)))
+            combo.setCurrentIndex(max(i, 0))
+        for w in (QLabel("Show"), self.kind, self.order, self.table_talk):
+            top.addWidget(w)
+        self.dismissed_note = QLabel(); tone(self.dismissed_note, "dim"); top.addWidget(self.dismissed_note, 1)
+        sl.addLayout(top)
         self.sug = QTableWidget(0, 4); self.sug.setHorizontalHeaderLabels(["Time", "Who", "Line", "Why"])
         h = self.sug.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeToContents); h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(2, QHeaderView.Stretch); h.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.sug.setEditTriggers(QAbstractItemView.NoEditTriggers); self.sug.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.sug.setSelectionMode(QAbstractItemView.SingleSelection); self.sug.setWordWrap(True)
+        self.sug.setSelectionMode(QAbstractItemView.ExtendedSelection); self.sug.setWordWrap(True)
         self.sug.cellDoubleClicked.connect(lambda *_: self.keep_current())
         sl.addWidget(self.sug, 1)
         row = QHBoxLayout()
-        for label, fn, tip in (("Keep (K)", self.keep_current, "Keep this line as a quote."),
-                               ("Dismiss (D)", self.dismiss_current, "Not a quote: hide it from this list (remembered)."),
+        for label, fn, tip in (("Keep (K)", self.keep_current, "Keep the selected line as a quote; several selected lines are kept together as one."),
+                               ("Dismiss (D)", self.dismiss_current, "Not a quote: hide the selected line(s) from this list (remembered)."),
                                ("▶ Play (Space)", lambda: self._play(self._sug_item()), "Play the line."),
                                ("Go to line", lambda: self._go(self._sug_item()), "Select the line in the editor."),
+                               ("Bring back dismissed", self.restore_dismissed, "Put every dismissed suggestion of this session back on the list."),
                                ("↻ Look again", self.refill, "Work the suggestions out again from the transcript as it is now.")):
             b = QPushButton(label); b.clicked.connect(fn); b.setToolTip(tip); row.addWidget(b)
         row.addStretch(); sl.addLayout(row)
-        split.addWidget(self.sug_box); split.setSizes([260, 340])
+        split.addWidget(self.sug_box); split.setSizes([260, 380])
         lay.addWidget(split, 1)
         for key, fn in (("K", self.keep_current), ("D", self.dismiss_current), ("Space", lambda: self._play(self._sug_item()))):
             QShortcut(QKeySequence(key), self.sug, activated=fn)
         self.refill()
+        for combo in (self.kind, self.order, self.table_talk):
+            combo.currentIndexChanged.connect(self._view_changed)
         from .window_state import remember, separate
         remember(self); separate(self)
         from .notices import attach
@@ -77,9 +106,21 @@ class QuotesDialog(QDialog):
         except (TypeError, ValueError):
             return set()
 
+    def _view_changed(self, *_):
+        from .window_state import set_value
+        set_value("quotes/order", self.order.currentData()); set_value("quotes/table_talk", self.table_talk.currentData())
+        self.refill()
+
+    def _lines(self):
+        try:
+            return list(self.lines_fn() or [])
+        except Exception:
+            return []
+
     def refill(self):
         self._filling = True
         self.quotes = self.db.quotes(self.recording_id)
+        keep_kept = self.kept.currentRow()
         self.kept.setRowCount(len(self.quotes))
         for i, q in enumerate(self.quotes):
             for c, v in enumerate((clock(q["start"]), q["speaker_name"], q["text"], q["note"])):
@@ -88,29 +129,41 @@ class QuotesDialog(QDialog):
                     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                 self.kept.setItem(i, c, it)
         self.kept.resizeRowsToContents()
+        if self.quotes:
+            self.kept.selectRow(min(max(keep_kept, 0), len(self.quotes) - 1))
         self.kept_box.setTitle(f"Kept ({len(self.quotes)})")
         kept_ids = {q["edit_id"] for q in self.quotes if q["edit_id"]}
-        try:
-            lines = list(self.lines_fn() or [])
-        except Exception:
-            lines = []
         keep_row = self.sug.currentRow()
-        self.items = suggest_quotes(lines, kept=kept_ids, dismissed=self._dismissed())
+        gone = self._dismissed()
+        found = suggest_quotes(self._lines(), kept=kept_ids, dismissed=gone, names=self.names, dm=self.dm, limit=0)
+        every = len(found)
+        tag = self.kind.currentData()
+        if tag:
+            found = [s for s in found if tag in s["tags"]]
+        if self.table_talk.currentData() == "hide":
+            found = [s for s in found if not s["table_talk"]]
+        found = found[:80]
+        if self.order.currentData() == "time":
+            found.sort(key=lambda s: s["start"])
+        self.items = found
         self.sug.setRowCount(len(self.items))
         grey = QColor("#8b949e")
         for i, s in enumerate(self.items):
             who = self.who(s["speaker_id"]) if s["speaker_id"] else ""
-            for c, v in enumerate((clock(s["start"]), who + (" ✓" if s["reviewed"] else ""), s["text"], "; ".join(s["why"]))):
+            why = "; ".join(s["why"])
+            for c, v in enumerate((clock(s["start"]), who + (" ✓" if s["reviewed"] else ""), s["text"], why)):
                 it = QTableWidgetItem(v)
-                if c in (0, 3):
+                if c in (0, 3) or s["table_talk"]:
                     it.setForeground(grey)
                 self.sug.setItem(i, c, it)
             self.sug.item(i, 1).setToolTip("✓ = the line's speaker is ticked Reviewed" if s["reviewed"] else
                                            "The speaker of this line is not ticked Reviewed yet: check who said it.")
+            self.sug.item(i, 3).setToolTip("Kinds: " + (", ".join(TAG_NAMES.get(t, t) for t in s["tags"]) or "none") + f" · score {s['score']}")
         self.sug.resizeRowsToContents()
         if self.items:
             self.sug.selectRow(min(max(keep_row, 0), len(self.items) - 1))
-        self.sug_box.setTitle(f"Suggestions ({len(self.items)})")
+        self.sug_box.setTitle(f"Suggestions ({len(self.items)} shown of {every})")
+        self.dismissed_note.setText(f"  {len(gone)} dismissed" if gone else "")
         self._filling = False
         if self.on_change:
             self.on_change()
@@ -119,24 +172,62 @@ class QuotesDialog(QDialog):
         r = self.kept.currentRow()
         return self.quotes[r] if 0 <= r < len(self.quotes) else None
 
+    def _sug_rows(self):
+        rows = sorted({i.row() for i in self.sug.selectionModel().selectedRows()}) or ([self.sug.currentRow()] if self.sug.currentRow() >= 0 else [])
+        return [self.items[r] for r in rows if 0 <= r < len(self.items)]
+
     def _sug_item(self):
-        r = self.sug.currentRow()
-        return self.items[r] if 0 <= r < len(self.items) else None
+        rows = self._sug_rows()
+        return rows[0] if rows else None
 
     # ---- actions ----
     def keep_current(self):
-        s = self._sug_item()
-        if s:
-            self.db.add_quote(self.recording_id, self.run_id, s["edit_id"], s["start"], s["end"], s["speaker_id"],
-                              self.who(s["speaker_id"]) if s["speaker_id"] else "", s["text"])
+        chosen = self._sug_rows()
+        if not chosen:
+            return
+        lines = [{"_edit_id": s["edit_id"], "start": s["start"], "end": s["end"], "speaker_id": s["speaker_id"], "text": s["text"],
+                  "speaker_confirmed": s["reviewed"]} for s in chosen]
+        q = combine_lines(lines, self.who)
+        if q:
+            self.db.add_quote(self.recording_id, self.run_id, q["edit_id"], q["start"], q["end"], q["speaker_id"], q["speaker_name"], q["text"])
+            if len(chosen) > 1:   # the other lines are part of that quote now: not offered again
+                gone = self._dismissed() | {s["edit_id"] for s in chosen[1:] if s["edit_id"]}
+                self.db.meta_set(DISMISSED_KEY.format(self.recording_id), json.dumps(sorted(gone)))
             self.refill()
 
     def dismiss_current(self):
-        s = self._sug_item()
-        if s and s["edit_id"]:
-            gone = self._dismissed(); gone.add(s["edit_id"])
+        chosen = [s for s in self._sug_rows() if s["edit_id"]]
+        if chosen:
+            gone = self._dismissed() | {s["edit_id"] for s in chosen}
             self.db.meta_set(DISMISSED_KEY.format(self.recording_id), json.dumps(sorted(gone)))
             self.refill()
+
+    def restore_dismissed(self):
+        n = len(self._dismissed())
+        self.db.meta_set(DISMISSED_KEY.format(self.recording_id), "[]")
+        self.refill()
+        from .notices import notify
+        notify(f"{n} dismissed suggestion(s) are back on the list." if n else "Nothing was dismissed.", self)
+
+    def extend_current(self, before):
+        """v2.72: the transcript line just before (or after) the quote joins it."""
+        q = self._kept_item()
+        from .notices import notify
+        if not q:
+            notify("Select a kept quote first.", self); return
+        line = neighbour(self._lines(), q["start"], q["end"], before)
+        if line is None:
+            notify("There is no line " + ("before" if before else "after") + " this quote.", self); return
+        if len(q["text"].split("\n")) >= 12:
+            notify("A quote can be up to 12 lines.", self); return
+        text = extend_text(q["text"], q["speaker_name"], line, self.who, before)
+        names = [n for n in (q["speaker_name"] or "Unknown").split(", ") if n]
+        name = (self.who(line.get("speaker_id")) if line.get("speaker_id") else "") or "Unknown"
+        if name not in names:
+            names.insert(0, name) if before else names.append(name)
+        start = min(float(q["start"]), float(line.get("start") or 0)); end = max(float(q["end"]), float(line.get("end") or 0))
+        self.db.update_quote(q["id"], text, start, end, ", ".join(names), q["speaker_id"] if len(names) == 1 else "")
+        self.refill()
 
     def remove_current(self):
         q = self._kept_item()
@@ -164,4 +255,12 @@ class QuotesDialog(QDialog):
     def copy_text(self):
         QApplication.clipboard().setText(quotes_markdown(self.quotes, self.session))
         from .notices import notify
-        notify(f"{len(self.quotes)} quote(s) copied as text.", self)
+        notify(f"All {len(self.quotes)} kept quote(s) copied as text.", self)
+
+    def copy_selected(self):
+        q = self._kept_item()
+        from .notices import notify
+        if not q:
+            notify("Select a kept quote first.", self); return
+        QApplication.clipboard().setText("\n".join(quotes_markdown([q]).split("\n")[2:]))
+        notify("The selected quote is copied as text.", self)

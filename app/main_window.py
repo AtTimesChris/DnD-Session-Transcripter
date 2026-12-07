@@ -930,11 +930,9 @@ class MainWindow(QMainWindow):
         box = self.session_stack.parentWidget()
         if not rec:
             self.session_stack.setCurrentIndex(0)
-            self.session_stack.setMaximumHeight(self.session_hint.sizeHint().height() + 6)
-            if box is not None: box.setMaximumHeight(self.session_hint.sizeHint().height() + 44)
+            if box is not None: box.setVisible(False)   # v2.72: hidden with nothing picked (it was one line)
             return
-        self.session_stack.setMaximumHeight(16777215)
-        if box is not None: box.setMaximumHeight(16777215)
+        if box is not None: box.setVisible(True)
         self.session_stack.setCurrentIndex(1)
         keys = rec.keys()
         title = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])

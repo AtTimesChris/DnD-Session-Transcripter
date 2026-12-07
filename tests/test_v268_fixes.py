@@ -95,7 +95,7 @@ def test_a_long_line_gets_a_taller_row_in_the_editor(app, tmp_path):
             {"start": 2.0, "end": 30.0, "text": long_text, "speaker_id": "SPEAKER_01"}]
     run = {"id": "probe", "segments_json": json.dumps(segs), "raw_segments_json": json.dumps(segs), "speaker_map_json": "{}",
            "metadata_json": "{}", "model_name": "test", "device": "cpu", "recording_name": "Probe"}
-    ed = te.TranscriptEditor(run, backup_dir=str(tmp_path)); ed.resize(1100, 800); ed.show()
+    ed = te.TranscriptEditor(run, backup_dir=str(tmp_path)); ed.resize(2400, 800); ed.show()
     try:
         ed._materialise_visible()
         loop = QEventLoop(); QTimer.singleShot(250, loop.quit); loop.exec()

@@ -1,17 +1,23 @@
-"""v2.71: notable quotes. A quote is a transcript line you chose to keep, with who said it, when, and a short note
-on what was going on. Suggestions are a ranked list for you to tick: nothing is kept by itself, and no AI is used.
-Qt-free; tested in tests/test_v271_quotes.py.
+"""v2.71: notable quotes. A quote is one or more transcript lines you chose to keep, with who said them, when, and a
+short note on what was going on. Suggestions are a ranked list for you to tick: nothing is kept by itself, and no AI
+is used. Qt-free; tested in tests/test_v271_quotes.py and tests/test_v272_notes.py.
 
 What makes a line a likely quote (each adds to its score, and is named in "why"):
 - it is short enough to quote (4 to 22 words) and its speaker is ticked Reviewed, so the name on it can be trusted;
-- the table reacts in the next few seconds: laughter, "that's a quote", "write that down", or two or more people
-  exclaiming ("oh my god", "brilliant"). People merely talking afterwards is not a sign: a table talks over every line;
-- it is said in the first person ("I", "my", "we") or straight at someone ("you");
-- the same words come back later in the session (a running joke)."""
+- the table reacts in the next few seconds: laughter, "that's a quote", "write that down", or people exclaiming
+  ("oh my god", "brilliant"). People merely talking afterwards is not a sign: a table talks over every line;
+- the same words come back later in the session (a running joke);
+- v2.72: it names something from the campaign (an NPC, a place, an item: Campaign names), or is said in character
+  (first person, or the DM speaking to "you"), and is not table talk (phones, breaks, rules, sheets, food).
+
+v2.72: each suggestion has tags (funny, campaign, in character, said again, called a quote) to filter the list by;
+table talk is marked and sorted last, and a quote can be several lines (a set-up and its pay-off)."""
 import re
 
 MIN_WORDS, MAX_WORDS = 4, 22
 REACT_SECONDS = 8.0
+TAGS = [("funny", "Funny (laughter or reactions)"), ("campaign", "Names the campaign"), ("character", "In character"),
+        ("again", "Said again later"), ("called", "Called a quote")]
 
 _LAUGH = re.compile(r"\b(?:ha(?:\s*ha)+|haha+|hehe+|lol|lmao)\b|\[\s*laugh\w*\s*\]|\(\s*laugh\w*\s*\)|\blaugh(?:s|ing|ter)?\b", re.I)
 _CALLED = re.compile(r"\b(?:that'?s (?:a|the) quote|quote of the (?:night|session|day)|write that down|put that on a (?:shirt|t-?shirt|mug)|"
@@ -22,6 +28,13 @@ _FIRST = re.compile(r"\b(?:i|i'm|i'll|i've|i'd|my|me|we|we're|our)\b", re.I)
 _AT_YOU = re.compile(r"\byou(?:'re|r)?\b", re.I)
 _RULES = re.compile(r"\b(?:roll|rolled|d20|d\d+|plus \d|advantage|disadvantage|initiative|hit points?|hp|damage|saving throw|spell slot|"
                     r"armou?r class|\bac\b|modifier|bonus action|check)\b|\d", re.I)
+# v2.72: talk about the game night itself, not the story
+_TABLE = re.compile(r"\b(?:phone|text(?:ed|ing)?|toilet|bathroom|loo|break|pizza|snack|crisps|chocolate|tea|coffee|beer|drink of|tomorrow|"
+                    r"tonight|last (?:week|session|time)|next (?:week|session|time)|session|campaign|character sheet|sheet|d&d|dnd|beyond|"
+                    r"level(?:led|ing)? up|level \w+|spell(?:s)? list|subclass|multiclass|homebrew|rule(?:s|book)?|handbook|dm screen|"
+                    r"screen|dice|recording|microphone|mic|discord|work|shift|car|drive home|what time|page|pdf|app|website|laptop)\b", re.I)
+_ACTION = re.compile(r"\b(?:i (?:want to|would like to|am going to|'m going to|'m gonna|will|'ll|try to|attack|cast|grab|run|say|tell|ask|"
+                     r"look|walk|sneak|kill|stab|punch|kiss|lick|eat|drink|steal|open|throw|jump|climb|hide)|we (?:should|could|need to|must))\b", re.I)
 _FILLER = re.compile(r"^(?:\W*(?:um+|uh+|er+|okay|ok|yeah|yes|no|right|so|well|like|and|but|oh|hmm+)\W*)+$", re.I)
 _WORD = re.compile(r"[a-z']+", re.I)
 
@@ -35,11 +48,23 @@ def _fingerprint(text):
     return " ".join(w for w in _words(text) if len(w) > 3)
 
 
-def suggest_quotes(segments, kept=(), dismissed=(), limit=60):
+def _name_pattern(names):
+    """One pattern for the campaign's names of 4 letters or more (whole words), or None."""
+    usable = sorted({str(n).strip() for n in (names or ()) if len(str(n).strip()) >= 4}, key=len, reverse=True)
+    if not usable:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in usable[:1500]) + r")(?!\w)", re.I)
+
+
+def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=()):
     """segments: the transcript lines (dicts: start, end, speaker_id, text, _edit_id, speaker_confirmed).
-    kept / dismissed: line ids already kept as quotes or dismissed (left out).
-    -> [{"edit_id", "start", "end", "speaker_id", "text", "score", "why": [reasons], "reviewed"}], best first."""
+    kept / dismissed: line ids already kept as quotes or dismissed (left out). names: Campaign names (NPCs, places,
+    items). dm: the DM's speaker ids.
+    -> [{"edit_id", "start", "end", "speaker_id", "text", "score", "why": [reasons], "tags": [tag], "table_talk",
+    "reviewed"}], best first."""
     skip = set(kept or ()) | set(dismissed or ())
+    dm = set(dm or ())
+    named = _name_pattern(names)
     segs = sorted((s for s in segments if str(s.get("text") or "").strip()), key=lambda s: float(s.get("start") or 0))
     again = {}
     for s in segs:
@@ -56,36 +81,47 @@ def suggest_quotes(segments, kept=(), dismissed=(), limit=60):
         if _RULES.search(text) or _CALLED.search(text) or (_LAUGH.search(text) and n <= 6):
             continue   # table talk about rules and numbers, or the reaction itself, is not the quote
         t, end, sid = float(s.get("start") or 0), float(s.get("end") or 0), s.get("speaker_id") or ""
-        score, why = 0.0, []
+        score, why, tags = 0.0, [], []
         after = [x for x in segs[i + 1:i + 9] if float(x.get("start") or 0) - end <= REACT_SECONDS]
         other = [x for x in after if (x.get("speaker_id") or "") != sid]
         if any(_CALLED.search(str(x.get("text") or "")) for x in after):
-            score += 4.0; why.append("someone called it a quote")
+            score += 4.0; why.append("someone called it a quote"); tags.append("called")
         if any(_LAUGH.search(str(x.get("text") or "")) for x in other):
-            score += 3.0; why.append("laughter after it")
+            score += 3.0; why.append("laughter after it"); tags.append("funny")
         wowed = {x.get("speaker_id") for x in other if _WOW.search(str(x.get("text") or ""))}
         if len(wowed) >= 2:
             score += 2.5; why.append(f"{len(wowed)} people reacted")
+            if "funny" not in tags:
+                tags.append("funny")
         times = again.get(_fingerprint(text), [])
         if len([x for x in times if x - t > 60]) >= 1 and len(_fingerprint(text).split()) >= 4:
-            score += 2.0; why.append("said again later")
+            score += 2.0; why.append("said again later"); tags.append("again")
         if len(wowed) == 1:
             score += 1.0; why.append("someone reacted")
-        if not why:
+        hit = named.search(text) if named else None
+        table_talk = bool(_TABLE.search(text))
+        in_character = (not table_talk) and bool(_ACTION.search(text) or (sid in dm and _AT_YOU.search(text)) or
+                                                 (hit and _FIRST.search(text)))
+        if hit and not table_talk:
+            # v2.72: a line about the campaign's own people and places is worth offering with one weaker sign
+            score += 1.5; why.append(f"names {hit.group(0)}"); tags.append("campaign")
+        if not why or (tags == ["campaign"] and not (in_character or len(wowed))):
             continue   # a sign is needed: a table talks over every line, so "people spoke after it" says nothing
+        if in_character:
+            score += 1.0; why.append("in character"); tags.append("character")
+        elif _FIRST.search(text):
+            score += 0.25
         voices = {x.get("speaker_id") for x in other if x.get("speaker_id")}
         if len(voices) >= 3:
             score += 0.5
-        if _FIRST.search(text):
-            score += 0.5; why.append("first person")
-        elif _AT_YOU.search(text):
-            score += 0.25
+        if table_talk:
+            score -= 2.0; why.append("looks like table talk")
         if s.get("speaker_confirmed"):
             score += 1.0
         score += 0.5 if 6 <= n <= 16 else 0.0
         out.append({"edit_id": eid, "start": t, "end": end, "speaker_id": sid, "text": text, "score": round(score, 2),
-                    "why": why, "reviewed": bool(s.get("speaker_confirmed"))})
-    out.sort(key=lambda q: (-q["score"], q["start"]))
+                    "why": why, "tags": tags, "table_talk": table_talk, "reviewed": bool(s.get("speaker_confirmed"))})
+    out.sort(key=lambda q: (q["table_talk"], -q["score"], q["start"]))
     return out[:limit] if limit else out
 
 
@@ -94,13 +130,58 @@ def clock(seconds):
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+def combine_lines(lines, who):
+    """Several lines kept as one quote (a set-up and its pay-off). lines: transcript lines in any order; who: a
+    speaker id -> name. -> {"edit_id" (the first line's), "start", "end", "speaker_id", "speaker_name", "text"}.
+    One line keeps its words as they are; several are written as "Name: words", one per line."""
+    lines = sorted((l for l in lines if " ".join(str(l.get("text") or "").split())), key=lambda l: float(l.get("start") or 0))
+    if not lines:
+        return None
+    names = []
+    for l in lines:
+        name = (who(l.get("speaker_id")) if l.get("speaker_id") else "") or "Unknown"
+        if name not in names:
+            names.append(name)
+    clean = lambda l: " ".join(str(l.get("text") or "").split())
+    if len(lines) == 1:
+        text = clean(lines[0])
+    else:
+        text = "\n".join(f"{(who(l.get('speaker_id')) if l.get('speaker_id') else '') or 'Unknown'}: {clean(l)}" for l in lines)
+    return {"edit_id": lines[0].get("_edit_id") or "", "start": float(lines[0].get("start") or 0),
+            "end": max(float(l.get("end") or 0) for l in lines), "speaker_id": lines[0].get("speaker_id") or "" if len(names) == 1 else "",
+            "speaker_name": ", ".join(names), "text": text, "reviewed": all(l.get("speaker_confirmed") for l in lines)}
+
+
+def neighbour(lines, start, end, before=True):
+    """The transcript line just before `start` (or just after `end`), to add to a quote; None at either end."""
+    ordered = sorted((l for l in lines if str(l.get("text") or "").strip()), key=lambda l: float(l.get("start") or 0))
+    if before:
+        earlier = [l for l in ordered if float(l.get("start") or 0) < float(start) - 0.01]
+        return earlier[-1] if earlier else None
+    later = [l for l in ordered if float(l.get("start") or 0) > float(start) + 0.01 and float(l.get("start") or 0) >= float(end) - 0.5]
+    return later[0] if later else None
+
+
+def extend_text(quote_text, speaker_name, line, who, before=True):
+    """A kept quote's words with one more line put before or after it, as "Name: words" lines."""
+    name = (who(line.get("speaker_id")) if line.get("speaker_id") else "") or "Unknown"
+    extra = f"{name}: {' '.join(str(line.get('text') or '').split())}"
+    body = quote_text if "\n" in quote_text else f"{speaker_name or 'Unknown'}: {quote_text}"   # one line had no name on it
+    return f"{extra}\n{body}" if before else f"{body}\n{extra}"
+
+
 def quotes_markdown(quotes, session=""):
     """The kept quotes in time order as an Obsidian-style section: a callout per quote with speaker, time and note."""
     lines = [f"## Quotes{': ' + session if session else ''}", ""]
     for q in sorted(quotes, key=lambda q: float(q.get("start") or 0)):
         who = q.get("speaker_name") or "Unknown"
-        lines.append(f"> “{' '.join(str(q.get('text') or '').split())}”")
-        lines.append(f"> — {who}, {clock(q.get('start'))}" + (f" · {q['note']}" if q.get("note") else ""))
+        parts = [" ".join(p.split()) for p in str(q.get("text") or "").split("\n") if p.strip()]
+        if len(parts) > 1:
+            lines.extend(f"> {p}" for p in parts)
+            lines.append(f"> — {clock(q.get('start'))}" + (f" · {q['note']}" if q.get("note") else ""))
+        else:
+            lines.append(f"> “{parts[0] if parts else ''}”")
+            lines.append(f"> — {who}, {clock(q.get('start'))}" + (f" · {q['note']}" if q.get("note") else ""))
         lines.append("")
     if len(lines) == 2:
         lines.append("No quotes kept yet.")

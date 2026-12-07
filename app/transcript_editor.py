@@ -388,6 +388,7 @@ class TranscriptEditor(QDialog):
     def _build(self):
         root=QVBoxLayout(self)
         intro=tone(QLabel("Edit words, times and speakers; the recording and Whisper's own output never change. F1: keyboard shortcuts."),"dim")
+        intro.setWordWrap(True); intro.setMinimumWidth(200)   # v2.72: it set the window's smallest width
         root.addWidget(intro)
         playback=QGridLayout()
         self.play_previous_btn=QPushButton("◀ Previous segment")
@@ -436,7 +437,8 @@ class TranscriptEditor(QDialog):
             act=more.addAction(b.text()); act.setToolTip(b.toolTip()); act.triggered.connect(lambda _=False,btn=b: btn.click()); self._more_actions.append((act,b))
         more.aboutToShow.connect(lambda: [ (a.setEnabled(b.isEnabled()), a.setText(b.text())) for a,b in self._more_actions])
         self.more_btn.setMenu(more)
-        self.transport=QHBoxLayout(); self.transport.setSpacing(6)
+        from .flow_layout import FlowLayout   # v2.72: these rows wrap when the window is narrow
+        self.transport=FlowLayout(spacing=6)
         # v2.68: three groups with a gap between them: play, times, more
         for group in ((self.play_previous_btn,self.play_segment_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn),
                       (self.set_end_btn,self.set_start_here_btn,self.set_end_here_btn),(self.more_btn,)):
@@ -475,8 +477,9 @@ class TranscriptEditor(QDialog):
         self._highlighted_playback_row = -1
         self._playback_starts = []
         self._playback_intervals = []
-        filter_row=QHBoxLayout(); filter_row.addWidget(QLabel("Show:"))
-        self.speaker_filter=QComboBox()
+        from .flow_layout import FlowLayout
+        filter_row=FlowLayout(spacing=6); filter_row.addWidget(QLabel("Show:"))
+        self.speaker_filter=QComboBox(); self.speaker_filter.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); self.speaker_filter.setMinimumContentsLength(18)   # v2.72: not as wide as its longest entry
         self.speaker_filter.addItem("All segments", "all")
         self.speaker_filter.addItem("All Speaker_## only", "speaker_ids")
         self.speaker_filter.addItem("Unassigned", "unassigned")
@@ -507,7 +510,7 @@ class TranscriptEditor(QDialog):
         for b in (self.undo_btn,self.redo_btn,self.find_toggle_btn,self.next_unreviewed_btn): filter_row.addWidget(b)
         filter_row.addStretch(); root.addLayout(filter_row)
         # v2.67: the review tools with where you are in each, and the window toggles, on one line
-        self.tools_row=QHBoxLayout(); self.tools_row.setSpacing(6)
+        self.tools_row=FlowLayout(spacing=6)
         self.tool_rolls_btn=QPushButton("🎲 Roll finder"); self.tool_rolls_btn.clicked.connect(self.roll_finder)
         self.tool_rolls_btn.setToolTip("Open the roll finder. The figure is its own “% checked” as it was last closed.")
         self.tool_gaps_btn=QPushButton("Suggested ranges"); self.tool_gaps_btn.clicked.connect(self.suggest_ranges)
@@ -574,6 +577,8 @@ class TranscriptEditor(QDialog):
         self._staged={}  # segments whose row widgets are not built yet (lazy rows)
         self._visible_timer=QTimer(self); self._visible_timer.setSingleShot(True); self._visible_timer.setInterval(30)
         self._visible_timer.timeout.connect(self._materialise_visible)
+        self._prebuild_timer=QTimer(self); self._prebuild_timer.setSingleShot(True); self._prebuild_timer.setInterval(25)
+        self._prebuild_timer.timeout.connect(self._prebuild_some)
         self.table.verticalScrollBar().valueChanged.connect(self._schedule_visible_rows)
         self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeToContents)
@@ -679,7 +684,12 @@ class TranscriptEditor(QDialog):
         self.mapping_fold=FoldBox("Speaker-to-player mapping",mapping_inner,key="editor_mapping",default_open=False)
         self._folds.insert(0,self.mapping_fold)
         bottom=QHBoxLayout(); bottom.addWidget(self.mapping_fold,3); bottom.addWidget(actions_panel,2); bp.addLayout(bottom,1)
-        left_split.addWidget(bottom_panel); left_split.setStretchFactor(0,3); left_split.setStretchFactor(1,2); left_split.setSizes([520,280])
+        # v2.72: the lower panels sit in a scrolling box, so they no longer set how narrow the window can go (a
+        # bar appears under them when the window is narrower than they are)
+        from PySide6.QtWidgets import QScrollArea, QFrame as _QFrame
+        self._bottom_scroll=QScrollArea(); self._bottom_scroll.setWidgetResizable(True); self._bottom_scroll.setFrameShape(_QFrame.NoFrame)
+        self._bottom_scroll.setWidget(bottom_panel); self._bottom_scroll.setMinimumWidth(200)
+        left_split.addWidget(self._bottom_scroll); left_split.setStretchFactor(0,3); left_split.setStretchFactor(1,2); left_split.setSizes([520,280])
         self._left_split,self._bottom_panel=left_split,bottom_panel
         for fold in self._folds: fold.toggled.connect(lambda _o: QTimer.singleShot(0,self._fit_bottom_panel))
         self._populate_speakers()
@@ -1433,7 +1443,9 @@ class TranscriptEditor(QDialog):
             # v2.68: only the height the open boxes need (any open box used to force 300 px or 45%); an open speaker
             # mapping keeps room for its table
             self._bottom_panel.layout().activate()
-            want=self._bottom_panel.sizeHint().height()
+            want=self._bottom_panel.sizeHint().height()+4
+            bar=self._bottom_scroll.horizontalScrollBar()
+            if self._bottom_panel.minimumSizeHint().width()>self._bottom_scroll.viewport().width(): want+=bar.sizeHint().height()
             if self.mapping_fold.is_open(): want=max(want,min(260,int(total*0.4)))
             want=min(want,int(total*0.6))
             self._left_split.setSizes([total-want,want])
@@ -1537,6 +1549,40 @@ class TranscriptEditor(QDialog):
     def _schedule_visible_rows(self,*_):
         timer=getattr(self,"_visible_timer",None)
         if timer is not None and self._staged: timer.start()
+        # v2.72: which way the list is being scrolled, for building the next lines ahead of it
+        try:
+            now=self.table.verticalScrollBar().value()
+            self._scroll_dir=-1 if now<getattr(self,"_scroll_last",0) else 1
+            self._scroll_last=now
+        except RuntimeError: pass
+
+    PREBUILD_AHEAD=70    # lines built ahead of the screen while the editor is idle
+    PREBUILD_BATCH=3     # at a time, so typing and scrolling are never held up
+
+    def _prebuild_some(self):
+        """v2.72: build a few lines just beyond the screen, in the direction of the last scroll, while nothing else is
+        happening. Scrolling a screenful then finds its lines already built instead of building 40 at once (the short
+        freeze on each page). Nothing is edited: these are the same lazy rows, built a little earlier."""
+        try:
+            n=self.table.rowCount()
+            if not n or not self._staged or getattr(self,"_prebuild_left",0)<=0: return
+            top=max(0,self.table.rowAt(0)); bottom=self.table.rowAt(max(0,self.table.viewport().height()-1))
+            if bottom<0: bottom=min(n-1,top+40)
+            step=getattr(self,"_scroll_dir",1)
+            r=(bottom+16) if step>0 else (top-16)
+            built=0; looked=0
+            self.table.setUpdatesEnabled(False)
+            try:
+                while 0<=r<n and built<self.PREBUILD_BATCH and looked<self.PREBUILD_AHEAD:
+                    if self.table.cellWidget(r,0) is None and not self.table.isRowHidden(r):
+                        self._ensure_row(r); built+=1
+                    r+=step; looked+=1
+            finally:
+                self.table.setUpdatesEnabled(True)
+            self._prebuild_left-=max(built,1)
+            if built and self._prebuild_left>0: self._prebuild_timer.start()
+        except (RuntimeError, AttributeError):
+            pass
 
     def _materialise_visible(self,margin=15):
         n=self.table.rowCount()
@@ -1551,6 +1597,9 @@ class TranscriptEditor(QDialog):
             self._trim_built_rows(top,bottom,margin)   # v2.48: keep the number of rows with widgets small
         finally:
             self.table.setUpdatesEnabled(True)
+        timer=getattr(self,"_prebuild_timer",None)   # v2.72: then, when idle, the lines beyond the screen
+        if timer is not None:
+            self._prebuild_left=self.PREBUILD_AHEAD; timer.start()
 
     def showEvent(self,event):
         super().showEvent(event); self._schedule_visible_rows()
@@ -2388,20 +2437,23 @@ class TranscriptEditor(QDialog):
         db=self._quotes_db()
         if db is None:
             self._notify("Quotes need the session's database (open the transcript from the main window)."); return
-        row=self.table.currentRow()
-        if row<0:
+        # v2.72: several selected lines (Shift- or Ctrl-click) are kept together as one quote: a set-up and its pay-off
+        rows=sorted({i.row() for i in self.table.selectionModel().selectedRows()}) or ([self.table.currentRow()] if self.table.currentRow()>=0 else [])
+        if not rows:
             self._notify("Select a line first."); return
-        try: seg=self._row_segment(row)
+        if len(rows)>12:
+            self._notify("A quote can be up to 12 lines: select fewer."); return
+        try: segs=[dict(self._row_segment(r),_edit_id=self._row_edit_id(r)) for r in rows]
         except Exception as e: self._timestamp_problem(e); return
-        text=" ".join(str(seg.get("text") or "").split())
-        if not text:
-            self._notify("This line has no words to quote."); return
-        note,ok=QInputDialog.getText(self,"Keep as a quote",f"“{text[:200]}”\n\nNote: what was going on (optional)")
+        from .quotes import combine_lines
+        q=combine_lines(segs,self._who)
+        if q is None:
+            self._notify("The selected lines have no words to quote."); return
+        note,ok=QInputDialog.getText(self,"Keep as a quote",f"{q['text'][:400]}\n\nNote: what was going on (optional)")
         if not ok: return
-        sid=seg.get("speaker_id") or ""
-        db.add_quote(self.run["recording_id"],self.run.get("id",""),seg.get("_edit_id") or self._row_edit_id(row),seg.get("start",0),
-                     seg.get("end",0),sid,self._who(sid) if sid else "",text,note.strip())
-        self._notify("Kept as a quote"+("" if seg.get("speaker_confirmed") else " (its speaker is not ticked Reviewed yet: check who said it)")+". ❝ Quotes lists them.")
+        db.add_quote(self.run["recording_id"],self.run.get("id",""),q["edit_id"],q["start"],q["end"],q["speaker_id"],q["speaker_name"],q["text"],note.strip())
+        self._notify(("Kept as a quote" if len(rows)==1 else f"{len(rows)} lines kept as one quote")
+                     +("" if q["reviewed"] else " (a speaker in it is not ticked Reviewed yet: check who said it)")+". ❝ Quotes lists them.")
         self._update_tool_counts()
         win=getattr(self,"_quotes_win",None)
         try:
@@ -2421,7 +2473,8 @@ class TranscriptEditor(QDialog):
         def lines():
             try: return self._read_rows()
             except Exception: return []
-        win=QuotesDialog(db,self.run["recording_id"],self.run.get("id",""),lines,self._who,play=self._play_range,
+        dm={sid for sid,m in (self.speaker_map or {}).items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        win=QuotesDialog(db,self.run["recording_id"],self.run.get("id",""),lines,self._who,names=list(self.vocabulary_terms or []),dm=dm,play=self._play_range,
                          go_to=self._select_edit_id,session=str(self.run.get("recording_name") or ""),parent=self,
                          on_change=lambda: QTimer.singleShot(0,self._update_tool_counts))
         win.setAttribute(Qt.WA_DeleteOnClose,True)

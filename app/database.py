@@ -1191,6 +1191,12 @@ class Database:
                                str(speaker_id or ""), str(speaker_name or ""), str(text), str(note or ""), now_iso()))
             return qid
 
+    def update_quote(self, quote_id, text, start, end, speaker_name, speaker_id=""):
+        """v2.72: a quote made longer (a line added before or after it): its words, times and who is in it."""
+        with self.conn:
+            self.conn.execute("UPDATE quotes SET quote_text=?, start_time=?, end_time=?, speaker_name=?, speaker_id=? WHERE id=?",
+                              (str(text), float(start or 0), float(end or 0), str(speaker_name or ""), str(speaker_id or ""), quote_id))
+
     def set_quote_note(self, quote_id, note):
         with self.conn:
             self.conn.execute("UPDATE quotes SET note=? WHERE id=?", (str(note or ""), quote_id))

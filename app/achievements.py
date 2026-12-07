@@ -26,6 +26,16 @@ TITLES = {
     "saves": ("Most saves passed", ["Unshakeable", "Iron Will", "Not Today", "Tough as Nails"]),
     "target": ("Most attacked by the DM", ["The Lightning Rod", "Everyone's Favourite Target", "Punching Bag", "Front Line"]),
     "dm_hits": ("DM: most attacks that hit", ["The Dungeon Master Strikes", "No Mercy", "Behind the Screen", "Rolling Hot"]),
+    # v2.72: more awards, so more of the table gets one
+    "first_blood": ("First damage of the session", ["First Blood", "Opening Shot", "Starting Trouble"]),
+    "high_roll": ("Highest roll", ["Sky High", "Off the Chart", "Top of the Dice", "Show-Off"]),
+    "streak": ("Longest run of passes", ["On a Roll", "Can't Miss", "Hot Streak", "In the Zone"]),
+    "busy": ("Most rolls made", ["Busiest Dice", "Always Rolling", "Centre Stage", "Hands On"]),
+    "variety": ("Most kinds of check", ["Jack of All Trades", "A Bit of Everything", "The All-Rounder"]),
+    "adv": ("Most rolls with advantage", ["Stacked Deck", "Friends in High Places", "The Odds Are Good"]),
+    "fails": ("Most failed rolls", ["Rough Night", "It Was Worth a Try", "Better Luck Next Time", "Bold Attempts"]),
+    "tank": ("Most damage taken", ["Damage Sponge", "Still Standing", "The Meat Shield", "Took One for the Team"]),
+    "dodger": ("Most DM attacks that missed", ["Untouchable", "Can't Touch This", "The Slippery One", "Dancing Shoes"]),
 }
 ORDER = list(TITLES)
 MIN_ATTACKS = 4      # attacks needed before Best aim is given
@@ -121,8 +131,57 @@ def achievements(rows, seed="", names=None, checked_only=True):
     dm_tries = sum(s.get("attacked", 0) for s in players.values())
     if dm_hits >= 2:
         add("dm_hits", [DM], f"{dm_hits} of {dm_tries} attacks hit")
+    # ---- v2.72 ----
+    first = [r for r in sorted(used, key=lambda r: float(r.get("start") or 0)) if r.get("kind") == "damage" and r.get("damage") is not None
+             and r.get("role") != "DM" and (r.get("character") or r.get("player"))]
+    if first:
+        r = first[0]
+        add("first_blood", [r.get("character") or r.get("player")], f"{int(r['damage'])} damage" + (f" on {r['vs']}" if r.get("vs") else ""),
+            float(r.get("start") or 0), [r.get("key")])
+    own = [r for r in used if r.get("kind") == "roll" and r.get("role") != "DM" and (r.get("character") or r.get("player"))]
+    totals = [r for r in own if isinstance(r.get("total"), int)]
+    if totals:
+        r = max(totals, key=lambda r: (r["total"], -float(r.get("start") or 0)))
+        if r["total"] >= 20:
+            add("high_roll", [r.get("character") or r.get("player")], f"{r['total']} on a {r.get('check') or 'roll'}",
+                float(r.get("start") or 0), [r.get("key")])
+    runs = {}
+    for r in sorted(own, key=lambda r: float(r.get("start") or 0)):
+        who = r.get("character") or r.get("player")
+        cur, best_run = runs.get(who, (0, 0))
+        cur = cur + 1 if r.get("outcome") == "pass" else (0 if r.get("outcome") == "fail" else cur)
+        runs[who] = (cur, max(best_run, cur))
+    if runs:
+        top = max(b for _c, b in runs.values())
+        if top >= 3:
+            add("streak", sorted(w for w, (_c, b) in runs.items() if b == top), f"{top} passes in a row")
+    best = _best(players, "rolls", 5)
+    if best:
+        add("busy", best[0], plural(best[1], "roll"))
+    kinds = {}
+    for r in own:
+        if r.get("check"):
+            kinds.setdefault(r.get("character") or r.get("player"), set()).add(r["check"])
+    if kinds:
+        top = max(len(v) for v in kinds.values())
+        if top >= 4:
+            add("variety", sorted(w for w, v in kinds.items() if len(v) == top), f"{top} different kinds of roll")
+    for award, key, least, text in (("adv", "advantage", 2, "{} rolls with advantage"), ("fails", "fail", 3, "{} rolls failed"),
+                                    ("tank", "damage_taken", 1, "{} damage taken"), ("dodger", "missed_by_dm", 2, "the DM missed {} times")):
+        best = _best(players, key, least)
+        if best:
+            add(award, best[0], text.format(best[1]))
     out.sort(key=lambda a: ORDER.index(a["award"]))
     return out
+
+
+def spread(awards):
+    """{who: number of awards} most first: to see at a glance whether one character took them all."""
+    counts = {}
+    for a in awards:
+        for w in a["who"]:
+            counts[w] = counts.get(w, 0) + 1
+    return sorted(counts.items(), key=lambda p: (-p[1], p[0]))
 
 
 def coverage(rows):

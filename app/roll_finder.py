@@ -874,6 +874,61 @@ def healing_said(text, before=""):
     return n if n is not None and 1 <= n <= 80 else None
 
 
+# v2.72: who was healed
+_HEAL_SELF = re.compile(r"\b(?:heal(?:s|ed|ing)?\s+(?:myself|me|himself|herself|themself|themselves)|on\s+(?:myself|me)|(?:my|him|her)self\b)", re.I)
+_HEALED_ME = re.compile(r"\b(?:heal(?:s|ed)?\s+me|i'?m\s+(?:back|up|awake|alive|conscious)|back\s+to\s+full|thank(?:s| you)|i\s+(?:get|got)\s+(?:up|back up))\b", re.I)
+_BACK = re.compile(r"\b(?:you'?re\s+back|(?:is|are|you'?re)\s+back\s+up|gets?\s+back\s+up|wakes?\s+up|(?:is|are|was|goes?|went|you'?re)\s+(?:down|unconscious|dying))\b", re.I)
+
+
+def _person_in(text, people):
+    """The character whose name (or player's name) is said in the text, or "". people: {name in lower case: character}."""
+    low = str(text or "").lower()
+    for alias in sorted(people, key=len, reverse=True):
+        if len(alias) >= 2 and re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", low):
+            return people[alias]
+    return ""
+
+
+def healing_target(segments, t, healer="", people=None, character_of=None, window=45.0):
+    """v2.72: a guess at who was healed by the healing said at time t: (character, why) or ("", "").
+    people: {a character's or player's name in lower case: the character}; character_of: speaker id -> character.
+    In order: the healer says "myself" / "heal me"; a name said on the line; someone else saying "you heal me",
+    "I'm back", "thanks" within 15 s; a name the healer said with a healing word in the 30 s before; a name said with "you're back" / "is down" in the lines around it.
+    A suggestion only: nothing is counted until it is chosen."""
+    people = people or {}
+    character_of = character_of or (lambda sid: "")
+    ordered = sorted(segments, key=lambda s: float(s.get("start") or 0))
+    here = [s for s in ordered if abs(float(s.get("start") or 0) - t) < 0.6]
+    line = here[0] if here else None
+    text = str((line or {}).get("text") or "")
+    if _HEAL_SELF.search(text):
+        return (healer, "said of themself") if healer else ("", "")
+    name = _person_in(text, people)
+    if name and name != healer:
+        return name, "named on the line"
+    sid = (line or {}).get("speaker_id")
+    for s in ordered:
+        gap = float(s.get("start") or 0) - t
+        if -15 <= gap <= 15 and gap != 0 and s.get("speaker_id") != sid and _HEALED_ME.search(str(s.get("text") or "")):
+            who = character_of(s.get("speaker_id"))
+            if who and who != healer:
+                return who, "answered after it"
+    for s in reversed(ordered):   # the healer naming who it is for, in their own lines just before ("Robin gets … for healing")
+        gap = float(s.get("start") or 0) - t
+        if -30 <= gap < 0 and s.get("speaker_id") == sid and _HEAL_WORD.search(str(s.get("text") or "")):
+            who = _person_in(s.get("text"), people)
+            if who and who != healer:
+                return who, "named by the healer just before"
+    best = None
+    for s in ordered:
+        gap = float(s.get("start") or 0) - t
+        if -window <= gap <= 20 and _BACK.search(str(s.get("text") or "")):
+            who = _person_in(s.get("text"), people)
+            if who and who != healer and (best is None or abs(gap) < best[0]):
+                best = (abs(gap), who)
+    return (best[1], "named as down or back up nearby") if best else ("", "")
+
+
 def _heal_line(ordered, i, t):
     """v2.58: healing_said for line i, with the 40 s before it as the talk it follows."""
     text = str(ordered[i].get("text") or "")
@@ -1584,8 +1639,10 @@ def contributions(r):
     if kind == "taken":
         return [(r["target"], "damage_taken", int(r.get("amount") or 0))] if r.get("target") else []
     who = who or "(not set)"
-    if kind == "healing":   # v2.58
-        return [(who, "healing_done", int(r["total"]))] if r.get("total") is not None else []
+    if kind == "healing":   # v2.58; v2.72: and who received it (Target / by on the healing row)
+        if r.get("total") is None:
+            return []
+        return [(who, "healing_done", int(r["total"]))] + ([(r["vs"], "healing_received", int(r["total"]))] if r.get("vs") else [])
     if kind == "damage":
         if r.get("damage") is not None:
             return [(who, "damage_dealt", int(r["damage"]))]
@@ -1614,7 +1671,7 @@ DM_ROW = "DM"   # v2.46
 
 STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hits", "misses", "damage_dealt",
              "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage",
-             "kills", "downs", "deaths", "healing_done")
+             "kills", "downs", "deaths", "healing_done", "healing_received")
 
 
 # ---------- v2.53: combat: targets, kills, going down, dying -------------------------------------

@@ -1,0 +1,141 @@
+"""v2.72: the session note for Obsidian (the local version of a recap page): who played, quotes, achievements, luck,
+combat and roll stats, with a link to the transcript note. Qt-free; tested in tests/test_v272_notes.py.
+
+The note is yours to write in. Each generated part sits between two marker lines:
+
+    %% sk:begin quotes %%
+    ...
+    %% sk:end quotes %%
+
+(Obsidian hides %% comments in reading view.) A new export replaces only what is between a part's markers. Everything
+else in the note, and the Recap and My notes headings it starts with, is never touched: so the generated parts stay up
+to date while your own writing stays. Delete a part's two marker lines to keep that part as it is for good."""
+import re
+from pathlib import Path
+
+from .achievements import achievements, as_text, coverage
+from .luck import luck_table, line as luck_line
+from .quotes import clock, quotes_markdown
+from .roll_finder import combat_log, session_stats
+
+SECTIONS = [("party", "Party"), ("quotes", "Quotes"), ("achievements", "Achievements"), ("combat", "Combat"),
+            ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
+_BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
+_STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
+              ("hits", "Hits"), ("misses", "Misses"), ("damage_dealt", "Damage dealt"), ("damage_taken", "Damage taken"),
+              ("kills", "Kills"), ("downs", "Went down"), ("healing_done", "Healing done"), ("healing_received", "Healing received")]
+
+
+def _link(name, alias=""):
+    return f"[[{name}|{alias}]]" if alias and alias != name else f"[[{name}]]"
+
+
+def party_lines(speaker_map):
+    """Who played, from the speaker mapping: "- Character (Player)" lines; the DM first."""
+    rows = []
+    for sid, m in sorted((speaker_map or {}).items()):
+        if not isinstance(m, dict):
+            continue
+        player, character, role = (m.get("player") or "").strip(), (m.get("character") or "").strip(), (m.get("role") or "").strip()
+        if not player and not character:
+            continue
+        if role == "DM":
+            rows.append((0, f"- DM: {player or 'DM'}"))
+        elif role in ("", "Player", "Guest"):
+            who = f"{_link(character)} ({player})" if character and player else (_link(character) if character else player)
+            rows.append((1 if role != "Guest" else 2, f"- {who}" + (" (guest)" if role == "Guest" else "")))
+    seen, out = set(), []
+    for _order, text in sorted(rows):
+        if text not in seen:
+            seen.add(text); out.append(text)
+    return out
+
+
+def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True):
+    """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
+    rows = list(roll_rows or ())
+    out = {}
+    party = party_lines(speaker_map)
+    out["party"] = "\n".join(party) if party else "_Map the speakers to players in the transcript editor to list who played._"
+    out["quotes"] = "\n".join(quotes_markdown(list(quotes or ())).split("\n")[2:]).strip() or "_No quotes kept yet._"
+    has_ticks = any("checked" in r for r in rows)
+    awards = achievements(rows, seed=title, checked_only=checked_only) if has_ticks else []
+    ticked, total = coverage(rows) if has_ticks else (0, 0)
+    if awards:
+        out["achievements"] = as_text(awards, "DM", clock) + f"\n\n_From the {ticked} of {total} roll finder rows ticked ✓._"
+    else:
+        out["achievements"] = ("_None yet: tick ✓ the rows you have checked in the roll finder._" if rows else
+                               "_Open this session's roll finder once to work these out._")
+    log = combat_log(rows)
+    combat = []
+    for m in log["kills"]:
+        combat.append(f"- {clock(m['start'])} **{m['killer']}** killed {m['target']}")
+    for m in log["falls"]:
+        combat.append(f"- {clock(m['start'])} **{m['who']}** {'died' if m['what'] == 'died' else 'went down'} ({m['cause']})")
+    for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
+        combat.append(f"- {who} dealt {n} damage to {'a target not set' if target == '(target not set)' else target}")
+    out["combat"] = "\n".join(combat) if combat else "_No kills, falls or damage totals recorded._"
+    stats = {w: s for w, s in session_stats(rows).items() if w and w != "(not set)"}
+    if stats:
+        cols = [(k, label) for k, label in _STAT_COLS if any(s.get(k) for s in stats.values())]
+        head = "| Character | " + " | ".join(label for _k, label in cols) + " |"
+        rule = "|---|" + "|".join("---:" for _c in cols) + "|"
+        body = [f"| {who} | " + " | ".join(str(s.get(k, 0)) for k, _l in cols) + " |" for who, s in sorted(stats.items(), key=lambda kv: kv[0].casefold())]
+        out["rolls"] = "\n".join([head, rule] + body) + "\n\n_Every row the roll finder counts (your Pass / fail and Who corrections included)._"
+    else:
+        out["rolls"] = "_No rolls saved yet: open this session's roll finder once._"
+    luck = luck_table(rows, checked_only=checked_only) if has_ticks else []
+    out["luck"] = "\n".join(f"- {luck_line(e)}" for e in luck) if luck else "_No d20 faces on ticked rows yet._"
+    out["links"] = f"Full transcript: {_link(transcript_note)}" if transcript_note else "_The transcript note is exported beside this one._"
+    return out
+
+
+def new_note(title, campaign_name, played_on, sections):
+    """A new session note: front matter, a Recap for you to write, each generated part, then My notes."""
+    front = ["---", "type: session-note", f'campaign: "{campaign_name}"', f'session: "{title}"']
+    if played_on:
+        front.append(f"played_on: {played_on}")
+    front += ["tags:", "  - dnd/session", "---", ""]
+    parts = [f"# {title}", "", "## Recap", "", "_Write what happened here. This part is never changed by an export._", ""]
+    for key, heading in SECTIONS:
+        parts += [f"## {heading}", "", _BLOCK.format(key=key, body=sections.get(key, "")), ""]
+    parts += ["## My notes", "", ""]
+    return "\n".join(front) + "\n".join(parts)
+
+
+def merge_note(existing, sections):
+    """An exported note brought up to date: each part between its markers is replaced; a part whose markers are gone
+    is left as it is (you chose to keep it); a part the note never had is added before "## My notes" (or at the end).
+    -> (text, [keys replaced], [keys added])."""
+    text, replaced, added = existing, [], []
+    for key, heading in SECTIONS:
+        if key not in sections:
+            continue
+        pattern = re.compile(r"%% sk:begin " + re.escape(key) + r" %%\n.*?\n?%% sk:end " + re.escape(key) + r" %%", re.S)
+        block = _BLOCK.format(key=key, body=sections[key])
+        if pattern.search(text):
+            text = pattern.sub(lambda _m: block, text, count=1)
+            replaced.append(key)
+        elif re.search(r"^## " + re.escape(heading) + r"\s*$", text, re.M):
+            continue   # the heading is there without markers: yours now
+        else:
+            piece = f"## {heading}\n\n{block}\n\n"
+            at = re.search(r"^## My notes\s*$", text, re.M)
+            text = text[:at.start()] + piece + text[at.start():] if at else text.rstrip("\n") + "\n\n" + piece
+            added.append(key)
+    return text, replaced, added
+
+
+def write_session_note(path, title, campaign_name, played_on, sections):
+    """Create the note, or bring its generated parts up to date. -> (path, 'created' | 'updated' | 'unchanged')."""
+    path = Path(path)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(new_note(title, campaign_name, played_on, sections), encoding="utf-8")
+        return path, "created"
+    old = path.read_text(encoding="utf-8", errors="replace")
+    new, _replaced, _added = merge_note(old, sections)
+    if new == old:
+        return path, "unchanged"
+    path.write_text(new, encoding="utf-8")
+    return path, "updated"

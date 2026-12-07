@@ -2515,7 +2515,7 @@ class MainWindow(QMainWindow):
             from .config import save_config
             save_config(self.config)
             message = f"Created campaign note:\n{note}" if created else f"Campaign note already exists; left unchanged:\n{note}"
-            items = []
+            items, notes = [], []
             for rec in self.db.recordings(self.current_campaign_id):
                 runs = self.db.transcript_runs(rec["id"])
                 if not runs:
@@ -2527,6 +2527,13 @@ class MainWindow(QMainWindow):
                 except Exception:
                     continue
                 items.append((rec["filename"], best, segments, smap))
+                # v2.72: the session note: quotes, and the roll log of that same transcript version
+                keys = rec.keys()
+                notes.append({"recording_name": rec["filename"],
+                              "title": shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"]),
+                              "played_on": (rec["played_on"] if "played_on" in keys else "") or "", "speaker_map": smap,
+                              "quotes": self.db.quotes(rec["id"]) if hasattr(self.db, "quotes") else [],
+                              "roll_rows": self.db.roll_log(best["id"])})
             results = export_session_transcripts(campaign, items, vault, self.config.get("obsidian_folder", "SessionKeeper"), self.logger)
             counts = {}
             for _name, _path, status in results:
@@ -2535,6 +2542,14 @@ class MainWindow(QMainWindow):
                 message += (f"\n\nSession transcripts: {counts.get('created', 0)} new, {counts.get('updated', 0)} refreshed, "
                             f"{counts.get('kept-edited', 0)} already edited by you (new version saved beside it as '(new export)').\n"
                             "Each recording uses its most speaker-reviewed transcription.")
+            if notes:   # v2.72
+                from .obsidian import export_session_notes
+                done = export_session_notes(campaign, notes, vault, self.config.get("obsidian_folder", "SessionKeeper"), self.logger)
+                tally = {}
+                for _name, _path, status in done:
+                    tally[status] = tally.get(status, 0) + 1
+                message += (f"\n\nSession notes (folder Sessions): {tally.get('created', 0)} new, {tally.get('updated', 0)} brought up to date, "
+                            f"{tally.get('unchanged', 0)} unchanged. Only the generated parts are replaced; what you wrote in a note stays.")
             QMessageBox.information(self, "Obsidian export", message)
         except Exception as exc:
             self.logger.exception("Obsidian export failed")

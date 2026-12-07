@@ -254,6 +254,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.next_btn.setToolTip("Go to the next row you have not ticked ✓ Checked (the rows under a closed attack are "
                                  "checked with it).")
         self.progress = QLabel(); tone(self.progress, "dim")
+        self.progress.setWordWrap(True); self.progress.setMinimumWidth(180)   # v2.72: it wraps (it set the window's smallest width)
         keys = QLabel(KEYS_HELP); keys.setWordWrap(True); tone(keys, "dim")
         self.unsure_btn = QPushButton("Next unsure ▶ (Shift+U)"); self.unsure_btn.clicked.connect(self._next_unsure)
         self.unsure_btn.setToolTip("Go to the unticked row most likely to be wrong: a ⚑ flag or possible mix-up first, then no Who "

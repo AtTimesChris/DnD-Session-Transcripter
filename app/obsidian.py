@@ -157,6 +157,24 @@ def write_transcript_note(path: Path, content: str):
     return alt, "kept-edited"
 
 
+def export_session_notes(campaign, items, vault_path, root_folder, logger):
+    """v2.72: a session note per recording in "Sessions" (session_note.py): who played, quotes, achievements, combat,
+    rolls, luck and a link to the transcript note. items: iterable of dicts {recording_name, title, played_on,
+    speaker_map, quotes, roll_rows}. Only the generated parts between their markers are replaced on a later export;
+    what you write in the note stays. -> [(recording_name, path, status)]."""
+    from .session_note import build_sections, write_session_note
+    folder = campaign_folder(vault_path, root_folder, campaign) / "Sessions"
+    results = []
+    for it in items:
+        title = it.get("title") or Path(it["recording_name"]).stem
+        transcript = safe_folder_name(Path(it["recording_name"]).stem) + " - transcript"
+        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript)
+        path, status = write_session_note(folder / (safe_folder_name(title) + ".md"), title, campaign["name"], it.get("played_on") or "", sections)
+        logger.info("Obsidian session note %s: %s", status, path)
+        results.append((it["recording_name"], path, status))
+    return results
+
+
 def export_session_transcripts(campaign, items, vault_path, root_folder, logger):
     """items: iterable of (recording_name, run_row, segments, speaker_map). Returns a list of
     (recording_name, path, status)."""

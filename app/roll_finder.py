@@ -849,13 +849,21 @@ _HEAL_SAID = re.compile(rf"\b(?:heal(?:s|ed)?(?:\s+(?:you|him|her|them|yourself|
 _HEAL_POINTS = re.compile(rf"\b(?P<n>{_NUM})\s*(?:hit points?|hp)\s*(?:back|of healing)\b|\b(?P<m>{_NUM})\s*(?:points? of\s*)?healing\b", re.I)
 
 
+# v2.69: "I'm going to give you ten points of HP." (Lay on Hands): give / restore … N (points of) HP / hit points / health
+_HEAL_GIVE = re.compile(rf"\b(?:giv(?:e|es|ing)|gave|restor(?:e|es|ed|ing))\s+(?:(?:you|him|her|them|it|myself|yourself|[A-Z]\w+)\s+)?"
+                        rf"(?:back\s+)?(?P<n>{_NUM})\s*(?:points? of\s*)?(?:hit points?|hp|health)\b(?!\s*(?:left|remaining|total|max))", re.I)
+
+
 def healing_said(text, before=""):
     """v2.58: a healing amount said, or None: "I heal you for 7", "regain 5", "8 hit points back", and "You get seven."
     when healing was talked about in the lines before (before: the text of the last 40 s)."""
     text = text or ""
     m = _HEAL_POINTS.search(text)
+    give = None if m else _HEAL_GIVE.search(text)
     if m:
         n = number(m.group("n") or m.group("m"))
+    elif give and not re.search(r"\btemp(?:orary)?\b", text, re.I):
+        n = number(give.group("n"))      # temporary hit points are not healing
     else:
         m = _HEAL_SAID.search(text)
         if not m:
@@ -869,7 +877,7 @@ def healing_said(text, before=""):
 def _heal_line(ordered, i, t):
     """v2.58: healing_said for line i, with the 40 s before it as the talk it follows."""
     text = str(ordered[i].get("text") or "")
-    if not (_HEAL_SAID.search(text) or _HEAL_POINTS.search(text)):
+    if not (_HEAL_SAID.search(text) or _HEAL_POINTS.search(text) or _HEAL_GIVE.search(text)):
         return None
     before = " ".join(str(s.get("text") or "") for s in ordered[max(0, i - 25):i] if t - float(s["start"]) <= 40)
     return healing_said(text, before)

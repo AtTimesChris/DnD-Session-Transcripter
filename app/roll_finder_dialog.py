@@ -204,6 +204,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
         changes = QPushButton("Your changes…"); changes.clicked.connect(self._your_changes)
         changes.setToolTip("Every choice you made in this window (Pass / fail, Who, Asked for, Used, Adv / Dis, rolls you added), "
                            "newest first, with Undo: to find one changed by accident.")
+        corrected = QPushButton("What you corrected…"); corrected.clicked.connect(self._what_you_corrected)
+        corrected.setToolTip("v2.69: your choices in this session grouped by what the finder got wrong (missed rolls, not a "
+                             "roll, wrong Who, wrong Asked for, Pass / fail, Adv / Dis), biggest group first. Nothing changes.")
+        self.corrected_btn = corrected
         again = QPushButton("↻ Look again"); again.clicked.connect(self._look_again)
         again.setToolTip("Find the rolls again from the transcript as it is now in the editor (done by itself when you come "
                          "back to this window after editing, unless you have unapplied changes in the lines panel).")
@@ -223,7 +227,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.possible_btn.setToolTip("Lines with a number said soon after an ask for a roll, a declared attack or “your turn” that "
                                      "the finder did not take as a roll, best guesses first. A adds one in Add roll (Who = the "
                                      "line's speaker), D dismisses it (remembered).")
-        for w in (QLabel("Show"), self.show_filter, self.kind, self.group, self.search, open_all, close_all, again, changes, players,
+        for w in (QLabel("Show"), self.show_filter, self.kind, self.group, self.search, open_all, close_all, again, changes, corrected, players,
                   summary, campaign, self.possible_btn, self.help_btn):
             top.addWidget(w)
         top.addStretch(); layout.addLayout(top)
@@ -770,6 +774,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                         r = dict(r, kind="d20", die=None, bonus=None, nat=None)
                 sid, name, credit_note = self._credit(row_e, r)
                 who_override = self.overrides.get((key, "who"))
+                # v2.69: the finder's own Who, kept for "What you corrected"
+                who_auto = name or ((self.ctx.lookup(sid)[0] or self.ctx.who(sid) or "") if sid else "")
                 if who_override and not name and sid and who_override.casefold() in {
                         str(self.ctx.lookup(sid)[0] or "").casefold(), str(self.ctx.who(sid) or "").casefold()}:
                     who_override = ""   # v2.54: Who kept as the speaker already gives it (✓ Checked): the player is kept too
@@ -863,7 +869,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                             "manual": (key, "outcome") in self.overrides, "start": r["start"] if r else e["start"],
                             "end": r["end"] if r else e["end"], "edit_id": (r or {}).get("edit_id") or e["edit_id"],
                             "side": side, "vs": vs, "vs_suggest": vs_suggest, "effect": effect, "effect_suggest": effect_suggest,
-                            "checked": bool(self.overrides.get((key, "checked")))})
+                            "checked": bool(self.overrides.get((key, "checked"))),
+                            "who_auto": who_auto, "check_auto": e0["check"]})
         for t in self.taken:
             key = f"taken|{t['start']:.1f}"
             target = self.overrides.get((key, "who"), t.get("target_guess") or t.get("target") or "")
@@ -2650,6 +2657,25 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.ctx.set_override(key, "added", "")
         self._reload()
 
+    def _corrections(self):
+        """v2.69: this session's corrections, grouped (corrections.corrections)."""
+        from .corrections import corrections
+        # the choices as the rows read them (older keys already carried to the rows' keys); rolls you added are listed
+        # as missed, and the choices made in their Add roll window are not counted as corrections
+        return corrections(getattr(self, "all_rows", []), dict(self.overrides), getattr(self, "_added", {}), check_label)
+
+    def _what_you_corrected(self):
+        win = getattr(self, "_corrected_win", None)
+        try:
+            if win is not None and win.isVisible():
+                win.fill(self._corrections()); win.raise_(); win.activateWindow(); return win
+        except RuntimeError:
+            pass
+        win = CorrectionsDialog(self._corrections(), self.fmt_time, self, go=self.select_line)
+        win.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._corrected_win = win; win.show()
+        return win
+
     def _your_changes(self):
         """v2.46: every choice made in this window, newest first, with Undo."""
         times = self.ctx.override_times() if hasattr(self.ctx, "override_times") else {}
@@ -4324,6 +4350,69 @@ def _mix_up(x):
 FIELD_NAMES = {"covered": "No rolls here (stretch)", "note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
                "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
 EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
+
+
+class CorrectionsDialog(QDialog):
+    """v2.69: "What you corrected": the session's corrections grouped by what the finder got wrong, biggest group
+    first. Double-click one to go to its row. Copy as text for notes. It changes nothing."""
+
+    def __init__(self, groups, fmt_time, parent=None, go=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QTreeWidget
+        self.fmt_time, self.go = fmt_time, go
+        self.setWindowTitle("What you corrected"); self.resize(980, 600)
+        lay = QVBoxLayout(self)
+        self.head = QLabel(); self.head.setWordWrap(True); lay.addWidget(self.head)
+        self.tree = QTreeWidget(); self.tree.setHeaderLabels(["Time", "Who", "Asked for", "Was → now", "Said", "Note"])
+        self.tree.setAlternatingRowColors(True); self.tree.setWordWrap(True)
+        self.tree.itemDoubleClicked.connect(self._go)
+        lay.addWidget(self.tree, 1)
+        row = QHBoxLayout()
+        copy = QPushButton("Copy as text"); copy.clicked.connect(self._copy)
+        copy.setToolTip("The whole report as text (Markdown), to paste into your notes.")
+        close = QPushButton("Close"); close.clicked.connect(self.close)
+        self.note = QLabel("Double-click a line to go to its row."); tone(self.note, "dim")
+        row.addWidget(copy); row.addWidget(self.note, 1); row.addWidget(close); lay.addLayout(row)
+        self.fill(groups)
+        from .window_state import remember; remember(self)
+        from .notices import attach; attach(self)
+
+    def fill(self, groups):
+        from PySide6.QtWidgets import QTreeWidgetItem
+        from .corrections import by_kind, headline
+        self.groups = groups
+        self.head.setText(headline(groups))
+        self.tree.clear()
+        for g in groups:
+            kinds = by_kind(g["items"], "now" if g["key"] == "check" else "what") if g["key"] != "dismissed" else []
+            top = QTreeWidgetItem([f"{g['title']}: {len(g['items'])}"])
+            top.setFirstColumnSpanned(True); top.setToolTip(0, g["hint"])
+            f = top.font(0); f.setBold(True); top.setFont(0, f)
+            self.tree.addTopLevelItem(top); top.setFirstColumnSpanned(True)
+            if kinds:
+                k = QTreeWidgetItem(["By kind: " + ", ".join(f"{name} {n}" for name, n in kinds[:8])])
+                top.addChild(k); k.setFirstColumnSpanned(True)
+            for it in g["items"]:
+                change = f"{it['was'] or '—'} → {it['now'] or '—'}" if (it["was"] or it["now"]) else ""
+                child = QTreeWidgetItem([self.fmt_time(it["t"])[:8], it["who"], it["what"], change, it["said"][:120], it["note"][:160]])
+                child.setData(0, Qt.UserRole, it.get("edit_id")); child.setToolTip(4, it["said"]); child.setToolTip(5, it["note"])
+                top.addChild(child)
+            top.setExpanded(True)
+        for c in range(4):
+            self.tree.resizeColumnToContents(c)
+        self.tree.setColumnWidth(4, 320)
+
+    def _go(self, item, _col=0):
+        eid = item.data(0, Qt.UserRole)
+        if eid and self.go:
+            self.go(eid)
+
+    def _copy(self):
+        from PySide6.QtWidgets import QApplication
+        from .corrections import report_text
+        QApplication.clipboard().setText(report_text(self.groups, lambda t: self.fmt_time(t)[:8]))
+        from .notices import notify
+        notify("The report is on the clipboard.", self)
 
 
 class YourChangesDialog(QDialog):

@@ -2599,7 +2599,8 @@ class MainWindow(QMainWindow):
                               "title": shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"]),
                               "played_on": (rec["played_on"] if "played_on" in keys else "") or "", "speaker_map": smap,
                               "quotes": self.db.quotes(rec["id"]) if hasattr(self.db, "quotes") else [],
-                              "roll_rows": self.db.roll_log(best["id"]), "characters": characters})
+                              "roll_rows": self.db.roll_log(best["id"]), "characters": characters,
+                              "segments": segments})   # v2.75: speaking time and "to remember" lines
             # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
             from .obsidian import pending_transcript_renames
             root = self.config.get("obsidian_folder", "SessionKeeper")

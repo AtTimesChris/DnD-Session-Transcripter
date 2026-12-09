@@ -17,8 +17,10 @@ from .achievements import achievements, as_text, coverage
 from .luck import luck_table, line as luck_line
 from .quotes import clock, quotes_markdown
 from .roll_finder import combat_log, session_stats
+from .death_saves import death_saves, line as death_line
+from .talk_time import by_person, minutes_text, share_text, to_remember
 
-SECTIONS = [("party", "Party"), ("quotes", "Quotes"), ("achievements", "Achievements"), ("combat", "Combat"),
+SECTIONS = [("party", "Party"), ("quotes", "Quotes"), ("remember", "To remember"), ("achievements", "Achievements"), ("combat", "Combat"),
             ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
 _BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
 _STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
@@ -31,9 +33,12 @@ def _link(name, alias=""):
     return f"[[{name}|{alias}]]" if alias and alias != name else f"[[{name}]]"
 
 
-def party_lines(speaker_map):
-    """Who played, from the speaker mapping: "- Character (Player)" lines; the DM first."""
+def party_lines(speaker_map, talk=None):
+    """Who played, from the speaker mapping: "- Character (Player)" lines; the DM first.
+    talk (v2.75): {player name folded: "42 min talking, 31%"} added to that person's line."""
     rows = []
+    talk = talk or {}
+    said = lambda player: (f" · {talk[player.casefold()]}" if player and player.casefold() in talk else "")
     for sid, m in sorted((speaker_map or {}).items()):
         if not isinstance(m, dict):
             continue
@@ -41,10 +46,10 @@ def party_lines(speaker_map):
         if not player and not character:
             continue
         if role == "DM":
-            rows.append((0, f"- DM: {player or 'DM'}"))
+            rows.append((0, f"- DM: {player or 'DM'}" + said(player)))
         elif role in ("", "Player", "Guest"):
             who = f"{_link(character)} ({player})" if character and player else (_link(character) if character else player)
-            rows.append((1 if role != "Guest" else 2, f"- {who}" + (" (guest)" if role == "Guest" else "")))
+            rows.append((1 if role != "Guest" else 2, f"- {who}" + (" (guest)" if role == "Guest" else "") + said(player)))
     seen, out = set(), []
     for _order, text in sorted(rows):
         if text not in seen:
@@ -52,13 +57,32 @@ def party_lines(speaker_map):
     return out
 
 
-def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None):
+def talk_shares(segments, speaker_map):
+    """v2.75: {player folded: "42 min talking, 31%"} for the people in the speaker mapping, from the lines' lengths."""
+    people = [p for p in by_person(segments, speaker_map) if p[0] and p[2] > 0]
+    total = sum(p[2] for p in people)
+    return {name.casefold(): f"{minutes_text(secs)} talking, {share_text(secs, total)}" for name, _role, secs, _n in people}
+
+
+def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
+                   segments=None):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
     rows = list(roll_rows or ())
     out = {}
-    party = party_lines(speaker_map)
+    party = party_lines(speaker_map, talk_shares(segments, speaker_map) if segments else None)
+    if segments and party:
+        length = max((float(s.get("end") or 0) for s in segments), default=0.0)
+        party.append(f"- Recording: {minutes_text(length)}")
     out["party"] = "\n".join(party) if party else "_Map the speakers to players in the transcript editor to list who played._"
     out["quotes"] = "\n".join(quotes_markdown(list(quotes or ()), characters=characters).split("\n")[2:]).strip() or "_No quotes kept yet._"
+    def _name(sid):
+        m = (speaker_map or {}).get(sid)
+        m = m if isinstance(m, dict) else {}
+        return (m.get("player") or "").strip() or (m.get("character") or "").strip() or "Someone"
+    notes = to_remember(segments, _name) if segments else []
+    out["remember"] = ("\n".join(f"- {clock(n['start'])} **{n['who']}**: {n['text']}" for n in notes)
+                       + "\n\n_Lines that say something is to be remembered. Listed only: check them against the recording._"
+                       if notes else "_Nothing said to remember was found._")
     has_ticks = any("checked" in r for r in rows)
     awards = achievements(rows, seed=title, checked_only=checked_only) if has_ticks else []
     ticked, total = coverage(rows) if has_ticks else (0, 0)
@@ -73,6 +97,9 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         combat.append(f"- {clock(m['start'])} **{m['killer']}** killed {m['target']}")
     for m in log["falls"]:
         combat.append(f"- {clock(m['start'])} **{m['who']}** {'died' if m['what'] == 'died' else 'went down'} ({m['cause']})")
+    for f in death_saves(rows):
+        if f["saves"]:   # a fall with no save rolled is already in the falls above
+            combat.append(f"- {clock(f['start'])} {death_line(f, clock)}")
     for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
         combat.append(f"- {who} dealt {n} damage to {'a target not set' if target == '(target not set)' else target}")
     out["combat"] = "\n".join(combat) if combat else "_No kills, falls or damage totals recorded._"

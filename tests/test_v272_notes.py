@@ -204,4 +204,4 @@ def test_session_note_keeps_what_you_wrote(tmp_path):
     assert added == ["quotes"] and merged.index("## Quotes") < merged.index("## My notes") and merged.endswith("Mine.\n")
     empty = build_sections("S", {}, [], [])
     assert "No quotes kept yet" in empty["quotes"] and "roll finder once" in empty["achievements"]
-    assert new_note("S", "C", "", empty).count("%% sk:begin") == 7
+    assert new_note("S", "C", "", empty).count("%% sk:begin") == 8   # v2.75: "To remember" added

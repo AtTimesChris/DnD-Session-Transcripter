@@ -182,9 +182,14 @@ class UnknownSpeakersDialog(QDialog):
         split = QSplitter(Qt.Horizontal)
         self.who = QListWidget()
         groups = list(unknown_ids) + ([self.NONE] if any(not (s.get("speaker_id") or "") for s in segments) else [])
+        # v2.75: the speaker who talks longest first (most of the work is there), with the time shown
+        from .talk_time import by_speaker, minutes_text
+        self._talk = by_speaker(segments)
+        groups.sort(key=lambda sid: -self._talk.get("" if sid == self.NONE else sid, (0.0, 0))[0])
         for sid in groups:
             n = sum(1 for s in segments if (s.get("speaker_id") or "") == ("" if sid == self.NONE else sid))
-            it = QListWidgetItem(f"{'no speaker' if sid == self.NONE else speaker_label(sid)} · {n} line(s)")
+            it = QListWidgetItem(f"{'no speaker' if sid == self.NONE else speaker_label(sid)} · {n} line(s) · "
+                                 f"{minutes_text(self._talk.get('' if sid == self.NONE else sid, (0.0, 0))[0])}")
             it.setData(Qt.UserRole, sid); self.who.addItem(it)
         split.addWidget(self.who)
         right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
@@ -255,6 +260,7 @@ class UnknownSpeakersDialog(QDialog):
 
     def _count(self):
         """v2.65: each speaker in the list shows how many of its lines you have given someone."""
+        from .talk_time import minutes_text
         for i in range(self.who.count()):
             it = self.who.item(i)
             sid = it.data(Qt.UserRole)
@@ -262,7 +268,8 @@ class UnknownSpeakersDialog(QDialog):
             lines = [s for s in self.segments if (s.get("speaker_id") or "") == want]
             given = sum(1 for s in lines if self._changes.get(s.get("_edit_id")))
             name = "no speaker" if sid == self.NONE else self.label(sid)
-            it.setText(f"{name} · {len(lines)} line(s)" + (f" · {given} given" if given else ""))
+            secs = getattr(self, "_talk", {}).get(want, (0.0, 0))[0]
+            it.setText(f"{name} · {len(lines)} line(s) · {minutes_text(secs)}" + (f" · {given} given" if given else ""))
 
     def _play_sample(self):
         """v2.65: three lines of the selected speaker, spread over the session, played one after another (up to 4 s each)."""

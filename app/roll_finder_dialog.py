@@ -197,8 +197,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
                            ("Natural 20s and 1s", "nat"), ("Damage rolls", "damage"), ("Damage taken", "taken"),
                            ("Pass / fail not known", "unknown"), ("Advantage / disadvantage", "adv"),
                            ("Flags to check ⚑", "flags"), ("Rolls with nothing said before them", "nolead"),
+                           ("Asks with no number found", "noanswer"),   # v2.75: open asks, to fill in or set No roll
                            ("Ignored numbers", "ignored")):
             self.show_filter.addItem(label, key)
+        self.show_filter.setItemData(self.show_filter.findData("noanswer"),
+            "Rolls that were asked for where no number was found after the ask. Edit the row to give its number, or set "
+            "Pass / fail to No roll when it was never rolled.", Qt.ToolTipRole)
         self.show_filter.currentIndexChanged.connect(self._fill)
         # v2.44: an attack with its hit / miss, damage and damage taken under it (All rows, Any kind only)
         self.group = QCheckBox("Group under attacks"); self.group.setChecked(True); self.group.toggled.connect(self._fill)
@@ -936,6 +940,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         out.sort(key=lambda x: x["start"])
         self._one_suggestion_per_roll(out)
         self._link_and_flag(out)
+        self._later_links(out)
         fold, uncounted = repeat_rows(out)   # v2.55: one roll = one row
         by_key = {y["key"]: y for y in out}
         for k, under in list(fold.items()):   # v2.63: the same number as a roll you added: yours is the one counted
@@ -1484,6 +1489,59 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                   f"{'double ' if two else ''}natural {n} at {self.fmt_time(before[-1]['start'])[:8]}: talk about "
                                   "that one? If so, choose Ignore this number")
 
+    def _later_links(self, out):
+        """v2.76 (N34): an ask you linked to a number said later ("linked" choice on the ask's row = the number's row
+        key): both rows show both times, and the ask is no longer an open ask."""
+        by_key = {y["key"]: y for y in out}
+        for x in out:
+            later = by_key.get(self.overrides.get((x["key"], "linked")) or "")
+            if later is None or x["type"] != "roll":
+                continue
+            x["linked_to"], later["asked_at"] = later["key"], x["start"]
+            x["odd"] = "; ".join(p for p in (f"number said later, at {self.fmt_time(later['start'])[:8]} (linked by you)", x["odd"]) if p)
+            later["odd"] = "; ".join(p for p in (f"asked at {self.fmt_time(x['start'])[:8]} (linked by you)", later["odd"]) if p)
+
+    def _link_later(self, x):
+        """v2.76 (N34): link an open ask to a number said later: the number takes the ask's check and goes in the ask's
+        folder; three choices you can undo in Your changes… (or with Unlink)."""
+        from .notices import notify
+        from .roll_finder import later_numbers
+        taken = {v for (k, f), v in self.overrides.items() if f == "linked" and v and k != x["key"]}
+        cands = later_numbers(getattr(self, "all_rows", []) or [], x, taken)
+        if not cands:
+            notify("No number was found in the 20 minutes after this ask. If it was said, use Add roll here… on that line.", self)
+            return
+        text = {s.get("_edit_id"): s.get("text", "") for s in self.segments}
+        labels = [f"{self.fmt_time(c['start'])[:8]} (+{self.fmt_time(c['start'] - x['start'])[3:8]}) · {c.get('character') or '?'} · "
+                  f"{check_label(c['check'])} · {(c.get('result') or {}).get('total', '?')} · “{str(text.get(c['edit_id'], ''))[:70]}”"
+                  for c in cands]
+        label, ok = QInputDialog.getItem(self, "Link a number said later",
+                                         f"{check_label(x['check'])} asked at {self.fmt_time(x['start'])[:8]}"
+                                         f"{' for ' + x['character'] if x.get('character') else ''}. Which number answers it?",
+                                         labels, 0, False)
+        if not ok or label not in labels:
+            return
+        y = cands[labels.index(label)]
+        self._set_choice(x["key"], "linked", y["key"])
+        if x["check"][0] not in ("unknown", "") and y["check"] != x["check"]:
+            self._set_choice(y["key"], "check", check_label(x["check"]))
+        head = x.get("scene") if x.get("scene") and x.get("scene") != x["key"] else x["key"]
+        self._set_choice(y["key"], "group_under", head)
+        self._rebuild()
+        notify(f"Linked: the {check_label(x['check'])} asked at {self.fmt_time(x['start'])[:8]} is the number at "
+               f"{self.fmt_time(y['start'])[:8]}. Right-click the ask → Unlink to undo.", self)
+
+    def _unlink_later(self, x):
+        from .notices import notify
+        later = self.overrides.get((x["key"], "linked")) or ""
+        self._set_choice(x["key"], "linked", "")
+        if later:
+            self._set_choice(later, "group_under", "")
+            if self.overrides.get((later, "check")) == check_label(x["check"]):   # only the check the link set
+                self._set_choice(later, "check", "")
+        self._rebuild()
+        notify("Unlinked: the ask is open again and the later number is as the finder found it.", self)
+
     def _cancelled(self):
         """{event start: reason} for rolls you marked "No roll" (every row of that roll is left out of the stats)."""
         return {x["event"]["start"]: x.get("reason", "") for x in self.all_rows if x["type"] == "roll" and x["outcome"] == "none"}
@@ -1603,6 +1661,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if kind and label != kind:
                 continue
             r = x.get("result")
+            if want == "noanswer" and not open_ask(x):
+                continue
             if want == "numbers" and x["type"] == "roll" and not r:
                 continue
             if want == "damage" and not (r and r.get("kind") == "damage"):
@@ -2344,6 +2404,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         edit_found = (menu.addAction("Edit roll…") if not added_key and (x["type"] == "roll" or x.get("main_key"))
                       and x["type"] != "taken" else None)
         write_note = menu.addAction("Write the note from the details") if (x["type"] == "roll" or x.get("main_key")) else None
+        # v2.76 (N34): an ask with no number found: link the number said later
+        link = menu.addAction("Link a number said later…") if open_ask(x) else None
+        unlink = menu.addAction("Unlink the number said later") if x.get("linked_to") else None
         ac = menu.addAction(f"Set {who}'s AC for this session…") if who else None
         mine = self._ac_set(who) if who else None
         reset = menu.addAction(f"Remove the AC {mine} you set (use the sheet)") if mine else None
@@ -2384,6 +2447,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 self._add_roll(line, edit_row=x)
         elif write_note is not None and chosen is write_note:
             self._write_note_for(x)
+        elif link is not None and chosen is link:
+            self._link_later(x)
+        elif unlink is not None and chosen is unlink:
+            self._unlink_later(x)
         elif chosen is ac:
             self._set_ac(who)
         elif chosen is reset:
@@ -3622,6 +3689,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
         super().done(result)
 
 
+def why_with_ask(c, fmt_time):
+    """v2.75.1: a possible roll's Why, with the time of the ask that set it off when that is another line."""
+    why, t = str(c.get("why") or ""), c.get("trigger_start")
+    if c.get("trigger_text") and t is not None and abs(float(t) - float(c.get("start") or 0)) >= 1.0:
+        return f"{why} (asked at {fmt_time(float(t))[:8]})"
+    return why
+
+
+def open_ask(x):
+    """v2.75: a roll that was asked for with no number found after it, not yet set to No roll or Ignore."""
+    return bool(x.get("type") == "roll" and not x.get("result") and x.get("outcome") not in ("ignore", "none")
+                and not x.get("dm_attack") and not x.get("linked_to"))   # v2.76: linked to a later number: answered
+
+
 class PossibleRollsDialog(QDialog):
     """v2.67: the possible rolls, best first, greyed until you act: A (or Add roll…) opens Add roll on the line, D (or
     Dismiss) hides it for good (Your changes… can undo a dismissal)."""
@@ -3673,7 +3754,7 @@ class PossibleRollsDialog(QDialog):
             who = self.finder.ctx.who(c["speaker_id"]) if c["speaker_id"] else ""
             vals = [self.finder.fmt_time(c["start"])[:8], who + (" ✓" if c["reviewed"] else ""),
                     (f"≈ {c['number']}" if c.get("unsaid") else str(c["number"])),
-                    c.get("probably") or "—", c["text"], c["why"]]
+                    c.get("probably") or "—", c["text"], why_with_ask(c, self.finder.fmt_time)]
             for k, v in enumerate(vals):
                 it = QTableWidgetItem(v); it.setForeground(grey); self.table.setItem(i, k, it)
             self.table.item(i, 1).setToolTip("✓ = the line's speaker is ticked Reviewed" if c["reviewed"] else "")
@@ -3996,6 +4077,12 @@ class SessionSummaryDialog(QDialog):
             rows.append(("Kill", when(m), m["killer"], m["target"], "", m))
         for m in log["falls"]:
             rows.append(("Died" if m["what"] == "died" else "Went down", when(m), m["who"], m["cause"], "", m))
+        # v2.75: death saves counted per fall (passes, failures, how it ended and who healed)
+        from .death_saves import death_saves, tally, ending
+        for f in death_saves(self.rows):
+            if f["saves"]:
+                how = ending(f, lambda t: self.fmt_time(float(t))[:8]) or "ending not in the rows"
+                rows.append(("Death saves", when(f), f["who"], f["by"] or f["cause"], f"{len(f['saves'])} rolled: {tally(f)} · {how}", f))
         # v2.55: each enemy: its damage and who dealt it, hits and misses on it, who killed it, its AC from the table
         bounds = creature_ac_bounds(self.rows)
         for e in enemy_tally(self.rows):
@@ -4730,7 +4817,7 @@ def _mix_up(x):
     return bool(x.get("odd") and not x.get("info_only") and not x["odd"].startswith(INFO_NOTES))
 
 
-FIELD_NAMES = {"covered": "No rolls here (stretch)", "note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
+FIELD_NAMES = {"linked": "Linked to a later number", "group_under": "In the folder of", "covered": "No rolls here (stretch)","note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
                "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
 EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 

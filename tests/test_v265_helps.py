@@ -178,7 +178,7 @@ def test_unknown_speakers_counts_given_lines(app):
             {"start": 3.0, "end": 4.0, "speaker_id": "S07", "text": "yo", "_edit_id": "x2"}]
     d = UnknownSpeakersDialog(segs, ["S01", "S07"], ["S07"], lambda s: s, lambda t: f"{t:.0f}")
     d.bulk_to.setCurrentIndex(0); d._give_all()
-    assert d.who.item(0).text() == "S07 · 2 line(s) · 2 given"
+    assert d.who.item(0).text() == "S07 · 2 line(s) · under a minute · 2 given"   # v2.75: speaking time shown
     d.close()
 
 

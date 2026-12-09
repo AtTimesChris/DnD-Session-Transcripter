@@ -154,11 +154,18 @@ def test_an_ambiguous_initial_is_asked_once_and_cancel_changes_nothing(app, tmp_
         plan, unknown = ed._markup_plan([("a", "{J} One | {S} Two"), ("b", "{J} Three | {K} Four")])
         assert unknown == [] and len(asked) == 1 and asked[0][1] == ["Jo (Brindle Ashfoot)", "Jem (Kestrel)"]
         assert [sids for _e, _p, sids in plan] == [["SPEAKER_02", "SPEAKER_03"], ["SPEAKER_02", "SPEAKER_02"]]
-        monkeypatch.setattr(te.QInputDialog, "getItem", lambda *a: ("", False))
-        # v2.74: the answer is remembered, so {J} is not asked again...
+        # v2.76: {J} is asked every time, with the last answer selected; Cancel changes nothing
+        starts = []
+        def accept(_parent, _title, _text, labels, current, *_a):
+            starts.append(labels[current])
+            return labels[current], True
+        monkeypatch.setattr(te.QInputDialog, "getItem", accept)
         plan, _unknown = ed._markup_plan([("a", "{J} One | {S} Two")])
-        assert [sids for _e, _p, sids in plan] == [["SPEAKER_02", "SPEAKER_03"]]
-        ed.forget_initials()   # ...until it is forgotten; then Cancel changes nothing, as before
+        assert starts == ["Jem (Kestrel)"] and [sids for _e, _p, sids in plan] == [["SPEAKER_02", "SPEAKER_03"]]
+        ed.forget_initials()   # forgotten: the list opens at the top again (no player's own name fits better)
+        ed._markup_plan([("a", "{J} One | {S} Two")])
+        assert starts[-1] == "Jo (Brindle Ashfoot)"
+        monkeypatch.setattr(te.QInputDialog, "getItem", lambda *a: ("", False))
         assert ed._markup_plan([("a", "{J} One | {S} Two")]) == (None, [])
     finally:
         _close(ed)

@@ -161,6 +161,16 @@ def own_initials(people):
     return out
 
 
+def preferred_choice(code, choices, defaults=None, own=None):
+    """v2.76: the person to have selected when an initial fits several people and the list opens: the one you chose
+    last time (defaults: {code: speaker id}), else the one person whose own name starts with it, else None."""
+    choices = list(choices)
+    if (defaults or {}).get(code) in choices:
+        return defaults[code]
+    mine = [sid for sid in choices if sid in (own or {}).get(code, set())]
+    return mine[0] if len(mine) == 1 else None
+
+
 def resolve_with_codes(parts, lookup, codes, defaults=None, own=None):
     """v2.51: like resolve, then initials. A full name wins ({Jem} is the player Jem, not a J initial). An initial that
     fits one person gives that person's speaker id; one that fits several gives (AMBIGUOUS, code); none: unknown.

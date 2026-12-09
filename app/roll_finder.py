@@ -1448,6 +1448,33 @@ def check_label(check):
         if not (kind == "save" and not what) else "Saving throw"
 
 
+LINK_WITHIN = 1200.0   # v2.76: a number said up to 20 minutes after an ask can be linked to it
+
+
+def later_numbers(rows, ask, taken=(), within=LINK_WITHIN):
+    """v2.76 (N34): the numbers said after an ask that nothing answered, for you to link one to it ("did you roll a 1?"
+    answered minutes later). rows: the roll finder's rows; ask: the open ask's row; taken: keys already linked to
+    another ask. Best first: the same check (or a number with no check said), the same character, then the soonest.
+    -> [row]."""
+    start = float(ask.get("start") or 0)
+    kind = (ask.get("check") or ("",))[0]
+    who = str(ask.get("character") or "").casefold()
+    out = []
+    for y in rows:
+        if y is ask or y.get("type") != "roll" or not y.get("result") or y.get("key") in taken:
+            continue
+        if y.get("dm_attack") or y.get("repeat") or y.get("outcome") in ("ignore", "none"):
+            continue
+        gap = float(y.get("start") or 0) - start
+        if not 0 < gap <= within:
+            continue
+        y_kind = (y.get("check") or ("",))[0]
+        out.append((0 if y_kind in (kind, "unknown", "") else 1,
+                    0 if who and str(y.get("character") or "").casefold() == who else 1, gap, y))
+    out.sort(key=lambda t: t[:3])
+    return [t[3] for t in out]
+
+
 def snapshot_for(snapshots, when_iso):
     """The snapshot first seen on or before the session date, else the earliest one (with a note).
     snapshots: newest first, as Database.character_snapshots returns them. -> (snapshot or None, note)."""
@@ -1457,7 +1484,8 @@ def snapshot_for(snapshots, when_iso):
     if before:
         return before[0], f"sheet as of {before[0]['fetched_at'][:10]}"
     first = snapshots[-1]
-    return first, f"sheet from {first['fetched_at'][:10]}, after this session: numbers may have changed since"
+    # v2.76: no warning: the party levelled last at the start of session 6, and between levels a sheet barely changes
+    return first, f"sheet from {first['fetched_at'][:10]} (saved after this session)"
 
 
 # ---------- pass / fail and damage taken (v2.39) -------------------------------------------------

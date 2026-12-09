@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.74
+# Local SessionKeeper — v2.76
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.74 (current)
+## v2.76 (current)
+
+In the roll finder, an ask with no number can be linked to the number said later (right-click → Link a number said later…). The {initial} question opens on the usual person every time, and a sheet saved after the session no longer carries a warning.
+
+## v2.75
+
+Death saves counted per fall, speaking time and "To remember" lines in the Obsidian session note, bookmarks in the editor (Ctrl+B), Reviewed for a run of lines by one speaker (Ctrl+Shift+Enter), lines said again word for word in the loop filter, and open asks in the roll finder.
+
+## v2.74
 
 Fixes from the v2.73 tests (Add roll lines far from the roll, Possible rolls, speaker identification on Session 4), Tab between lines in the editor, remembered initials, notes that stay until clicked, the log cut by size, and the roll finder scored by RUN_TESTS.
 

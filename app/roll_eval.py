@@ -379,7 +379,7 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
     shutil.copy(db_path, copy)
     db = Database(copy)
     files = sorted(glob.glob(os.path.join(answers_dir, "*.json"))) + sorted(glob.glob(os.path.join(answers_dir, "checked", "*.json")))
-    results, total = {}, {}
+    results, total, kinds = {}, {}, {}
     for f in files:
         try:
             answers = json.load(open(f, encoding="utf-8"))
@@ -404,6 +404,9 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
         res = score_stretches(answers, finder_rows(d.all_rows), characters)
         c = res["counts"]
         results[os.path.basename(f)] = c
+        for k, v in res.get("by_kind", {}).items():   # v2.75.1: found and missed per kind of roll
+            slot = kinds.setdefault(k, {"found": 0, "missed": 0})
+            slot["found"] += v["found"]; slot["missed"] += v["missed"]
         for k, v in c.items():
             total[k] = total.get(k, 0) + v
         name = answers.get("name") or os.path.basename(f)
@@ -418,9 +421,20 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
     out(f"{'TOTAL':30} found {total.get('found', 0)}/{total.get('answers', 0)} | missed {total.get('missed', 0)} | not a roll "
         f"{total.get('not a roll', 0)} | wrong who {total.get('wrong who', 0)} | wrong kind {total.get('wrong kind', 0)} | wrong total "
         f"{total.get('wrong total', 0)} | pass/fail wrong {total.get('pass/fail wrong', 0)}")
+    for line in kind_lines(kinds):
+        out(line)
     results["TOTAL"] = total
     shutil.rmtree(tmp, ignore_errors=True)
     return results
+
+
+def kind_lines(kinds):
+    """v2.75.1: ["By kind (found/answers, lowest share first):", "  save          3/6  50%", ...]."""
+    rows = [(k, v["found"], v["found"] + v["missed"]) for k, v in (kinds or {}).items() if v["found"] + v["missed"]]
+    if not rows:
+        return []
+    rows.sort(key=lambda r: (r[1] / r[2], r[0]))
+    return ["By kind (found/answers, lowest share first):"] + [f"  {k:14} {f}/{n}  {round(100 * f / n)}%" for k, f, n in rows]
 
 
 def worse_than(saved, now):

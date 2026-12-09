@@ -436,6 +436,11 @@ class TranscriptEditor(QDialog):
         for b in (self.play_filtered_btn,self.play_previous_same_btn):
             act=more.addAction(b.text()); act.setToolTip(b.toolTip()); act.triggered.connect(lambda _=False,btn=b: btn.click()); self._more_actions.append((act,b))
         more.addSeparator()
+        for label,tip,fn in (("Bookmark this line (Ctrl+B)","Mark the selected line to come back to; press again to take the mark off. Show → ★ Bookmarked lines lists them.",self.toggle_bookmark),
+                             ("Bookmarks… (Ctrl+Shift+B)","Choose a bookmarked line to go to.",self.show_bookmarks),
+                             ("Tick Reviewed to the next speaker change (Ctrl+Shift+Enter)","Ticks Reviewed on the selected line and on the lines straight after it by the same speaker that are showing, up to the next line by someone else. For a stretch you listened to in one go. One Ctrl+Z undoes it.",self.review_run)):
+            act=more.addAction(label); act.setToolTip(tip); act.triggered.connect(lambda _=False,fn=fn: fn())
+        more.addSeparator()
         forget=more.addAction("Forget remembered initials"); forget.triggered.connect(lambda _=False: self.forget_initials())
         forget.setToolTip("When an initial in {…} fits two people you are asked once and the answer is remembered for the campaign. This forgets those answers.")
         more.aboutToShow.connect(lambda: [ (a.setEnabled(b.isEnabled()), a.setText(b.text())) for a,b in self._more_actions])
@@ -491,6 +496,12 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.addItem("Unknown speakers", "role:Unknown")
         self.speaker_filter.addItem("⚠ Possible duplicates", "dupes")
         self.speaker_filter.addItem("⚠ Repeating text (possible Whisper loop)", "loops")
+        self.speaker_filter.setItemData(self.speaker_filter.findData("loops"),
+            "Lines that repeat the same words over and over, and (v2.75) lines that say the same words as a line up to "
+            "20 seconds before them. Only shown: nothing is removed.", Qt.ToolTipRole)
+        self.speaker_filter.addItem("★ Bookmarked lines", "marks")
+        self.speaker_filter.setItemData(self.speaker_filter.findData("marks"),
+            "Lines you bookmarked with Ctrl+B (press it again on a line to take the bookmark off).", Qt.ToolTipRole)
         self.speaker_filter.addItem("⚠ Possible split sentences (same speaker, with context rows)", "split")
         # v2.51: short lines first (most wrong speakers are there), and Reviewed lines whose words nobody corrected
         self.speaker_filter.addItem(f"⚠ Short lines not yet Reviewed (under {SHORT_LINE_SECONDS:g} s)", "short")
@@ -551,7 +562,9 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+Return",self.review_and_next),("Ctrl+Enter",self.review_and_next),("F1",self.show_shortcuts),
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
                         (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
-                        ("Ctrl+G",self.go_to_time_ask))+tuple(   # v2.65: go to a time
+                        ("Ctrl+G",self.go_to_time_ask),   # v2.65: go to a time
+                        ("Ctrl+B",self.toggle_bookmark),("Ctrl+Shift+B",self.show_bookmarks),   # v2.75
+                        ("Ctrl+Shift+Return",self.review_run),("Ctrl+Shift+Enter",self.review_run))+tuple(
                         # v2.51: Alt+0 … Alt+9 set the selected line to Speaker 00 … 09 and tick Reviewed
                         (f"Alt+{n}",lambda n=n: self.set_speaker_by_number(n)) for n in range(10)):
             QShortcut(QKeySequence(keys),self,activated=fn)
@@ -1818,8 +1831,19 @@ class TranscriptEditor(QDialog):
     def forget_initials(self):
         had=self._initial_defaults()
         self._save_initial_defaults({})
-        self._notify("Forgotten: "+", ".join(f"{{{c.upper()}}} = {n}" for c,n in sorted(had.items()))+". You will be asked again." if had
+        self._notify("Forgotten: "+", ".join(f"{{{c.upper()}}} = {n}" for c,n in sorted(had.items()))+". The list now opens on the player whose own name starts with the letter." if had
                      else "No initials were remembered.")
+
+    def _open_input_list(self):
+        """v2.76: drop the list of an open 'Who is it?' question down by itself (the selected person shows first)."""
+        try:
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w,QInputDialog) and w.isVisible():
+                    box=w.findChild(QComboBox)
+                    if box is not None: box.showPopup()
+                    return
+        except Exception:
+            pass
 
     def _person_label(self,sid):
         m=self.speaker_map.get(sid,{}) if isinstance(self.speaker_map.get(sid),dict) else {}
@@ -1831,31 +1855,34 @@ class TranscriptEditor(QDialog):
         """items: [(edit_id, text)] -> ([(edit_id, parts, sids)], [unknown names]) for the lines that have markup.
         v2.51: initials work too ({S}, {DM}); one that fits several people is asked once (a short list). Returns
         (None, []) when that question is cancelled."""
-        from .markup_split import parse_markup, resolve_with_codes, initials_lookup, own_initials, AMBIGUOUS
+        from .markup_split import parse_markup, resolve_with_codes, initials_lookup, own_initials, preferred_choice, AMBIGUOUS
         people=self._speaker_people()
         lookup=self._speaker_lookup(); codes=initials_lookup(people); plan=[]; unknown=[]; ambiguous={}
-        # v2.74: an initial that fits two people is asked once and remembered for the campaign ({J} = Jess, not Jo); a
-        # player's own initial wins over a character's ({A} = the player Alex, not someone else's character Ash)
+        # v2.76: an initial that fits two people is always asked, so a wrong guess cannot slip through; the list opens
+        # by itself with the usual person selected (your last choice, else the player whose own name starts with it:
+        # {A} = the player Alex, not someone else's character Ash), so Enter accepts it
         remembered=self._initial_defaults(); by_player={(p.get("player") or "").strip().casefold():p["sid"] for p in sorted(people,key=lambda p:p.get("lines",0)) if (p.get("player") or "").strip()}
         defaults={code:by_player[name.casefold()] for code,name in remembered.items() if name.casefold() in by_player}
         own=own_initials(people)
         for edit_id,text in items:
             parts=parse_markup(text)
             if not parts: continue
-            sids,bad,amb=resolve_with_codes(parts,lookup,codes,defaults,own); unknown+=bad; ambiguous.update(amb)
+            sids,bad,amb=resolve_with_codes(parts,lookup,codes); unknown+=bad; ambiguous.update(amb)
             plan.append((edit_id,parts,sids))
         unknown=sorted(set(unknown),key=str.casefold)
         if ambiguous and not unknown:
             chosen={}
             for code,choices in sorted(ambiguous.items()):
                 labels=[self._person_label(sid) for sid in choices]
-                label,ok=QInputDialog.getItem(self,"Split at |",f"{{{code.upper()}}} could be more than one person. Who is it?",labels,0,False)
+                pick=preferred_choice(code,choices,defaults,own)
+                start=choices.index(pick) if pick in choices else 0
+                QTimer.singleShot(0,self._open_input_list)
+                label,ok=QInputDialog.getItem(self,"Split at |",f"{{{code.upper()}}} could be more than one person. Who is it?",labels,start,False)
                 if not ok: return None,[]
                 chosen[code]=choices[labels.index(label)]
                 who=(self.speaker_map.get(chosen[code]) or {}).get("player") if isinstance(self.speaker_map.get(chosen[code]),dict) else ""
                 if who:
                     remembered[code]=who; self._save_initial_defaults(remembered)
-                    self._notify(f"{{{code.upper()}}} is {who} from now on in this campaign (⋯ More → Forget remembered initials to be asked again).")
             plan=[(e,parts,[chosen[x[1]] if isinstance(x,tuple) and x[0]==AMBIGUOUS else x for x in sids]) for e,parts,sids in plan]
         return plan,unknown
 
@@ -2954,6 +2981,77 @@ class TranscriptEditor(QDialog):
             box.setChecked(True); self._undo_capture()   # its own undo step, even when pressed quickly in a row
         self.jump_unreviewed()
 
+    # ---- v2.75: bookmarks, and Reviewed for a run of lines by one speaker ----
+    def _bookmark_key(self):
+        return f"bookmarks|{self.run.get('id','')}"
+
+    def bookmarks(self):
+        """[{"t", "text"}] kept for this transcript version (app_metadata), in time order."""
+        if self.name_db is None or not hasattr(self.name_db,"meta_get"): return list(getattr(self,"_bookmarks_mem",[]))
+        try: return json.loads(self.name_db.meta_get(self._bookmark_key()) or "[]")
+        except Exception: return []
+
+    def _save_bookmarks(self,marks):
+        self._bookmarks_mem=list(marks)
+        try:
+            if self.name_db is not None and hasattr(self.name_db,"meta_set"):
+                self.name_db.meta_set(self._bookmark_key(),json.dumps(marks,ensure_ascii=False))
+        except Exception:
+            if self.logger: self.logger.exception("Could not save the bookmarks")
+
+    def toggle_bookmark(self):
+        """Ctrl+B: bookmark the selected line, or take its bookmark off. Kept by the line's start time."""
+        from .talk_time import toggle
+        row=self._selected_row()
+        if row<0: self._notify("Select a line first."); return
+        seg=self._row_segment(row)
+        marks,added=toggle(self.bookmarks(),seg.get("start",0),self._row_text(row))
+        self._save_bookmarks(marks)
+        self._notify(f"{'Bookmarked' if added else 'Bookmark removed'}: {fmt_time(float(seg.get('start',0)))[:8]}. {len(marks)} bookmark(s); Ctrl+Shift+B lists them.")
+        if self.speaker_filter.currentData()=="marks": self.apply_speaker_filter()
+
+    def show_bookmarks(self):
+        """Ctrl+Shift+B: choose a bookmarked line to go to."""
+        marks=self.bookmarks()
+        if not marks: self._notify("No bookmarks yet: select a line and press Ctrl+B."); return
+        names=[f"{fmt_time(float(m['t']))[:8]}  {m.get('text','')}" for m in marks]
+        choice,ok=QInputDialog.getItem(self,"Bookmarks","Go to:",names,0,False)
+        if ok and choice in names:
+            if self.speaker_filter.currentData() not in ("all","marks"): self.speaker_filter.setCurrentIndex(self.speaker_filter.findData("all"))
+            self.go_to_time(float(marks[names.index(choice)]["t"]))
+
+    def _run_rows(self,row):
+        """The selected row and the showing rows straight after it with the same speaker, up to the next showing row
+        by someone else."""
+        sid=self._row_speaker(row); rows=[]
+        for r in range(row,self.table.rowCount()):
+            if self.table.isRowHidden(r): continue
+            if self._row_speaker(r)!=sid: break
+            rows.append(r)
+        return rows
+
+    def review_run(self):
+        """Ctrl+Shift+Enter: tick Reviewed on the selected line and the lines straight after it by the same speaker
+        (a stretch you listened to in one go). Lines with no speaker are left. One Ctrl+Z undoes it."""
+        row=self._selected_row()
+        if row<0 or self.table.isRowHidden(row): self._notify("Select a line first."); return
+        if not self._row_speaker(row): self._notify("This line has no speaker: set one first."); return
+        self._undo_capture(); done=0; last=row
+        for r in self._run_rows(row):
+            box=self._cw(r,4); last=r
+            if box is not None and not box.isChecked(): box.setChecked(True); done+=1
+        self._undo_capture()
+        self._notify(f"Reviewed ticked on {done} line(s) by {self._speaker_label(self._row_speaker(row))}, to {fmt_time(float(self._row_segment(last).get('start',0)))[:8]}. Ctrl+Z undoes it."
+                     if done else "These lines were already Reviewed.")
+
+    def _repeated_rows(self):
+        from .talk_time import repeated_lines
+        segs=[]
+        for r in range(self.table.rowCount()):
+            try: segs.append(self._row_segment(r))
+            except Exception: segs.append({"start":0,"end":0,"text":""})
+        return repeated_lines(segs)
+
     def _numbered_speakers(self):
         """v2.51: [(n, speaker id)] for the speakers Alt+n sets: SPEAKER_00 … SPEAKER_09 that are in this transcript."""
         ids=set(self._speaker_ids())
@@ -2989,6 +3087,8 @@ class TranscriptEditor(QDialog):
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
               ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),
               ("Ctrl+G","Go to a time (1:22:14, 82:14 or seconds)"),
+              ("Ctrl+B / Ctrl+Shift+B","Bookmark the selected line (again: take it off) / list the bookmarks to go to one"),
+              ("Ctrl+Shift+Enter","Tick Reviewed on the selected line and the lines after it by the same speaker, up to the next speaker"),
               ("Ctrl+Shift+Q","Keep the selected line as a quote (❝ Quotes lists them)"),("Ctrl+Shift+A / R / D / T / O","With the roll finder's Add roll window open: the selected line goes to its Asked / Roll / Damage / Target / What came of it list"),("F1","This list")]
         html="<table cellspacing='0' cellpadding='4'>"+"".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k,v in rows)+"</table>"
         box=QMessageBox(self); box.setWindowTitle("Keyboard shortcuts"); box.setTextFormat(Qt.RichText); box.setText(html)
@@ -3055,6 +3155,8 @@ class TranscriptEditor(QDialog):
         mode=self.speaker_filter.currentData()
         flagged=self._duplicate_sets()[0] if mode=="dupes" else set()
         if mode=="split": flagged=self._split_sets()
+        again=self._repeated_rows() if mode=="loops" else set()   # v2.75: a line said again word for word
+        marks=self.bookmarks() if mode=="marks" else []
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
@@ -3067,7 +3169,10 @@ class TranscriptEditor(QDialog):
             elif mode=="role:Background": visible=role in {"Background","Guest"}
             elif mode=="role:Unknown": visible=role=="Unknown"
             elif mode=="dupes": visible=self._row_edit_id(row) in flagged
-            elif mode=="loops": visible=looks_repetitive(self._row_text(row))
+            elif mode=="loops": visible=row in again or looks_repetitive(self._row_text(row))
+            elif mode=="marks":
+                from .talk_time import is_marked
+                visible=is_marked(marks,self._row_segment(row).get("start",0))
             elif mode=="split": visible=self._row_edit_id(row) in flagged
             elif mode=="short":
                 seg=self._row_segment(row)

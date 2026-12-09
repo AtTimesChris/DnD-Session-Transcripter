@@ -20,8 +20,8 @@ from .roll_finder import combat_log, session_stats
 from .death_saves import death_saves, line as death_line
 from .talk_time import by_person, minutes_text, share_text, to_remember
 
-SECTIONS = [("party", "Party"), ("quotes", "Quotes"), ("remember", "To remember"), ("achievements", "Achievements"), ("combat", "Combat"),
-            ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
+SECTIONS = [("party", "Party"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
+            ("achievements", "Achievements"), ("combat", "Combat"), ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
 _BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
 _STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
               ("hits", "Hits"), ("misses", "Misses"), ("damage_dealt", "Damage dealt"), ("damage_taken", "Damage taken"),
@@ -64,15 +64,61 @@ def talk_shares(segments, speaker_map):
     return {name.casefold(): f"{minutes_text(secs)} talking, {share_text(secs, total)}" for name, _role, secs, _n in people}
 
 
+def character_cards(stats, characters=None):
+    """v2.77 (your answer: cards in the Obsidian note): one callout card per character with the evening at a glance.
+    stats: session_stats() without the unset row; characters: {player: character}, to name the player too."""
+    players = {str(c).strip().casefold(): p for p, c in (characters or {}).items() if c}
+    cards = []
+    for who, s in sorted((stats or {}).items(), key=lambda kv: kv[0].casefold()):
+        if who == "DM" or not s.get("rolls") and not s.get("damage_taken") and not s.get("attacked"):
+            continue
+        player = players.get(who.casefold())
+        lines = [f"> [!abstract] {who}" + (f" ({player})" if player and player.casefold() != who.casefold() else "")]
+        rolls = [f"{s.get('rolls', 0)} rolls", f"{s.get('pass', 0)} passed", f"{s.get('fail', 0)} failed"]
+        rolls += [t for t, n in ((f"{s.get('nat20', 0)} natural 20", s.get("nat20")), (f"{s.get('nat1', 0)} natural 1", s.get("nat1"))) if n]
+        lines.append("> " + " · ".join(rolls))
+        fight = []
+        if s.get("attacks") or s.get("hits") or s.get("misses"):
+            fight.append(f"{s.get('hits', 0)} of {s.get('hits', 0) + s.get('misses', 0)} attacks hit")
+        fight += [t for t, n in ((f"{s.get('damage_dealt', 0)} damage dealt", s.get("damage_dealt")),
+                                 (f"{s.get('damage_taken', 0)} taken", s.get("damage_taken")),
+                                 (f"{s.get('kills', 0)} kill(s)", s.get("kills")), (f"went down {s.get('downs', 0)}×", s.get("downs")),
+                                 (f"{s.get('healing_done', 0)} healing done", s.get("healing_done"))) if n]
+        if fight:
+            lines.append("> " + " · ".join(fight))
+        cards.append("\n".join(lines))
+    return "\n\n".join(cards)
+
+
+def talk_split_line(segments, talk_choices, speaker_map):
+    """v2.77 (N99): '- Talk: 1 h 2 min in character · 20 min NPCs · 35 min about the game (guessed, N set by you)'."""
+    from .talk_kind import chosen, minutes_by_kind
+    dm = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+    by = minutes_by_kind(segments, talk_choices or {}, dm)
+    if not any(by[k] for k in ("character", "npc", "table")):
+        return ""
+    mine = sum(1 for s in segments if chosen(talk_choices or {}, s.get("start", 0)))
+    return (f"- Talk: {minutes_text(by['character'])} in character · {minutes_text(by['npc'])} NPCs · "
+            f"{minutes_text(by['table'])} about the game ({'guessed' if not mine else f'guessed, {mine} line(s) set by you'})")
+
+
 def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
-                   segments=None):
+                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
+    from .events import events_markdown, quests_markdown
     rows = list(roll_rows or ())
     out = {}
+    # v2.77: events (stretches you titled) and quests
+    out["events"] = events_markdown(list(events or ()), list(quotes or ()), rows) or \
+        "_No events marked yet (editor: select lines → ⋯ More → Events…)._"
+    out["quests"] = quests_markdown(list(quests or ()), recording_id, titles) or "_No quests yet (editor: ⋯ More → Quests…)._"
     party = party_lines(speaker_map, talk_shares(segments, speaker_map) if segments else None)
     if segments and party:
         length = max((float(s.get("end") or 0) for s in segments), default=0.0)
         party.append(f"- Recording: {minutes_text(length)}")
+        split = talk_split_line(segments, talk_choices, speaker_map)   # v2.77 (N99)
+        if split:
+            party.append(split)
     out["party"] = "\n".join(party) if party else "_Map the speakers to players in the transcript editor to list who played._"
     out["quotes"] = "\n".join(quotes_markdown(list(quotes or ()), characters=characters).split("\n")[2:]).strip() or "_No quotes kept yet._"
     def _name(sid):
@@ -100,6 +146,19 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
     for f in death_saves(rows):
         if f["saves"]:   # a fall with no save rolled is already in the falls above
             combat.append(f"- {clock(f['start'])} {death_line(f, clock)}")
+    if segments:   # v2.78 (N56): hit points said aloud, one line per character
+        from .hp_said import hp_lines, hp_readings
+        chars = {str(p).casefold(): c for p, c in (characters or {}).items() if c}
+        def _who(sid):
+            m = (speaker_map or {}).get(sid)
+            m = m if isinstance(m, dict) else {}
+            if (m.get("role") or "") == "DM":
+                return ""
+            player = (m.get("player") or "").strip()
+            return (m.get("character") or "").strip() or chars.get(player.casefold(), "") or player
+        said = hp_lines(hp_readings(segments, _who), clock)
+        if said:
+            combat += ["", "Hit points said aloud:"] + said
     for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
         combat.append(f"- {who} dealt {n} damage to {'a target not set' if target == '(target not set)' else target}")
     out["combat"] = "\n".join(combat) if combat else "_No kills, falls or damage totals recorded._"
@@ -112,6 +171,7 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         out["rolls"] = "\n".join([head, rule] + body) + "\n\n_Every row the roll finder counts (your Pass / fail and Who corrections included)._"
     else:
         out["rolls"] = "_No rolls saved yet: open this session's roll finder once._"
+    out["cards"] = character_cards(stats, characters) or "_No rolls saved yet: open this session's roll finder once._"
     luck = luck_table(rows, checked_only=checked_only) if has_ticks else []
     out["luck"] = "\n".join(f"- {luck_line(e)}" for e in luck) if luck else "_No d20 faces on ticked rows yet._"
     out["links"] = f"Full transcript: {_link(transcript_note)}" if transcript_note else "_The transcript note is exported beside this one._"

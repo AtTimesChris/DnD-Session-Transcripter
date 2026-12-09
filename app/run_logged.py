@@ -23,7 +23,14 @@ with log.open("a", encoding="utf-8", errors="replace", newline="") as out:
     # Tell the app this file already receives its console output, so it does not also write
     # every line itself (each log line appeared twice before v2.31).
     env = dict(os.environ, LSK_MIRRORED_LOG=str(log.resolve()), PYTHONUNBUFFERED="1")
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=None, text=True, encoding="utf-8", errors="replace", bufsize=1, universal_newlines=True)
+    # v2.77: started without a console (pythonw, RUN_HIDDEN.bat or the desktop shortcut): no console window for the
+    # app either, and its output goes only to the log
+    hidden = sys.stdout is None
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if hidden else 0
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL if hidden else None,
+                            text=True, encoding="utf-8", errors="replace", bufsize=1, universal_newlines=True, creationflags=flags)
     for line in proc.stdout:
-        sys.stdout.write(line); sys.stdout.flush(); out.write(line); out.flush()
+        if not hidden:
+            sys.stdout.write(line); sys.stdout.flush()
+        out.write(line); out.flush()
     raise SystemExit(proc.wait())

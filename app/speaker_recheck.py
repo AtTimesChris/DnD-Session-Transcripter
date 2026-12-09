@@ -197,6 +197,13 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
     todo = [s for s in segments if not locked(s)]
     before = {id(s): s.get("speaker_id", "") for s in todo}
     assign_speakers(todo, relabelled)
+    # v2.77 (N20): with the option on, unreviewed lines shorter than this are left with no speaker instead of a guess
+    short = float(cfg.get("short_unknown_seconds") or 0.0)
+    left_unknown = 0
+    if short > 0:
+        for s in todo:
+            if float(s.get("end", 0)) - float(s.get("start", 0)) < short and s.get("speaker_id"):
+                s["speaker_id"] = ""; left_unknown += 1
     changed = sum(1 for s in todo if s.get("speaker_id", "") != before[id(s)])
     # v2.54: lines per speaker after the re-check. A voice group is only worth listing when lines still carry its label:
     # when every line it covered is Reviewed (or it was only crosstalk), no line in the editor has that label.
@@ -218,6 +225,7 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
         "turn_labels": {c: a["speaker_id"] for c, a in assignment.items()},
         "lines_by_speaker": lines,
         "doubted": doubted,   # v2.74
+        "left_unknown": left_unknown,   # v2.77
     }
     return segments, updates, report
 
@@ -286,6 +294,9 @@ def summarise_report(report, speaker_map=None, settings=None):
 
     lines = [f"Reviewed segments kept exactly as you set them: {report['reviewed_segments']}",
              f"Unreviewed segments re-labelled: {report['unreviewed_segments']} (speaker changed on {report['changed']})"]
+    if report.get("left_unknown"):   # v2.77 (N20)
+        lines.append(f"Lines under 1 second left with no speaker (Audio settings → Short lines): {report['left_unknown']}. "
+                     "Show → Short lines not yet Reviewed lists them.")
     if report["ambiguous_confirmed"]:
         lines.append(f"{report['ambiguous_confirmed']} reviewed clip(s) were ignored as evidence because they overlap several voices "
                      "(they are still kept as you set them).")

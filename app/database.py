@@ -300,6 +300,31 @@ CREATE TABLE IF NOT EXISTS quotes (
 );
 CREATE INDEX IF NOT EXISTS idx_quotes_recording ON quotes(recording_id);
 
+CREATE TABLE IF NOT EXISTS session_events (
+    id TEXT PRIMARY KEY,
+    recording_id TEXT NOT NULL,
+    start_time REAL NOT NULL DEFAULT 0,
+    end_time REAL NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_events_recording ON session_events(recording_id);
+
+CREATE TABLE IF NOT EXISTS quests (
+    id TEXT PRIMARY KEY,
+    campaign_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    giver TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Open',
+    started_recording TEXT NOT NULL DEFAULT '',
+    finished_recording TEXT NOT NULL DEFAULT '',
+    started_at REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quests_campaign ON quests(campaign_id);
+
 CREATE TABLE IF NOT EXISTS app_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -1193,6 +1218,57 @@ class Database:
                               (qid, recording_id, str(run_id or ""), str(edit_id or ""), float(start or 0), float(end or 0),
                                str(speaker_id or ""), str(speaker_name or ""), str(text), str(note or ""), now_iso()))
             return qid
+
+    # ---- v2.77: events (a stretch of a session with a title) and quests (per campaign) ----------------------------
+    def session_events(self, recording_id):
+        """[{id, start, end, title, note}] in time order."""
+        return [{"id": r["id"], "start": r["start_time"], "end": r["end_time"], "title": r["title"], "note": r["note"]}
+                for r in self.conn.execute("SELECT * FROM session_events WHERE recording_id=? ORDER BY start_time, created_at", (recording_id,))]
+
+    def add_session_event(self, recording_id, start, end, title, note=""):
+        eid = str(uuid.uuid4())
+        with self.conn:
+            self.conn.execute("INSERT INTO session_events (id, recording_id, start_time, end_time, title, note, created_at) VALUES (?,?,?,?,?,?,?)",
+                              (eid, recording_id, float(start or 0), float(end or 0), str(title), str(note or ""), now_iso()))
+        return eid
+
+    def update_session_event(self, event_id, title=None, start=None, end=None, note=None):
+        row = self.conn.execute("SELECT * FROM session_events WHERE id=?", (event_id,)).fetchone()
+        if not row:
+            return
+        with self.conn:
+            self.conn.execute("UPDATE session_events SET title=?, start_time=?, end_time=?, note=? WHERE id=?",
+                              (row["title"] if title is None else str(title), row["start_time"] if start is None else float(start),
+                               row["end_time"] if end is None else float(end), row["note"] if note is None else str(note), event_id))
+
+    def delete_session_event(self, event_id):
+        with self.conn:
+            self.conn.execute("DELETE FROM session_events WHERE id=?", (event_id,))
+
+    def quests(self, campaign_id):
+        """[{id, name, giver, status, started_recording, finished_recording, started_at, notes}] oldest first."""
+        return [{k: r[k] for k in ("id", "name", "giver", "status", "started_recording", "finished_recording", "started_at", "notes")}
+                for r in self.conn.execute("SELECT * FROM quests WHERE campaign_id=? ORDER BY created_at", (campaign_id,))]
+
+    def add_quest(self, campaign_id, name, giver="", started_recording="", started_at=0.0, notes=""):
+        qid = str(uuid.uuid4())
+        with self.conn:
+            self.conn.execute("INSERT INTO quests (id, campaign_id, name, giver, status, started_recording, started_at, notes, created_at) "
+                              "VALUES (?,?,?,?,?,?,?,?,?)", (qid, campaign_id, str(name), str(giver or ""), "Open",
+                                                             str(started_recording or ""), float(started_at or 0), str(notes or ""), now_iso()))
+        return qid
+
+    def update_quest(self, quest_id, **fields):
+        allowed = {"name", "giver", "status", "started_recording", "finished_recording", "notes"}
+        sets = {k: str(v or "") for k, v in fields.items() if k in allowed}
+        if not sets:
+            return
+        with self.conn:
+            self.conn.execute(f"UPDATE quests SET {', '.join(f'{k}=?' for k in sets)} WHERE id=?", (*sets.values(), quest_id))
+
+    def delete_quest(self, quest_id):
+        with self.conn:
+            self.conn.execute("DELETE FROM quests WHERE id=?", (quest_id,))
 
     def update_quote(self, quote_id, text, start, end, speaker_name, speaker_id=""):
         """v2.72: a quote made longer (a line added before or after it): its words, times and who is in it."""

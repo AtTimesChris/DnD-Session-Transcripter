@@ -143,6 +143,9 @@ def describe_run(run, segments=None):
     reviewed = sum(1 for s in (segments or []) if s.get("speaker_confirmed"))
     lines = [f"{run['model_name']} · {run['device']} · {run['compute_type']} · {_fmt_date(run['created_at'])}"]
     lines.append(f"Segments: {total:,}" + (f" ({reviewed:,} reviewed)" if reviewed else ""))
+    # v2.77 (N4): the language Whisper was told (or found) and the beam size, so two versions compare fairly
+    lang = get("language") or (run["language"] if "language" in keys else "")
+    lines.append(f"Language: {lang or 'not recorded'} · Beam size: {get('beam_size') or 'not recorded'}")
     vad = get("vad_threshold")
     lines.append(f"Audio levelling: {yesno(get('audio_levelling'))} · Speech threshold: {vad if vad is not None else 'not recorded'}")
     lines.append(f"Name prompt: {yesno(get('initial_prompt_used'))} · Hotwords: {yesno(get('hotwords_used'))}")
@@ -157,6 +160,28 @@ def describe_run(run, segments=None):
     if get("hallucination_silence_threshold"):
         lines.append(f"Loop guard: on ({get('hallucination_silence_threshold')} s)")
     return lines
+
+
+_NUMBER = re.compile(r"\b\d+\b")
+
+
+def version_counts(segments, names):
+    """v2.77 (N8): how many times the campaign names are spelled exactly right, and how many numbers are written, in
+    one version. names: canonical spellings. -> {"names": n, "numbers": n}."""
+    text = " ".join(str(s.get("text") or "") for s in segments)
+    found = 0
+    for name in {str(n).strip() for n in names or [] if len(str(n).strip()) >= 3}:
+        found += len(re.findall(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text))
+    return {"names": found, "numbers": len(_NUMBER.findall(text))}
+
+
+def better_on_names(counts):
+    """v2.77 (N8): the index of the version with the most names spelled right, or None when it is a tie."""
+    if not counts:
+        return None
+    best = max(c["names"] for c in counts)
+    top = [i for i, c in enumerate(counts) if c["names"] == best]
+    return top[0] if len(top) == 1 and best > 0 else None
 
 
 def split_sentence_candidates(segments, max_gap=1.0, short_seconds=1.5, tiny_gap=0.3):

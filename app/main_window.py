@@ -1575,6 +1575,26 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "CUDA runtime unavailable",
                     f"GPU transcription cannot start.\n\n{exc}\n\nRun INSTALL.bat and install the CUDA runtime, or select CPU / int8 in Audio settings.")
                 return
+        # v2.77 (N7): asked each time: carry your Reviewed lines into the new version
+        if not hasattr(self, "_keep_reviewed"):
+            self._keep_reviewed = {}
+        self._keep_reviewed.pop(rid, None)
+        try:
+            from .reviewed_carry import best_reviewed_run
+            old_run, n_reviewed = best_reviewed_run(self.db.transcript_runs(rid))
+        except Exception:
+            old_run, n_reviewed = None, 0
+        if old_run is not None and n_reviewed:
+            answer = QMessageBox.question(
+                self, "Keep your Reviewed lines?",
+                f"This recording has a version with {n_reviewed:,} Reviewed line(s) ({self._version_label(old_run)}).\n\n"
+                "Yes: the new version keeps those lines exactly as you left them (text, speaker, times) and uses Whisper's "
+                "new text only between them.\nNo: the new version is all new text (the old version stays as it is).",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+            if answer == QMessageBox.Cancel:
+                return
+            if answer == QMessageBox.Yes:
+                self._keep_reviewed[rid] = old_run["id"]
         use_context = self.config.get("use_campaign_context", False)
         context = self.db.campaign_prompt_context(rec["campaign_id"]) if use_context else ""
         if not use_context and not getattr(self, "_context_reminded", False):   # v2.74: said once per start of the app
@@ -1637,6 +1657,30 @@ class MainWindow(QMainWindow):
             self.pause_transcription_btn.setText("Pause")
             self.statusBar().showMessage("Transcription resumed")
 
+    def _carry_reviewed(self, rid, run_id, new_segments):
+        """v2.77 (N7): when you said Yes at the start, put the old version's Reviewed lines into the new one (Whisper's own
+        output stays as the version's raw text). -> (kept, dropped) or None."""
+        old_id = getattr(self, "_keep_reviewed", {}).pop(rid, None)
+        if not old_id:
+            return None
+        try:
+            from .reviewed_carry import carried_speakers, keep_reviewed
+            old = next((r for r in self.db.transcript_runs(rid) if r["id"] == old_id), None)
+            if old is None:
+                return None
+            old_segs = json.loads(old["segments_json"] or "[]")
+            merged, kept, dropped = keep_reviewed(old_segs, new_segments)
+            smap = carried_speakers([s for s in merged if s.get("speaker_confirmed")], json.loads(old["speaker_map_json"] or "{}"))
+            text = "\n".join(str(s.get("text") or "") for s in merged)
+            self.db.update_transcript_run(run_id, text, json.dumps(merged, ensure_ascii=False), json.dumps(smap, ensure_ascii=False))
+            self.logger.info("Kept %s Reviewed line(s) from run %s in run %s; %s new line(s) inside them left out", kept, old_id, run_id, dropped)
+            self._notify_main(f"The new version kept your {kept:,} Reviewed line(s); {dropped:,} new line(s) that fell inside them were left out.")
+            return kept, dropped
+        except Exception:
+            self.logger.exception("Could not keep the Reviewed lines in the new version")
+            self._notify_main("The Reviewed lines could not be kept in the new version (see the log); it has Whisper's text only.")
+            return None
+
     def stop_transcription(self):
         if self.transcription_worker is None:
             return
@@ -1679,6 +1723,7 @@ class MainWindow(QMainWindow):
             metadata['text_export'] = str(txt_path)
             metadata['json_export'] = str(json_path)
             self.db.update_transcript_metadata(run_id, json.dumps(metadata, ensure_ascii=False))
+            carried = self._carry_reviewed(rid, run_id, data["segments"])   # v2.77 (N7)
             self._write_run_exports(run_id)
             partial = bool(metadata.get("stopped_early"))
             if partial:
@@ -1934,12 +1979,26 @@ class MainWindow(QMainWindow):
             runs = [transcript]
         return rid, runs
 
+    def _talk_choices_for(self, run_id):
+        """v2.77 (N23/N99): the editor's Said as choices for a transcript version ({} when none)."""
+        try:
+            return dict(json.loads(self.db.meta_get(f"talk|{run_id}") or "{}"))
+        except Exception:
+            return {}
+
     def compare_selected_versions(self):
         rid, runs = self._runs_for_selected()
         if not runs: return
         if len(runs) < 2:
             self._notify("This recording has only one transcript version, so there is nothing to compare it with."); return
-        TranscriptComparisonDialog(runs, self, self.db).exec()
+        names = []
+        try:   # v2.77 (N8): the campaign's names, to count how often each version spells them right
+            rec = self.db.get_recording(rid)
+            if rec and rec["campaign_id"]:
+                names = [x["canonical_name"] for x in self.db.campaign_dictionary_entries(rec["campaign_id"]) if x["canonical_name"]]
+        except Exception:
+            self.logger.exception("Could not read the campaign names for Compare versions")
+        TranscriptComparisonDialog(runs, self, self.db, names).exec()
 
     def delete_selected_version(self):
         rid, runs = self._runs_for_selected()
@@ -2396,6 +2455,7 @@ class MainWindow(QMainWindow):
             speaker_map_json=run['speaker_map_json'] or "{}",
             stored_prints_json=json.dumps(self.db.voiceprints(rec['campaign_id'], exclude_run_id=run['id'], share_across=bool(self.config.get('voiceprints_share_across_campaigns', True)))),
             match_threshold=float(self.config.get('diarization_match_threshold', 0.60) or 0.60),
+            short_unknown_seconds=float(self.config.get('diarization_short_unknown_seconds', 0) or 0),   # v2.77 (N20)
             timing_path=str(Path(self.config.get('data_dir', 'data')) / "diarization_timing.json"))   # v2.57.1
         self.diarization_worker.moveToThread(self.diarization_thread)
         self.diarization_thread.started.connect(self.diarization_worker.run)
@@ -2580,6 +2640,7 @@ class MainWindow(QMainWindow):
             save_config(self.config)
             message = f"Created campaign note:\n{note}" if created else f"Campaign note already exists; left unchanged:\n{note}"
             items, notes, titles = [], [], {}
+            by_id = {}   # v2.77: session titles by recording id, for the Quests part
             characters = self.db.player_characters(self.current_campaign_id) if hasattr(self.db, "player_characters") else {}
             for rec in self.db.recordings(self.current_campaign_id):
                 runs = self.db.transcript_runs(rec["id"])
@@ -2595,12 +2656,16 @@ class MainWindow(QMainWindow):
                 # v2.72: the session note: quotes, and the roll log of that same transcript version
                 keys = rec.keys()
                 titles[rec["filename"]] = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
+                by_id[rec["id"]] = titles[rec["filename"]]
                 notes.append({"recording_name": rec["filename"],
                               "title": shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"]),
                               "played_on": (rec["played_on"] if "played_on" in keys else "") or "", "speaker_map": smap,
                               "quotes": self.db.quotes(rec["id"]) if hasattr(self.db, "quotes") else [],
                               "roll_rows": self.db.roll_log(best["id"]), "characters": characters,
-                              "segments": segments})   # v2.75: speaking time and "to remember" lines
+                              "segments": segments,   # v2.75: speaking time and "to remember" lines
+                              "talk_choices": self._talk_choices_for(best["id"]),   # v2.77: Said as, for the talk split
+                              "events": self.db.session_events(rec["id"]), "recording_id": rec["id"],   # v2.77
+                              "quests": self.db.quests(rec["campaign_id"]) if rec["campaign_id"] else [], "titles": by_id})
             # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
             from .obsidian import pending_transcript_renames
             root = self.config.get("obsidian_folder", "SessionKeeper")

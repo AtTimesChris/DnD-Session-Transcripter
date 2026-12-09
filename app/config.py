@@ -4,7 +4,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.76"
+APP_VERSION = "2.78"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -41,6 +41,7 @@ def default_config() -> dict:
         "diarization_min_speakers": 5,
         "diarization_max_speakers": 0,
         "diarization_match_threshold": 0.60,
+        "diarization_short_unknown_seconds": 0,
         "use_campaign_context": False,
         # v2.47: View → Colours…
         "app_theme": "system",          # system / light / dark

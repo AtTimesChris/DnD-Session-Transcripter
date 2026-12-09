@@ -56,7 +56,53 @@ def _name_pattern(names):
     return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in usable[:1500]) + r")(?!\w)", re.I)
 
 
-def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=()):
+LEARN_MIN = 30   # v2.77: kept and dismissed suggestions needed (each) before your choices change the order
+
+
+def table_words_pattern(words):
+    """v2.77 (A): your own Table talk words as one pattern (whole words, any case), or None."""
+    ws = sorted({str(w).strip() for w in words or () if str(w).strip()}, key=len, reverse=True)
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(w) for w in ws) + r")(?!\w)", re.I) if ws else None
+
+
+def count_choice(counts, suggestion, kept):
+    """v2.77 (B): add one suggestion you kept (or dismissed) to the tallies {"kept": {tag: n, "_n": n}, "dismissed": …}.
+    Table talk counts as the tag "table". Returns a new dict."""
+    out = {k: dict(v) for k, v in (counts or {}).items()}
+    side = out.setdefault("kept" if kept else "dismissed", {})
+    side["_n"] = side.get("_n", 0) + 1
+    for t in set(suggestion.get("tags") or []) | ({"table"} if suggestion.get("table_talk") else set()):
+        side[t] = side.get(t, 0) + 1
+    return out
+
+
+def learned_weights(counts, need=LEARN_MIN):
+    """v2.77 (B): {tag: score change} from your choices, once you kept and dismissed at least `need` each; else {}.
+    A kind three times commoner in what you keep than in what you dismiss gains, the reverse loses (at most ±3)."""
+    k, d = (counts or {}).get("kept") or {}, (counts or {}).get("dismissed") or {}
+    nk, nd = k.get("_n", 0), d.get("_n", 0)
+    if nk < need or nd < need:
+        return {}
+    tags = (set(k) | set(d)) - {"_n"}
+    return {t: round(3.0 * (k.get(t, 0) / nk - d.get(t, 0) / nd), 2) for t in tags}
+
+
+def learn_summary(counts, need=LEARN_MIN):
+    """v2.77: one line on what the list has learnt from you (or how many more choices it needs)."""
+    k, d = (counts or {}).get("kept") or {}, (counts or {}).get("dismissed") or {}
+    nk, nd = k.get("_n", 0), d.get("_n", 0)
+    if nk < need or nd < need:
+        return f"Learning from your choices: {nk} kept and {nd} dismissed so far; it starts at {need} of each."
+    share = lambda side, n, t: f"{round(100 * side.get(t, 0) / n)}%"
+    parts = [f"{TAG_LABEL.get(t, t)} {share(k, nk, t)} kept / {share(d, nd, t)} dismissed" for t in ("character", "funny", "campaign", "table")]
+    return "Learnt from your choices: " + " · ".join(parts)
+
+
+TAG_LABEL = {"character": "in character", "funny": "funny", "campaign": "names the campaign", "table": "table talk",
+             "again": "said again", "called": "called a quote"}
+
+
+def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=(), table_words=(), weights=None):
     """segments: the transcript lines (dicts: start, end, speaker_id, text, _edit_id, speaker_confirmed).
     kept / dismissed: line ids already kept as quotes or dismissed (left out). names: Campaign names (NPCs, places,
     items). dm: the DM's speaker ids.
@@ -65,6 +111,8 @@ def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=()):
     skip = set(kept or ()) | set(dismissed or ())
     dm = set(dm or ())
     named = _name_pattern(names)
+    own_table = table_words_pattern(table_words)   # v2.77 (A)
+    weights = weights or {}
     segs = sorted((s for s in segments if str(s.get("text") or "").strip()), key=lambda s: float(s.get("start") or 0))
     again = {}
     for s in segs:
@@ -99,7 +147,7 @@ def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=()):
         if len(wowed) == 1:
             score += 1.0; why.append("someone reacted")
         hit = named.search(text) if named else None
-        table_talk = bool(_TABLE.search(text))
+        table_talk = bool(_TABLE.search(text)) or bool(own_table and own_table.search(text))
         in_character = (not table_talk) and bool(_ACTION.search(text) or (sid in dm and _AT_YOU.search(text)) or
                                                  (hit and _FIRST.search(text)))
         if hit and not table_talk:
@@ -119,6 +167,10 @@ def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=()):
         if s.get("speaker_confirmed"):
             score += 1.0
         score += 0.5 if 6 <= n <= 16 else 0.0
+        if weights:   # v2.77 (B): what you keep and dismiss moves the kinds up or down
+            change = sum(weights.get(t, 0.0) for t in set(tags)) + (weights.get("table", 0.0) if table_talk else 0.0)
+            if change:
+                score += change; why.append(f"your choices {'+' if change > 0 else ''}{change:g}")
         out.append({"edit_id": eid, "start": t, "end": end, "speaker_id": sid, "text": text, "score": round(score, 2),
                     "why": why, "tags": tags, "table_talk": table_talk, "reviewed": bool(s.get("speaker_confirmed"))})
     out.sort(key=lambda q: (q["table_talk"], -q["score"], q["start"]))

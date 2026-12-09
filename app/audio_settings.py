@@ -49,6 +49,12 @@ class AudioSettingsDialog(QDialog):
         self.share_voices = QCheckBox("Reuse learned voices from my other campaigns")
         self.share_voices.setChecked(bool(config.get("voiceprints_share_across_campaigns", True)))
         self.share_voices.setToolTip("Voices you confirmed in one campaign help identify the same players in another. Only players whose name appears in this campaign are used; in a new campaign where nobody is named yet, everyone's learned voice is tried. Different microphones or rooms make matches less reliable, and matches are listed for you to spot-check.")
+        # v2.77 (N20): very short lines are where most wrong speakers are; leave them Unknown instead of guessing
+        self.short_unknown = QCheckBox("Leave lines under 1 second Unknown")
+        self.short_unknown.setChecked(float(config.get("diarization_short_unknown_seconds", 0) or 0) > 0)
+        self.short_unknown.setToolTip("Identify speakers leaves lines shorter than 1 second (\"Yeah\", \"Okay\") with no speaker "
+                                      "instead of guessing, so fewer lines have the wrong speaker. Reviewed lines are never "
+                                      "changed. Show → Short lines not yet Reviewed lists them to set by ear. Off by default.")
         self.vad = QDoubleSpinBox(); self.vad.setRange(0.0, 0.9); self.vad.setSingleStep(0.05); self.vad.setDecimals(2)
         self.vad.setValue(float(config.get("whisper_vad_threshold", 0.4)))
         self.vad.setToolTip("Speech-detection threshold. Lower keeps quieter speech (0.4 default here, library default 0.5). Raise it if you see invented text in silent stretches. 0 = library default.")
@@ -68,6 +74,7 @@ class AudioSettingsDialog(QDialog):
         form.addRow("Punctuation", self.style_hint)
         form.addRow("Hotwords", self.hotwords)
         form.addRow("Learned voices", self.share_voices)
+        form.addRow("Short lines", self.short_unknown)
         form.addRow("Speech detection threshold", self.vad)
         layout.addLayout(form)
         # v2.67: what is set now, so the advice below can be compared with it
@@ -108,6 +115,7 @@ class AudioSettingsDialog(QDialog):
                 "use_campaign_context": self.use_context.isChecked(),
                 "audio_normalise_loudness": self.level_audio.isChecked(),
                 "voiceprints_share_across_campaigns": self.share_voices.isChecked(),
+                "diarization_short_unknown_seconds": 1.0 if self.short_unknown.isChecked() else 0,
                 "whisper_use_hotwords": self.hotwords.isChecked(),
                 "whisper_style_hint": self.style_hint.isChecked(),
                 "whisper_vad_threshold": self.vad.value()}

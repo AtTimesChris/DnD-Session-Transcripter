@@ -10,9 +10,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, said_as, shown_name, shown_text, suggest_quotes
+from .quotes import count_choice, learn_summary, learned_weights
 from .theme import tone
 
 DISMISSED_KEY = "quotes_dismissed|{}"   # app_metadata: the line ids of suggestions you dismissed, per recording
+LEARN_KEY = "quotes/learn"         # v2.77: tallies of the kinds you keep and dismiss (all campaigns: it is your taste)
+WORDS_KEY = "quotes/table_words"   # v2.77: your own Table talk words
 TAG_NAMES = {"funny": "funny", "campaign": "campaign", "character": "in character", "again": "said again", "called": "called a quote"}
 
 
@@ -91,6 +94,8 @@ class QuotesDialog(QDialog):
                                ("▶ Play (Space)", lambda: self._play(self._sug_item()), "Play the line."),
                                ("Go to line", lambda: self._go(self._sug_item()), "Select the line in the editor."),
                                ("Bring back dismissed", self.restore_dismissed, "Put every dismissed suggestion of this session back on the list."),
+                               ("Table talk words…", self.edit_table_words, "Your own words that mark a line as table talk "
+                                "(a pet's name, a game you play between sessions). Used in every campaign."),
                                ("↻ Look again", self.refill, "Work the suggestions out again from the transcript as it is now.")):
             b = QPushButton(label); b.clicked.connect(fn); b.setToolTip(tip); row.addWidget(b)
         row.addStretch(); sl.addLayout(row)
@@ -112,6 +117,34 @@ class QuotesDialog(QDialog):
             return set(json.loads(self.db.meta_get(DISMISSED_KEY.format(self.recording_id)) or "[]"))
         except (TypeError, ValueError):
             return set()
+
+    def _learn(self):
+        try:
+            return dict(json.loads(self.db.meta_get(LEARN_KEY) or "{}"))
+        except (TypeError, ValueError):
+            return {}
+
+    def _record(self, chosen, kept):
+        """v2.77: count the kinds of the suggestions you kept or dismissed (for learned_weights)."""
+        counts = self._learn()
+        for s in chosen:
+            counts = count_choice(counts, s, kept)
+        self.db.meta_set(LEARN_KEY, json.dumps(counts))
+
+    def _table_words(self):
+        try:
+            return list(json.loads(self.db.meta_get(WORDS_KEY) or "[]"))
+        except (TypeError, ValueError):
+            return []
+
+    def edit_table_words(self):
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getText(self, "Table talk words", "Words that mark a line as table talk, separated by commas "
+                                        "(any case, whole words):", text=", ".join(self._table_words()))
+        if ok:
+            words = sorted({w.strip() for w in text.split(",") if w.strip()}, key=str.casefold)
+            self.db.meta_set(WORDS_KEY, json.dumps(words))
+            self.refill()
 
     def _view_changed(self, *_):
         from .window_state import set_value
@@ -148,7 +181,10 @@ class QuotesDialog(QDialog):
         kept_ids = {q["edit_id"] for q in self.quotes if q["edit_id"]}
         keep_row = self.sug.currentRow()
         gone = self._dismissed()
-        found = suggest_quotes(self._lines(), kept=kept_ids, dismissed=gone, names=self.names, dm=self.dm, limit=0)
+        counts = self._learn()
+        found = suggest_quotes(self._lines(), kept=kept_ids, dismissed=gone, names=self.names, dm=self.dm, limit=0,
+                               table_words=self._table_words(), weights=learned_weights(counts))   # v2.77
+        self.sug_box.setToolTip(learn_summary(counts))
         every = len(found)
         tag = self.kind.currentData()
         if tag:
@@ -176,7 +212,7 @@ class QuotesDialog(QDialog):
         if self.items:
             self.sug.selectRow(min(max(keep_row, 0), len(self.items) - 1))
         self.sug_box.setTitle(f"Suggestions ({len(self.items)} shown of {every})")
-        self.dismissed_note.setText(f"  {len(gone)} dismissed" if gone else "")
+        self.dismissed_note.setText((f"  {len(gone)} dismissed · " if gone else "  ") + learn_summary(counts))
         self._filling = False
         if self.on_change:
             self.on_change()
@@ -202,6 +238,7 @@ class QuotesDialog(QDialog):
                   "speaker_confirmed": s["reviewed"]} for s in chosen]
         q = combine_lines(lines, self.who)
         if q:
+            self._record(chosen, True)   # v2.77
             self.db.add_quote(self.recording_id, self.run_id, q["edit_id"], q["start"], q["end"], q["speaker_id"], q["speaker_name"], q["text"])
             if len(chosen) > 1:   # the other lines are part of that quote now: not offered again
                 gone = self._dismissed() | {s["edit_id"] for s in chosen[1:] if s["edit_id"]}
@@ -211,6 +248,7 @@ class QuotesDialog(QDialog):
     def dismiss_current(self):
         chosen = [s for s in self._sug_rows() if s["edit_id"]]
         if chosen:
+            self._record(chosen, False)   # v2.77
             gone = self._dismissed() | {s["edit_id"] for s in chosen}
             self.db.meta_set(DISMISSED_KEY.format(self.recording_id), json.dumps(sorted(gone)))
             self.refill()

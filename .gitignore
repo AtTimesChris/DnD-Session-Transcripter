@@ -9,6 +9,8 @@
 !/INSTALL.bat
 !/INSTALL_DIARIZATION.bat
 !/RUN.bat
+!/RUN_HIDDEN.bat
+!/MAKE_SHORTCUT.bat
 !/requirements.txt
 !/requirements-torch.txt
 !/requirements-diarization.txt

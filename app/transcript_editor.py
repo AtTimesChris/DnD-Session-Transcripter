@@ -442,6 +442,15 @@ class TranscriptEditor(QDialog):
             act=more.addAction(label); act.setToolTip(tip); act.triggered.connect(lambda _=False,fn=fn: fn())
         more.addSeparator()
         forget=more.addAction("Forget remembered initials"); forget.triggered.connect(lambda _=False: self.forget_initials())
+        # v2.77: events (stretches with a title) and quests, for the session note
+        ev=more.addAction("Events… (titled stretches of the session)"); ev.triggered.connect(lambda _=False: self.events_window())
+        qu=more.addAction("Quests…"); qu.triggered.connect(lambda _=False: self.quests_window())
+        # v2.77 (N5): words Whisper was least sure of get a dotted underline (only shown; the text is not changed)
+        self._underline_doubt=self._meta_flag("underline_doubt",True)
+        doubt=more.addAction("Underline words Whisper was unsure of"); doubt.setCheckable(True); doubt.setChecked(self._underline_doubt)
+        doubt.setToolTip("A dotted orange underline under words Whisper gave less than 40% confidence. Lines whose text you "
+                         "edited have lost Whisper's word list, so they show none.")
+        doubt.toggled.connect(self.set_underline_doubt)
         forget.setToolTip("When an initial in {…} fits two people you are asked once and the answer is remembered for the campaign. This forgets those answers.")
         more.aboutToShow.connect(lambda: [ (a.setEnabled(b.isEnabled()), a.setText(b.text())) for a,b in self._more_actions])
         self.more_btn.setMenu(more)
@@ -499,6 +508,15 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.setItemData(self.speaker_filter.findData("loops"),
             "Lines that repeat the same words over and over, and (v2.75) lines that say the same words as a line up to "
             "20 seconds before them. Only shown: nothing is removed.", Qt.ToolTipRole)
+        self.speaker_filter.addItem("⚠ Least sure lines (Whisper under 60% sure)", "doubt")
+        self.speaker_filter.setItemData(self.speaker_filter.findData("doubt"),
+            "Lines not yet Reviewed whose words Whisper was, on average, less than 60% sure of: where the text is most "
+            "likely wrong (about 1 line in 10). Edited lines have lost Whisper's word list and are not shown. "
+            "Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
+        for kind,label in (("character","🎭 Said in character"),("npc","🗨 An NPC speaking"),("table","🎲 About the game")):   # v2.77 (N23)
+            self.speaker_filter.addItem(label,f"talk:{kind}")
+            self.speaker_filter.setItemData(self.speaker_filter.findData(f"talk:{kind}"),
+                "Lines whose Said as column shows this, set by you or guessed (grey).", Qt.ToolTipRole)
         self.speaker_filter.addItem("★ Bookmarked lines", "marks")
         self.speaker_filter.setItemData(self.speaker_filter.findData("marks"),
             "Lines you bookmarked with Ctrl+B (press it again on a line to take the bookmark off).", Qt.ToolTipRole)
@@ -582,7 +600,12 @@ class TranscriptEditor(QDialog):
         self._coverage_timer=QTimer(self); self._coverage_timer.setSingleShot(True); self._coverage_timer.setInterval(900)
         self._coverage_timer.timeout.connect(self._update_coverage)
         split=QSplitter(Qt.Horizontal)
-        self.table=QTableWidget(0,6); self.table.setHorizontalHeaderLabels(["Start","End","Speaker","Transcript text","Reviewed","Sample"])
+        self.table=QTableWidget(0,7); self.table.setHorizontalHeaderLabels(["Start","End","Speaker","Transcript text","Reviewed","Sample","Said as"])
+        # v2.77 (N23): what the line is, guessed (grey) or set by you (click to change)
+        self.table.horizontalHeaderItem(6).setToolTip("🎭 in character · 🗨 an NPC speaking (the DM in a role) · 🎲 about the game. "
+                                                      "Grey = a guess from the words; click to set it (click again to move on; "
+                                                      "after 🎲 it goes back to the guess). Only shown and counted: the line is not changed.")
+        self.table.horizontalHeader().setSectionResizeMode(6,QHeaderView.ResizeToContents)
         # v2.47: short headers; the details are in each header's tooltip
         for col,tip in ((0,"Start time, HH:MM:SS.mmm"),(1,"End time, HH:MM:SS.mmm"),
                         (4,"Speaker confirmed: you listened and the speaker is right. Locked: Identify / re-check speakers never changes "
@@ -1221,7 +1244,82 @@ class TranscriptEditor(QDialog):
         # v2.47: a Reviewed line gets a faint tint, so what is left to check stands out (set once per row, only when it changes)
         confirmed.toggled.connect(lambda on,w=text: w.setStyleSheet(REVIEWED_TINT if on else ""))
         if confirmed.isChecked(): text.setStyleSheet(REVIEWED_TINT)
+        if getattr(self,"_underline_doubt",False): self._mark_doubt(text,seg)
+        from PySide6.QtWidgets import QToolButton
+        talk=QToolButton(); talk.setAutoRaise(True); talk.setProperty("edit_id",edit_id)
+        self._show_talk(talk,seg); talk.clicked.connect(lambda _=False,b=talk: self._cycle_talk(b))
+        self.table.setCellWidget(row,6,talk)
         return widgets
+
+    # ---- v2.77 (N23): Said as (in character / an NPC / about the game) ------------------------------------------
+    def _talk_key(self):
+        return f"talk|{(self.run or {}).get('id','')}"
+
+    def _talk_choices(self):
+        if getattr(self,"_talk_cache",None) is None:
+            try: self._talk_cache=dict(json.loads(self.name_db.meta_get(self._talk_key()) or "{}")) if self.name_db is not None else dict(getattr(self,"_talk_mem",{}))
+            except Exception: self._talk_cache={}
+        return self._talk_cache
+
+    def _dm_ids(self):
+        return {sid for sid,m in self.speaker_map.items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+
+    def _show_talk(self,button,seg):
+        from .talk_kind import talk_of, ICON, LABEL
+        kind,yours=talk_of(seg,self._talk_choices(),self._dm_ids())
+        button.setText(ICON.get(kind,"·"))
+        button.setStyleSheet("" if yours else "color:#8a8a8a;")
+        button.setToolTip((("Set by you: " if yours else "Guess: ")+LABEL[kind]) if kind else
+                          "Not guessed (too short, or narration). Click to set: 🎭 → 🗨 → 🎲 → back to the guess.")
+
+    def _cycle_talk(self,button):
+        from .talk_kind import chosen, next_kind, set_choice, LABEL
+        row=self._row_for_edit_id(button.property("edit_id"))
+        if row<0: return
+        seg=self._row_segment(row)
+        kind=next_kind(chosen(self._talk_choices(),seg["start"]))
+        self._talk_cache=set_choice(self._talk_choices(),seg["start"],kind); self._talk_mem=dict(self._talk_cache)
+        try:
+            if self.name_db is not None: self.name_db.meta_set(self._talk_key(),json.dumps(self._talk_cache))
+        except Exception:
+            if self.logger: self.logger.exception("Could not save Said as")
+        self._show_talk(button,seg)
+        self._notify(f"Said as: {LABEL[kind]}." if kind else "Said as: back to the guess.")
+
+    def _meta_flag(self,name,default):
+        try:
+            v=self.name_db.meta_get(f"editor/{name}") if self.name_db is not None else None
+            return default if v in (None,"") else v=="1"
+        except Exception:
+            return default
+
+    def _mark_doubt(self,text,seg):
+        """v2.77 (N5): dotted underline under the words Whisper was least sure of (extra selections: the text is untouched)."""
+        from PySide6.QtWidgets import QTextEdit
+        from PySide6.QtGui import QTextCharFormat
+        from .doubt import doubtful_words
+        marks=[]
+        for a,b,_w,p in doubtful_words(seg):
+            sel=QTextEdit.ExtraSelection(); cur=QTextCursor(text.document())
+            cur.setPosition(a); cur.setPosition(b,QTextCursor.KeepAnchor); sel.cursor=cur
+            fmt=QTextCharFormat(); fmt.setUnderlineStyle(QTextCharFormat.DotLine); fmt.setUnderlineColor(QColor("#e08a00"))
+            fmt.setToolTip(f"Whisper was {round(p*100)}% sure of this word"); sel.format=fmt; marks.append(sel)
+        text.setExtraSelections(marks)
+
+    def set_underline_doubt(self,on):
+        self._underline_doubt=bool(on)
+        try:
+            if self.name_db is not None: self.name_db.meta_set("editor/underline_doubt","1" if on else "0")
+        except Exception:
+            pass
+        for r in range(self.table.rowCount()):
+            w=self.table.cellWidget(r,3)   # rows already built only (the rest are marked when they are built)
+            if isinstance(w,QPlainTextEdit):
+                if on:
+                    seg=self._row_segment(r)
+                    seg["words"]=next((x.get("words") or [] for x in self.segments if x.get("_edit_id")==seg["_edit_id"]),[])
+                    self._mark_doubt(w,seg)
+                else: w.setExtraSelections([])
 
     def _render_segments(self):
         # Suppress repeated layout/paint work while rebuilding the widget-heavy table.
@@ -1535,7 +1633,7 @@ class TranscriptEditor(QDialog):
         seg['text']=widgets[3].toPlainText()   # as typed (reading strips it; staging keeps it whole, like the widget)
         height=self.table.rowHeight(row)
         self._unregister_speaker_combo(widgets[2])
-        for col in range(6): self.table.removeCellWidget(row,col)
+        for col in range(7): self.table.removeCellWidget(row,col)   # v2.77: column 6 is Said as
         self._stage_row(row,seg)
         self.table.setRowHeight(row,height)
         return True
@@ -2066,6 +2164,7 @@ class TranscriptEditor(QDialog):
         dlg.accepted.connect(applied)
         self._name_review=dlg
         dlg.finished.connect(lambda *_: setattr(self,"_name_review",None))
+        dlg.finished.connect(lambda *_: setattr(self,"_line_names",None))   # v2.77: the Suggestions column reads your new choices
         dlg.setModal(False); dlg.show()
 
     @_log_if_slow()
@@ -2572,6 +2671,46 @@ class TranscriptEditor(QDialog):
         self._quotes_win=win; win.show()
         return win
 
+    def _ask_answers_use(self):
+        """v2.77 (N52): whether the rows you tick ✓ in this session's roll finder count as answers when the roll finder
+        is scored (RUN_TESTS / roll_eval). Asked once per session."""
+        return QMessageBox.question(self,"Ticked rows as answers?",
+            "You ticked your first ✓ Checked row in this session.\n\nUse the rows you tick in this session as answers when the "
+            "roll finder's accuracy is measured (the score after RUN_TESTS)? The more sessions, the fairer the score.\n\n"
+            "Yes: they are used. No: they are kept but not used for the score.",
+            QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)==QMessageBox.Yes
+
+    # ---- v2.77: Events and Quests windows ---------------------------------------------------------------------------
+    def _selected_span(self):
+        rows=sorted({i.row() for i in self.table.selectionModel().selectedRows()}) or ([self.table.currentRow()] if self.table.currentRow()>=0 else [])
+        segs=[self._row_segment(r) for r in rows if 0<=r<self.table.rowCount()]
+        return (min(s["start"] for s in segs),max(s["end"] for s in segs)) if segs else None
+
+    def events_window(self):
+        db=self._quotes_db()
+        if db is None or not hasattr(db,"session_events"):
+            self._notify("Events need the session's database (open the transcript from the main window)."); return None
+        from .events_window import EventsDialog
+        rows=lambda: db.roll_log(self.run.get("id","")) if hasattr(db,"roll_log") else []
+        win=EventsDialog(db,self.run["recording_id"],self._selected_span,rows,play=self._play_range,go_to_time=self.go_to_time,
+                         session=str(self.run.get("recording_name") or ""),parent=self)
+        win.setAttribute(Qt.WA_DeleteOnClose,True); self._events_win=win; win.show()
+        return win
+
+    def quests_window(self):
+        db=self._quotes_db()
+        camp=self.campaign_id
+        if db is None or not camp or not hasattr(db,"quests"):
+            self._notify("Quests need the campaign (open the transcript from the main window)."); return None
+        from .events_window import QuestsDialog
+        def lines():
+            try: return self._read_rows()
+            except Exception: return []
+        win=QuestsDialog(db,camp,self.run["recording_id"],lines,self._dm_ids(),list(self.vocabulary_terms or []),
+                         go_to_time=self.go_to_time,session=str(self.run.get("recording_name") or ""),parent=self)
+        win.setAttribute(Qt.WA_DeleteOnClose,True); self._quests_win=win; win.show()
+        return win
+
     def mark_roll(self):
         """v2.62: mark a roll from the editor: on the selected line, add a roll the roll finder missed, or show its roll in
         the roll finder (opened beside the editor if it is not open)."""
@@ -2747,6 +2886,10 @@ class TranscriptEditor(QDialog):
             if not (answers.get("rolls") or answers.get("not_rolls")) and not path.exists(): return
             try: answers["name"]=Path(str(rec["original_path"])).stem if rec else ""
             except Exception: answers["name"]=""
+            # v2.77 (N52): asked once per session, at the first tick: are this session's ticked rows answers for the score?
+            # (files from before v2.77 have no answer and are used, as they were)
+            try: answers["use"]=json.loads(path.read_text(encoding="utf-8")).get("use",True) if path.exists() else self._ask_answers_use()
+            except Exception: answers["use"]=True
             path.parent.mkdir(parents=True,exist_ok=True)
             tmp=path.with_suffix(".tmp")
             tmp.write_text(json.dumps(answers,ensure_ascii=False,indent=1),encoding="utf-8"); tmp.replace(path)
@@ -3157,6 +3300,8 @@ class TranscriptEditor(QDialog):
         if mode=="split": flagged=self._split_sets()
         again=self._repeated_rows() if mode=="loops" else set()   # v2.75: a line said again word for word
         marks=self.bookmarks() if mode=="marks" else []
+        words={x.get("_edit_id"):x.get("words") for x in self.segments} if mode=="doubt" else {}
+        talk_choices,dm_ids=(self._talk_choices(),self._dm_ids()) if str(mode).startswith("talk:") else ({},set())
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
@@ -3174,6 +3319,13 @@ class TranscriptEditor(QDialog):
                 from .talk_time import is_marked
                 visible=is_marked(marks,self._row_segment(row).get("start",0))
             elif mode=="split": visible=self._row_edit_id(row) in flagged
+            elif str(mode).startswith("talk:"):   # v2.77 (N23): Said as, yours or guessed
+                from .talk_kind import talk_of
+                visible=talk_of(self._row_segment(row),talk_choices,dm_ids)[0]==mode[5:]
+            elif mode=="doubt":   # v2.77 (N6)
+                from .doubt import is_least_sure
+                seg=self._row_segment(row)
+                visible=not seg["speaker_confirmed"] and is_least_sure({"words":words.get(seg["_edit_id"]) or []})
             elif mode=="short":
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and seg["end"]-seg["start"]<SHORT_LINE_SECONDS
@@ -3464,6 +3616,14 @@ class TranscriptEditor(QDialog):
                         if ratio:
                             candidates.append((ratio,word,term))
         seen=set()
+        # v2.77: Correct names' findings for this line first (phrases of two or three words too: "row of frost"),
+        # each with up to three names; double-click changes this line only
+        for f in self._names_for_line(text):
+            for opt in f["options"][:3]:
+                if (f["heard"].casefold(),opt) in seen: continue
+                seen.add((f["heard"].casefold(),opt))
+                item=QListWidgetItem(f"{f['heard']}  →  {opt}  (Correct names)")
+                item.setData(Qt.UserRole,(f["heard"],opt)); self.suggestion_list.addItem(item)
         for ratio,word,term in sorted(candidates,reverse=True):
             if (word.casefold(),term) in seen: continue
             seen.add((word.casefold(),term))
@@ -3471,6 +3631,27 @@ class TranscriptEditor(QDialog):
             item=QListWidgetItem(f"{word}  →  {term}  ({ratio:.0%} match)")
             item.setData(Qt.UserRole,(word,term)); self.suggestion_list.addItem(item)
         self._update_suggestion_button()
+
+    def _names_for_line(self,text):
+        """v2.77: Correct names' findings for one line's text ([] when the campaign has no names or anything fails).
+        The name index is built once per editor; closing Correct names builds it again (your choices there count)."""
+        if self.name_db is None or not self.campaign_id or not str(text).strip(): return []
+        try:
+            from .name_review import NameIndex, find_suggestions, lowercase_vocabulary
+            if getattr(self,"_line_names",None) is None:
+                rows,accepted,rejected,texts=self.name_db.name_review_data(self.campaign_id)
+                if not rows and not accepted: self._line_names=False; return []
+                people=set(self.name_db.campaign_people(self.campaign_id)) if hasattr(self.name_db,'campaign_people') else set()
+                books=self.name_db.book_names(self.campaign_id) if hasattr(self.name_db,'book_names') else []
+                lower=lowercase_vocabulary(list(texts)+[str(s.get("text") or "") for s in self.segments[:3000]])
+                self._line_names=(NameIndex(rows,accepted,rejected,sorted(people,key=str.casefold),book_names=books),lower)
+            if not self._line_names: return []
+            index,lower=self._line_names
+            found,_n=find_suggestions([{"_edit_id":"line","start":0.0,"text":text,"speaker_confirmed":False}],index,lower,use_books=True)
+            return found
+        except Exception:
+            if self.logger: self.logger.exception("Correct names for one line failed")
+            return []
 
     def apply_suggestion(self):
         row=self._selected_row(); item=self.suggestion_list.currentItem()

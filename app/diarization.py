@@ -25,7 +25,8 @@ class DiarizationWorker(QObject):
 
     def __init__(self, run_id, recording_id, audio_path, segments_json, token, device="cpu",
                  output_root="", min_speakers=0, num_speakers=0, max_speakers=0,
-                 speaker_map_json="{}", stored_prints_json="[]", match_threshold=0.60, timing_path=""):
+                 speaker_map_json="{}", stored_prints_json="[]", match_threshold=0.60, timing_path="",
+                 short_unknown_seconds=0.0):
         super().__init__()
         self._cancel = threading.Event()
         self.run_id = run_id
@@ -41,7 +42,8 @@ class DiarizationWorker(QObject):
         self.max_speakers = max(0, int(max_speakers or 0))
         self.speaker_map_json = speaker_map_json or "{}"
         self.stored_prints_json = stored_prints_json or "[]"
-        self.settings = {"match_threshold": float(match_threshold or 0.60)}
+        self.settings = {"match_threshold": float(match_threshold or 0.60),
+                         "short_unknown_seconds": float(short_unknown_seconds or 0.0)}   # v2.77 (N20)
         self.timing_path = timing_path   # v2.57.1: data\diarization_timing.json, the last run's speed per device
         self._tracker = None
         self._last_detail = 0.0

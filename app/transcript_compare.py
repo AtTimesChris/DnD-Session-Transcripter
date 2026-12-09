@@ -43,10 +43,11 @@ class _Panel(QWidget):
 
 
 class TranscriptComparisonDialog(QDialog):
-    def __init__(self, runs, parent=None, database=None):
+    def __init__(self, runs, parent=None, database=None, names=None):
         super().__init__(parent)
         self.runs = list(runs)
         self.database = database
+        self.names = list(names or [])   # v2.77 (N8): campaign names, to count how often each version spells them right
         self._segments = {}
         self.setWindowTitle("Compare Whisper transcript versions")
         self.resize(1500, 860)
@@ -171,9 +172,17 @@ class TranscriptComparisonDialog(QDialog):
         self.text.setHtml("".join(parts))
         bar.setValue(keep)
         count = sum(1 for d in differs if d)
+        # v2.77 (N8): campaign names spelled right and numbers written, per version; the best on names is said
+        from .compare_logic import version_counts, better_on_names
+        counts = [version_counts(s, self.names) for s in segs] if self.names else []
+        best = better_on_names(counts)
         for index, panel in enumerate(self.panels):
             panel.props.setText("\n".join(describe_run(runs[index], segs[index])))
-            panel.summary.setText(f"{len(segs[index]):,} segments" + (f" · {count:,} row(s) differ in this comparison" if highlight else ""))
+            extra = ""
+            if counts:
+                extra = (f" · campaign names spelled right: {counts[index]['names']:,}" + (" (the most)" if best == index else "")
+                         + f" · numbers: {counts[index]['numbers']:,}")
+            panel.summary.setText(f"{len(segs[index]):,} segments" + (f" · {count:,} row(s) differ in this comparison" if highlight else "") + extra)
         self._update_buttons()
 
     def export_report(self):

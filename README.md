@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.76
+# Local SessionKeeper — v2.78
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.76 (current)
+## v2.78 (current)
+
+More of the open items from the implementations list (see CHANGELOG v2.78).
+
+## v2.77
+
+More of the open items from the implementations list (see CHANGELOG v2.77).
+
+## v2.76
 
 In the roll finder, an ask with no number can be linked to the number said later (right-click → Link a number said later…). The {initial} question opens on the usual person every time, and a sheet saved after the session no longer carries a warning.
 

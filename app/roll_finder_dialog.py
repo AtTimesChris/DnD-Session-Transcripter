@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (bladesong_said, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
+from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -31,7 +31,7 @@ WIDGET_COLS = (C_CHECK, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT)
 # v2.54: keyboard review (the table must have the focus; typing in a list or a line is never taken as a key)
 KEYS_HELP = ("Keys: J / K next / previous row · P pass · F fail · N no roll · I ignore this number · C or Enter checked as "
              "shown · U next row to check · Shift+U next unsure · Space play / pause · Ctrl+F search · Ctrl+G go to a time · Ctrl+Z undo your last change · Ctrl+= / Ctrl+- text size")
-ROLE_LABELS = {"intent": "What for", "ask": "Asked", "against": "Against", "result": "Result", "target": "Target"}   # v2.57 (v2.61: Target)
+ROLE_LABELS = {"askgroup": "Same ask", "person": "One person","intent": "What for","ask": "Asked", "against": "Against", "result": "Result", "target": "Target"}   # v2.57 (v2.61: Target)
 DONE_TIP = ("✓ Checked: you listened and this row is right. Ticking it keeps what the row shows now as your choices "
             "(Pass / fail, Asked for, Adv / Dis, Who), so a later change to how rolls are found cannot change it. Ticking a "
             "closed attack ticks its damage rows too; any other number folded under it is shown for you to check. The rows you tick are saved as answers (data\\roll_answers\\checked), "
@@ -846,11 +846,18 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     total = (r or {}).get("total")
                     shield = e.get("shield")
                     blade = None if (ac_mine or e.get("ac_said")) else self._bladesong(e, summary)
+                    # v2.77: Mage Armor (13 + DEX) once said in the session; else the AC shows both ("13, or 16 with Mage Armor")
+                    mage = None if (ac_mine or e.get("ac_said")) else mage_armor(summary, self.segments, e["start"])
+                    if mage and mage["said"] is not None:
+                        ac = mage["ac"]
                     if blade and ac:
                         ac += blade[0]   # v2.50: Bladesong said before the attack: + INT modifier
                     ac_now = (ac + 5) if (ac and shield) else ac   # v2.46: Shield adds 5 to AC (until the start of their next turn)
+                    how = [p for p in (f"Mage Armor said at {self.fmt_time(mage['said'])[:8]}" if mage and mage["said"] is not None else "",
+                                       f"Bladesong {blade[0]}" if blade else "") if p]
                     label = (f"AC {ac}" + (" (set by you)" if ac_mine else " (said)" if e.get("ac_said") else
-                                           f" (sheet + Bladesong {blade[0]})" if blade else "")) if ac else ""
+                                           f" (sheet + {' + '.join(how)})" if how else
+                                           f", or {mage['ac']} with Mage Armor (not said)" if mage else "")) if ac else ""
                     if shield:
                         label = (label + f" + 5 Shield = {ac_now}") if ac else "Shield: AC + 5"
                     info = {"options": {}, "label": label}
@@ -975,8 +982,66 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if x.get("flags") and (x.get("checked") or (x.get("manual") and x.get("outcome") in ("reroll", "ignore", "none"))):
                 x["flags_done"], x["flags"] = x["flags"], []
         out.extend(self._scenes(out))   # v2.57: one folder per check
+        out.extend(self._ask_groups(out))   # v2.78: two people rolling for one ask: their folders in one folder
         out.sort(key=lambda x: x["start"])
         return out
+
+    def _ask_groups(self, out):
+        """v2.78 (your choice: folder in a folder): check folders of two or more people answering the same ask line go
+        in one parent folder "CON save (2 people)". Only how they are shown: each person's roll counts as before."""
+        by = {}
+        for h in out:
+            if h["type"] == "line" and h["role"] == "check" and str(h["key"]).startswith("scene|"):
+                e = h["event"]
+                if e.get("edit_id") and not e.get("unasked"):
+                    by.setdefault((e["edit_id"], tuple(e["check"])), []).append(h)
+        groups = []
+        for (ask, check), heads in by.items():
+            people = sorted({h["who"] for h in heads if h["who"]}, key=str.casefold)
+            if len(heads) < 2 or len(people) < 2:
+                continue
+            key = f"askgroup|{ask}|{check[0]}|{check[1] or ''}"
+            groups.append(self._line_row(key, "askgroup", "", min(h["start"] for h in heads), max(h["end"] for h in heads), ask,
+                                         ", ".join(people), f"{check_label(check)} ({len(people)} people)", heads[0]["event"]))
+            for h in heads:
+                h["ask_group"] = key
+        # one folder whose numbers were said by two or more people (one ask, both rolled): a folder per person inside it
+        for h in [x for x in out if x["type"] == "line" and x["role"] == "check" and str(x["key"]).startswith("scene|")]:
+            rolls = [y for y in out if y.get("scene") == h["key"] and y["type"] == "roll" and y.get("result")
+                     and not y.get("repeat") and y.get("outcome") not in ("ignore", "none", "reroll")]
+            people = []
+            for y in rolls:
+                p = y.get("character") or y.get("player") or ""
+                if p and p not in people:
+                    people.append(p)
+            if len(people) < 2:
+                continue
+            h["text"] = f"{check_label(h['check'])} ({len(people)} people)"
+            for p in people:
+                mine = [y for y in rolls if (y.get("character") or y.get("player") or "") == p]
+                sub = self._line_row(f"person|{h['key']}|{p}", "person", "", min(y["start"] for y in mine), max(y["end"] for y in mine),
+                                     mine[0]["edit_id"], p, f"{p}: {check_label(h['check'])}", h["event"],
+                                     read=" · ".join(str((y.get("result") or {}).get("total")) for y in mine))
+                sub["ask_group"] = h["key"]
+                groups.append(sub)
+                for y in mine:
+                    y["group_parent"] = sub["key"]
+        return groups
+
+    def _hidden(self, key):
+        """v2.78: a row is hidden while any folder above it is closed (folders can now be inside a folder)."""
+        p, seen = self._parent.get(key), set()
+        while p and p not in seen:
+            if p not in self._expanded:
+                return True
+            seen.add(p); p = self._parent.get(p)
+        return False
+
+    def _depth(self, key):
+        p, n, seen = getattr(self, "_parent", {}).get(key), 0, set()
+        while p and p not in seen:
+            n += 1; seen.add(p); p = self._parent.get(p)
+        return n
 
     # ---- v2.62: Who from whose turn it is and from the bonus said -----------------------------------------------
     def _party_names(self):
@@ -1465,6 +1530,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                              wide_extra=atk.get("wide_context", ""))
                 odd = assess(x["result"], x["info"])
                 x["odd"] = "; ".join(p for p in (odd, f"part of the attack at {self.fmt_time(atk['start'])[:8]}") if p)
+            heard = misheard_words(" ".join(str(t or "") for t in ((x["result"] or {}).get("text"), e.get("ask_text"))))
+            res = x["result"] or {}
+            if res.get("type") or res.get("no_word"):   # v2.78: "13 lightning", "12 points on the sniper"
+                bits = [f"{res['type']} damage" if res.get("type") else "", "said without the word “damage”" if res.get("no_word") else ""]
+                x["odd"] = "; ".join(p for p in bits + [x["odd"]] if p)
+            if heard:   # v2.78 (#14): flag only; the line's text is never changed
+                x["flags"].append("check the words: " + "; ".join(heard) + " (Whisper often mishears these)")
             if e.get("no_lead") and x["key"] == x["key0"]:
                 x["flags"].append("nothing about a roll was said in the 30 s before: a gap in the transcript? "
                                   "(Alternatives… in the editor can re-transcribe that stretch)")
@@ -1588,7 +1660,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          # v2.70: the d20 face said ("17 plus 5": 17), for the luck figures
                          "die": ((r or {}).get("die") or (r or {}).get("nat")) if (r or {}).get("kind") == "d20" else None,
                          "die_sheet": _sheet_face(r, x.get("info")),   # v2.72
-                         "estimated": bool((r or {}).get("estimated"))})   # v2.73: healing not said aloud
+                         "estimated": bool((r or {}).get("estimated")),   # v2.73: healing not said aloud
+                         "used": x.get("used", "") or ""})   # v2.77: the weapon or spell (Used), for hit rate by weapon
             if x["kind"] == "damage" and rows[-1]["damage"] is not None and last_damage.get((e["start"], x["character"] or x["player"])) != x["key"]:
                 rows[-1]["kind"] = "damage_repeat"   # an earlier figure for the same roll: shown, not added up
             if x.get("repeat") and not x["dm_attack"]:   # v2.55: the same roll is counted on another row
@@ -1774,7 +1847,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     f = item.font(); f.setBold(True); item.setFont(f)
                     item.setToolTip("Click the time to open or close the rows under this attack (its damage and damage taken).")
                 self.table.setItem(i, c, item)
-            if self._parent.get(x["key"]) and self._parent[x["key"]] not in self._expanded:
+            if self._hidden(x["key"]):
                 for c in WIDGET_COLS:   # v2.59: made when the row is opened (_apply_groups)
                     if self.table.cellWidget(i, c) is not None:
                         self.table.removeCellWidget(i, c)
@@ -1787,8 +1860,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if prev is not None and rows:
             same = next((i for i, x in enumerate(rows) if x["key"] == prev["key"]), None)
             target = same if same is not None else min(range(len(rows)), key=lambda i: abs(rows[i]["start"] - prev["start"]))
-            if rows[target]["key"] in self._parent:   # v2.44: open the group the row is in
-                self._expanded.add(self._parent[rows[target]["key"]])
+            p = self._parent.get(rows[target]["key"])   # v2.44: open the group the row is in (v2.78: and the one above it)
+            while p and p not in self._expanded:
+                self._expanded.add(p); p = self._parent.get(p)
         self._apply_groups()
         if rows:
             self.table.setCurrentCell(target, C_TIME)
@@ -2081,16 +2155,31 @@ class RollFinderDialog(QDialog, _RowPlayback):
             seen = {k}
             while parent[k] in parent and parent[k] not in seen:
                 seen.add(parent[k]); parent[k] = parent[parent[k]]
+        # v2.78: a check folder of a shared ask goes inside that ask's folder (the one place a folder is in a folder)
+        for x in rows:
+            g = x.get("ask_group")
+            if (g and g in shown and x["key"] not in parent
+                    and getattr(self, "overrides", {}).get((x["key"], "group_under")) != "-"):
+                parent[x["key"]] = g
+        for x in rows:   # each person's numbers inside their own folder (a row you grouped yourself stays yours)
+            gp = x.get("group_parent")
+            if gp and gp in shown and (x["key"], "group_under") not in getattr(self, "overrides", {}):
+                parent[x["key"]] = gp
         children = {}
         for x in rows:
             if x["key"] in parent:
                 children.setdefault(parent[x["key"]], []).append(x)
-        ordered = []
+        ordered, placed = [], set()
+
+        def add(x):
+            if x["key"] in placed:
+                return
+            placed.add(x["key"]); ordered.append(x)
+            for c in sorted(children.get(x["key"], []), key=lambda y: y["start"]):
+                add(c)
         for x in rows:
-            if x["key"] in parent:
-                continue
-            ordered.append(x)
-            ordered.extend(sorted(children.get(x["key"], []), key=lambda y: y["start"]))
+            if x["key"] not in parent:
+                add(x)
         return ordered, parent, children
 
     @staticmethod
@@ -2108,16 +2197,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
             first = min([c["start"] for c in kids] + [x["start"]])
             if first < x["start"]:
                 time = self.fmt_time(first)[:8]
-            return (("▾ " if x["key"] in self._expanded else "▸ ") + time + f"\n     {n} more row{'s' if n != 1 else ''}"
+            return ("    " * self._depth(x["key"]) + ("▾ " if x["key"] in self._expanded else "▸ ") + time + f"\n     {n} more row{'s' if n != 1 else ''}"
                     + f"\n- {self.fmt_time(end)[:8]}")   # v2.50: when the attack's rows end
         if x["key"] in getattr(self, "_parent", {}):
-            return "        ↳ " + time
+            return "    " * self._depth(x["key"]) + "    ↳ " + time   # v2.78: deeper inside a folder in a folder
         return time
 
     def _apply_groups(self):
         for i, x in enumerate(self.shown):
-            p = self._parent.get(x["key"])
-            hide = bool(p) and p not in self._expanded
+            hide = self._hidden(x["key"])
             self.table.setRowHidden(i, hide)
             if not hide and i not in getattr(self, "_built", {i}):
                 self._row_widgets(i, x)   # v2.59: opened: its lists are made now
@@ -3912,6 +4000,7 @@ class SessionSummaryDialog(QDialog):
         self._seed = title
         self._achievements_box(self._tab("Achievements"))
         self._luck_box(self._tab("Luck"))
+        self._more_box(self._tab("More stats"))   # v2.77: by weapon, per fight, checks per character, DM targets
         for i in reversed(range(self.tabs.count())):   # a part with nothing in it has no tab
             if self.tabs.widget(i).layout().count() == 0:
                 self.tabs.removeTab(i)
@@ -3960,6 +4049,16 @@ class SessionSummaryDialog(QDialog):
                 for c, (k, _label) in enumerate(cols, 1):
                     table.setItem(r, c, QTableWidgetItem(str(s.get(k, 0))))
         table.resizeColumnsToContents(); table.resizeRowsToContents()
+
+    def _more_box(self, layout):
+        """v2.77: More stats as read-only text (from the same rows as the other tabs)."""
+        from PySide6.QtWidgets import QPlainTextEdit
+        from .stats_more import report
+        if not self.rows:
+            return
+        box = QPlainTextEdit(); box.setReadOnly(True)
+        box.setPlainText(report(self.rows, lambda t: self.fmt_time(float(t))[:8]))
+        layout.addWidget(box)
 
     def _tab(self, title):
         """v2.72: a new tab; -> its layout."""

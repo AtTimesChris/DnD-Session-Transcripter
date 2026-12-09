@@ -158,7 +158,24 @@ def read_damage(text):
         n = number(m.group("n") or m.group("m"))
         if n is not None and 1 <= n <= 99 and (m.group("n") or re.search(r"damage", m.group(0), re.I)):
             out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip()})
+    if not any(r["total"] is not None for r in out):
+        # v2.78: damage said without the word "damage": "13 lightning", "12 points on the sniper"
+        for m in _TYPED_DMG.finditer(clean):
+            n = number(m.group("n") or m.group("n2"))
+            if n is not None and 1 <= n <= 99:
+                out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip(), "no_word": True})
+                break
+    kind = _DTYPE.search(text or "")
+    for r in out:   # v2.78: the damage type said with it (shown in the note; evidence the line is about a fight)
+        if kind and not re.search(r"\b(?:resist\w*|immun\w*|vulnerab\w*)\b", text or "", re.I):
+            r["type"] = kind.group(1).lower()
     return out
+
+
+_DTYPE = re.compile(r"\b(acid|bludgeoning|cold|fire|force|lightning|necrotic|piercing|poison|psychic|radiant|slashing|thunder)\b", re.I)
+_TYPED_DMG = re.compile(rf"\b(?P<n>{_NUM})\s+(?:points?\s+(?:of\s+)?)?(?:acid|bludgeoning|cold|fire|force|lightning|necrotic|"
+                        rf"piercing|poison|psychic|radiant|slashing|thunder)\b(?!\s+(?:resistance|immunity|bolt|ball|arrow|feet|ft))"
+                        rf"|\b(?P<n2>{_NUM})\s+points?\s+(?:on|to|into|onto)\s+(?:the|that|him|her|it|them)\b", re.I)
 
 
 # v2.61: a die with its count in words or digits ("three D6", "2d8"): taken out whole, so "that's three D6" is no total of 3
@@ -189,6 +206,40 @@ def dice_faces(text, dice, bonus=None):
     return nums
 
 
+_MISHEARD = [   # v2.78 (#14): words Whisper writes for roll words; flagged only, the text is never changed
+    (re.compile(r"\bnot (?:a |an )?(?:20|twenty)\b", re.I), "“not 20” may be “nat 20”"),
+    (re.compile(r"\bnot (?:a )?(?:1|one)\b(?!\s+(?:of|more|bit|thing|time))", re.I), "“not 1” may be “nat 1”"),
+    (re.compile(r"\b(?:two|too|2) hit\b", re.I), "“two hit” may be “to hit”"),
+    (re.compile(r"\b(?:rolled|got|roll|a|is|that's)\s+(?:a\s+)?for\b(?!\s+(?:the|a|an|my|your|his|her|it|this|that|me|you|him|them|us))", re.I),
+     "“for” may be “four”"),
+    (re.compile(r"\b(?:rolled|got|a|an|is|that's)\s+ate\b", re.I), "“ate” may be “eight”"),
+]
+
+
+_SMALL = r"(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_TOKEN_LABEL_I = re.compile(   # v2.78 (#21): a creature or map token named by a number is a target, never a roll total
+    r"\b(?:goblins?|kobolds?|bandits?|guards?|wolf|wolves|bunny|bunnies|rabbits?|skeletons?|zombies?|orcs?|bugbears?|spiders?|"
+    r"rats?|cultists?|soldiers?|creatures?|enem(?:y|ies)|monsters?|tokens?|minis?|boars?|bats?|beetles?|crabs?|frogs?|"
+    r"snakes?|imps?|sprites?|pixies?|knights?|thugs?|scouts?|sniper|archers?)\s+(?:number\s+|no\.?\s*|#\s*)?" + _SMALL + r"\b"
+    r"|\b(?:the|that) (?:left|right|middle|front|back|first|second|third|last) one\b"
+    r"|\bhit (?:the|number) " + _SMALL + r"\b", re.I)
+_GRID = re.compile(r"(?<![\w+-])[A-CE-H]\d{1,2}\b")   # capitals only, no space: "H4" (never "d4" or "a 4")
+
+
+def token_labels(text):
+    """v2.78 (#21): the creature / map-token labels in a line ("goblin 1", "bunny three", "H4", "hit the five"), as
+    [(start, end, label)]. Grid squares must be written with a capital letter and no space ("H4"), so dice ("d4") and
+    "a 4" are never taken."""
+    out = [(m.start(), m.end(), m.group(0)) for m in _TOKEN_LABEL_I.finditer(text or "")]
+    out += [(m.start(), m.end(), m.group(0)) for m in _GRID.finditer(text or "")]
+    return sorted(set(out))
+
+
+def misheard_words(text):
+    """v2.78 (#14): notes for roll words Whisper often mishears in this text ("not 20" for "nat 20"). Flag only."""
+    return [note for rx, note in _MISHEARD if rx.search(text or "")]
+
+
 def counting(text):
     """v2.46: a line counting out movement ("5, 10, 15, 20, 25": squares of 5 ft), not a roll: three or more numbers,
     all multiples of 5, never going down, reaching 15 or more."""
@@ -217,6 +268,10 @@ def read_results(text):
     clean = _COUNTED_DIE.sub(" ", text or "")   # v2.61: "three D6" whole (it was "three" left as a number)
     clean = _DC.sub(" ", clean)
     clean = re.sub(rf"\b{_NUM}\s*(?:points? of\s*)?(?:\w+\s)?damage\b", " ", clean, flags=re.I)
+    if any(r.get("no_word") for r in damage):   # v2.78: "13 lightning" is damage, not a d20 total of 13
+        clean = _TYPED_DMG.sub(lambda m: " " * len(m.group(0)), clean)
+    for a, b, _label in reversed(token_labels(clean)):   # v2.78 (#21): "goblin 1", "H4": targets, never totals
+        clean = clean[:a] + " " * (b - a) + clean[b:]
 
     def free(m):
         return all(m.end() <= a or m.start() >= b for a, b in used)
@@ -1188,6 +1243,26 @@ def bladesong_said(segments, fights, initiatives, attack_start, attack_end, quie
             return None
         last = t
     return None if attack_start - last > quiet else said
+
+
+_MAGE_ARMOR = re.compile(r"\bmage\W{0,3}armou?r\b", re.I)
+
+
+def mage_armor(summary, segments, before):
+    """v2.77: Mage Armor on an unarmoured character whose sheet has the spell. -> {"ac": 13 + DEX, "said": time or
+    None} or None. It lasts 8 hours, so once said in the session (before this roll) it holds for the rest of it;
+    "said" None means only that it could apply (the AC is shown as "13, or 16 with Mage Armor")."""
+    s = summary or {}
+    dex = (s.get("modifiers") or {}).get("DEX")
+    if dex is None or not any("mage armor" == str(x).casefold() or "mage armour" == str(x).casefold() for x in s.get("spells") or []):
+        return None
+    if not any(str(step).startswith("no armour") for step in s.get("ac_steps") or []):
+        return None   # wearing armour: Mage Armor does nothing
+    said = [float(x["start"]) for x in segments if float(x.get("start", 0)) <= before and _MAGE_ARMOR.search(str(x.get("text") or ""))]
+    ac = 13 + int(dex)
+    if ac <= int(s.get("ac_estimate") or 0):
+        return None   # the sheet already counts it
+    return {"ac": ac, "said": max(said) if said else None}
 
 
 def critical_said(text, result=None):

@@ -385,6 +385,8 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
             answers = json.load(open(f, encoding="utf-8"))
         except Exception as exc:
             out(f"{os.path.basename(f)}: not read ({exc})"); continue
+        if answers.get("use") is False:   # v2.77 (N52): you said No to scoring this session's ticked rows
+            out(f"{answers.get('name') or os.path.basename(f)}: ticked rows not used for the score (your choice)"); continue
         row = db.conn.execute("select t.*, rec.campaign_id cid from transcript_runs t join recordings rec on rec.id=t.recording_id "
                               "where t.id=?", (answers.get("run"),)).fetchone()
         if not row:

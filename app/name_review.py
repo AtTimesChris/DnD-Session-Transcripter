@@ -307,6 +307,30 @@ def near_duplicate_names(names):
     return sorted(out, key=lambda p: (p[1].casefold(), p[0].casefold()))
 
 
+SOUND_FLOOR = 0.5   # v2.77 (F1): a name that sounds the same must still be at least this alike in spelling
+
+
+def sound_key(word):
+    """v2.77 (F1): a rough English sound key, so sound-alikes with different letters meet ("Kaldress" and "Caldras",
+    "Fillip" and "Philip"). Letters that sound alike are merged, vowels after the first letter dropped, doubles
+    collapsed."""
+    w = re.sub(r"[^a-z]", "", str(word or "").casefold())
+    if not w:
+        return ""
+    for a, b in (("ph", "f"), ("ck", "k"), ("gh", "g"), ("wr", "r"), ("kn", "n"), ("th", "t"), ("dh", "d"), ("sch", "sk"),
+                 ("qu", "kw"), ("x", "ks"), ("q", "k"), ("z", "s"), ("v", "f")):
+        w = w.replace(a, b)
+    w = re.sub(r"c(?=[eiy])", "s", w).replace("c", "k")
+    first, rest = w[0], w[1:]
+    first = {"a": "a", "e": "a", "i": "a", "o": "a", "u": "a", "y": "a"}.get(first, first)
+    rest = re.sub(r"[aeiouyhw]", "", rest)
+    out = first
+    for ch in rest:
+        if ch != out[-1]:
+            out += ch
+    return out
+
+
 def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, skip_known=False, use_books=False,
                      book_threshold=BOOK_THRESHOLD, include_reviewed=False):
     """segments: dicts with _edit_id, start, speaker_id, text, speaker_confirmed.
@@ -323,12 +347,17 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
     # v2.41: one matcher per name, kept for the whole scan (difflib caches the second sequence); the quick upper
     # bounds skip names that cannot reach the threshold. ratio() itself is unchanged, so the results are the same.
     matchers = [(difflib.SequenceMatcher(None, "", target.casefold()), target, canonical) for target, canonical in targets]
+    sounds = {}   # v2.77 (F1): names that sound the same as a heard word, by sound key
+    for _sm, target, canonical in matchers:
+        sounds.setdefault(sound_key(target), []).append((target, canonical))
     near_cache = {}
 
-    def near(stem):
+    def near_all(stem):
+        """v2.77: up to three close names, best first: (score, target, canonical). A name that sounds the same
+        (sound_key) counts when it is at least SOUND_FLOOR alike in spelling; it is ranked as reaching the threshold."""
         key = stem.casefold()
         if key not in near_cache:
-            best = None
+            got = {}
             for sm, target, canonical in matchers:
                 if abs(len(target) - len(stem)) > 4:
                     continue
@@ -336,10 +365,18 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
                 if sm.real_quick_ratio() < threshold or sm.quick_ratio() < threshold:
                     continue
                 r = sm.ratio()
-                if r >= threshold and (best is None or r > best[0]):
-                    best = (r, target, canonical)
-            near_cache[key] = best
+                if r >= threshold and r > got.get(canonical, (0,))[0]:
+                    got[canonical] = (r, target, canonical)
+            for target, canonical in sounds.get(sound_key(stem), []):
+                r = _ratio(stem, target)
+                if canonical not in got and r >= SOUND_FLOOR and target.casefold() != key:
+                    got[canonical] = (max(r, threshold), target, canonical)
+            near_cache[key] = sorted(got.values(), key=lambda x: -x[0])[:3]
         return near_cache[key]
+
+    def near(stem):
+        found = near_all(stem)
+        return found[0] if found else None
 
     patterns = [(heard, canonical, re.compile(r"(?<![\w'’])" + re.escape(heard) + r"(?![\w])", re.IGNORECASE),
                  heard.casefold() if heard.isascii() else None) for heard, canonical in index.known_patterns]
@@ -394,6 +431,13 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
             options = [o for o in _options_for(stem, canonical, canonical.casefold() in index.whole_only) if not index.is_rejected(stem, o)]
             if target in options:
                 options.remove(target); options.insert(0, target)
+            # v2.77: the next closest names too (up to three in all), for the Change to list
+            for _r, t2, c2 in near_all(stem)[1:]:
+                if len(options) >= 3:
+                    break
+                for o in _options_for(stem, c2, c2.casefold() in index.whole_only):
+                    if o not in options and not index.is_rejected(stem, o) and len(options) < 3:
+                        options.append(o)
             if options:
                 taken.append(span)
                 found.append({"heard": stem, "offset": span[0], "length": len(stem),

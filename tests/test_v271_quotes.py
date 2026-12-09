@@ -74,7 +74,7 @@ def test_quotes_window_keeps_dismisses_and_copies(app, tmp_path):
     win.sug.selectRow(0); win.keep_current()
     assert win.kept.rowCount() == 1 and win.kept.item(0, 1).text() == "Robin" and "Kept (1)" == win.kept_box.title()
     assert "a" not in [s["edit_id"] for s in win.items]
-    win.kept.selectRow(0); win.kept.item(0, 3).setText("at the haunted door")
+    win.kept.selectRow(0); win.kept.item(0, 4).setText("at the haunted door")   # v2.73: the Note column moved (Said was added)
     assert db.quotes("rec1")[0]["note"] == "at the haunted door"
     first = win.items[0]["edit_id"]; win.sug.selectRow(0); win.dismiss_current()
     assert first not in [s["edit_id"] for s in win.items] and first in json.loads(db.meta_get(DISMISSED_KEY.format("rec1")))

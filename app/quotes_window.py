@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, suggest_quotes
+from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, said_as, shown_name, shown_text, suggest_quotes
 from .theme import tone
 
 DISMISSED_KEY = "quotes_dismissed|{}"   # app_metadata: the line ids of suggestions you dismissed, per recording
@@ -18,11 +18,12 @@ TAG_NAMES = {"funny": "funny", "campaign": "campaign", "character": "in characte
 
 class QuotesDialog(QDialog):
     def __init__(self, db, recording_id, run_id, lines_fn, who, play=None, go_to=None, session="", parent=None, on_change=None,
-                 names=(), dm=()):
+                 names=(), dm=(), characters=None):
         super().__init__(parent)
         self.db, self.recording_id, self.run_id = db, recording_id, run_id
         self.lines_fn, self.who, self.play, self.go_to, self.session, self.on_change = lines_fn, who, play, go_to, session, on_change
         self.names, self.dm = list(names or ()), set(dm or ())
+        self.characters = dict(characters or {})   # v2.73: {player: character}, to credit in-character quotes
         self.setWindowTitle("Quotes" + (f": {session}" if session else "")); self.resize(1100, 680)
         lay = QVBoxLayout(self)
         intro = QLabel("Quotes you keep go into the session's notes with who said them and when. The suggestions are lines "
@@ -33,10 +34,14 @@ class QuotesDialog(QDialog):
         split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False)
 
         self.kept_box = QGroupBox("Kept"); kl = QVBoxLayout(self.kept_box)
-        self.kept = QTableWidget(0, 4); self.kept.setHorizontalHeaderLabels(["Time", "Who", "Quote", "Note (what was going on)"])
+        self.kept = QTableWidget(0, 5)
+        self.kept.setHorizontalHeaderLabels(["Time", "Who", "Said", "Quote", "Note (what was going on)"])
+        self.kept.horizontalHeaderItem(2).setToolTip("In character: credited to the character in notes and copies. At the table: "
+                                                     "credited to the player. Grey = a guess; ⇄ Said as changes it.")
         h = self.kept.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeToContents); h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.Stretch); h.setSectionResizeMode(3, QHeaderView.Stretch)
+        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(3, QHeaderView.Stretch); h.setSectionResizeMode(4, QHeaderView.Stretch)
         self.kept.setSelectionBehavior(QAbstractItemView.SelectRows); self.kept.setSelectionMode(QAbstractItemView.SingleSelection)
         self.kept.setWordWrap(True); self.kept.itemChanged.connect(self._note_edited)
         kl.addWidget(self.kept, 1)
@@ -45,6 +50,8 @@ class QuotesDialog(QDialog):
                                ("Go to line", lambda: self._go(self._kept_item()), "Select the quote's first line in the editor."),
                                ("＋ Line before", lambda: self.extend_current(True), "Add the transcript line just before this quote to it (the set-up)."),
                                ("＋ Line after", lambda: self.extend_current(False), "Add the transcript line just after this quote to it (the pay-off or the reply)."),
+                               ("⇄ Said as", self.toggle_said_as, "In character ⇄ at the table: who the quote is credited to "
+                                "(the character or the player) in notes and copies."),
                                ("Remove", self.remove_current, "Take it off the list. The transcript line is not touched."),
                                ("Copy all as text", self.copy_text, "Every kept quote as text (Markdown) for the session note."),
                                ("Copy selected", self.copy_selected, "Only the selected quote as text.")):
@@ -122,11 +129,17 @@ class QuotesDialog(QDialog):
         self.quotes = self.db.quotes(self.recording_id)
         keep_kept = self.kept.currentRow()
         self.kept.setRowCount(len(self.quotes))
+        grey = QColor("#8b949e")
         for i, q in enumerate(self.quotes):
-            for c, v in enumerate((clock(q["start"]), q["speaker_name"], q["text"], q["note"])):
+            how = said_as(q)
+            for c, v in enumerate((clock(q["start"]), shown_name(q, self.characters),
+                                   "In character" if how == "character" else "At the table",
+                                   shown_text(q, self.characters), q["note"])):
                 it = QTableWidgetItem(v)
-                if c != 3:
+                if c != 4:
                     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                if c == 2 and not q.get("said_as"):
+                    it.setForeground(grey); it.setToolTip("A guess. ⇄ Said as to change it.")
                 self.kept.setItem(i, c, it)
         self.kept.resizeRowsToContents()
         if self.quotes:
@@ -236,8 +249,19 @@ class QuotesDialog(QDialog):
             from .notices import notify
             notify("Quote removed from the list. The transcript line is unchanged; it can be kept again from the editor.", self)
 
+    def toggle_said_as(self):
+        """v2.73: in character ⇄ at the table for the selected kept quote (stored; a guess until you choose)."""
+        q = self._kept_item()
+        from .notices import notify
+        if not q:
+            notify("Select a kept quote first.", self); return
+        new = "table" if said_as(q) == "character" else "character"
+        if hasattr(self.db, "set_quote_said_as"):
+            self.db.set_quote_said_as(q["id"], new)
+        self.refill()
+
     def _note_edited(self, item):
-        if getattr(self, "_filling", False) or item.column() != 3:
+        if getattr(self, "_filling", False) or item.column() != 4:
             return
         r = item.row()
         if 0 <= r < len(self.quotes):
@@ -253,7 +277,7 @@ class QuotesDialog(QDialog):
             self.go_to(x["edit_id"])
 
     def copy_text(self):
-        QApplication.clipboard().setText(quotes_markdown(self.quotes, self.session))
+        QApplication.clipboard().setText(quotes_markdown(self.quotes, self.session, self.characters))
         from .notices import notify
         notify(f"All {len(self.quotes)} kept quote(s) copied as text.", self)
 
@@ -262,5 +286,5 @@ class QuotesDialog(QDialog):
         from .notices import notify
         if not q:
             notify("Select a kept quote first.", self); return
-        QApplication.clipboard().setText("\n".join(quotes_markdown([q]).split("\n")[2:]))
+        QApplication.clipboard().setText("\n".join(quotes_markdown([q], characters=self.characters).split("\n")[2:]))
         notify("The selected quote is copied as text.", self)

@@ -151,11 +151,24 @@ def initials_lookup(people):
     return out
 
 
-def resolve_with_codes(parts, lookup, codes):
+def own_initials(people):
+    """v2.74: {initial: {speaker ids}} of the people whose own (player) name starts with that letter. {A} then means
+    the player Alex before a character called Ash played by someone else."""
+    out = {}
+    for sid in initials_lookup([dict(p, nicknames=[], character="", role="") for p in people if (p.get("player") or "").strip()]).items():
+        code, fits = sid
+        out[code] = set(fits.values())
+    return out
+
+
+def resolve_with_codes(parts, lookup, codes, defaults=None, own=None):
     """v2.51: like resolve, then initials. A full name wins ({Jem} is the player Jem, not a J initial). An initial that
     fits one person gives that person's speaker id; one that fits several gives (AMBIGUOUS, code); none: unknown.
+    v2.74: an initial that fits several people is settled without asking by the choice you made before (defaults:
+    {code: speaker id}), else by the one person whose own name starts with it (own: see own_initials).
     -> (speaker ids per part, [unknown names], {code: [speaker id choices]})."""
     sids, unknown, ambiguous = [], [], {}
+    defaults, own = defaults or {}, own or {}
     for name, _text in parts:
         if not name:
             sids.append(None)
@@ -167,6 +180,10 @@ def resolve_with_codes(parts, lookup, codes):
         fits = codes.get(key) or {}
         if len(set(fits.values())) == 1:
             sids.append(next(iter(fits.values())))
+        elif fits and defaults.get(key) in set(fits.values()):
+            sids.append(defaults[key])
+        elif fits and len(own.get(key, set()) & set(fits.values())) == 1:
+            sids.append(next(iter(own[key] & set(fits.values()))))
         elif fits:
             ambiguous[key] = sorted(set(fits.values()))
             sids.append((AMBIGUOUS, key))

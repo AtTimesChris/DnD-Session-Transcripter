@@ -10,6 +10,14 @@ cmd = a.command
 if cmd and cmd[0] == "--": cmd = cmd[1:]
 if not cmd: raise SystemExit("No command supplied")
 log = Path(a.log); log.parent.mkdir(parents=True, exist_ok=True)
+# v2.74: a log over 5 MB is put aside under a dated name and a new one started (nothing is deleted; Queue → Free disk
+# space… lists the old ones). Kept in this file as well as app/cleanup.py because this script runs on its own.
+try:
+    if log.exists() and log.stat().st_size > 5 * 1024 * 1024:
+        import time as _time
+        log.rename(log.with_name(f"{log.stem}_{_time.strftime('%Y%m%d_%H%M%S')}{log.suffix}"))
+except OSError:
+    pass
 with log.open("a", encoding="utf-8", errors="replace", newline="") as out:
     out.write("\n--- COMMAND: " + subprocess.list2cmdline(cmd) + " ---\n"); out.flush()
     # Tell the app this file already receives its console output, so it does not also write

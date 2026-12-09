@@ -198,6 +198,9 @@ def counting(text):
     return all(n % 5 == 0 for n in nums) and all(b >= a for a, b in zip(nums, nums[1:])) and nums[-1] >= 15
 
 
+_STAT_BLOCK = re.compile(r"\b(?:an |the )?average of\s+\w+\s+(?:\w+\s)?damage\b|\b(?:does|deals|do|deal) an average\b", re.I)
+
+
 def read_results(text):
     """Numbers someone says about a d20 roll: [{'kind':'d20','die','bonus','total','nat','said'}] (missing parts None),
     a 'DC 13' a player states ({'kind':'dc','total':13}), and damage rolls (see read_damage)."""
@@ -205,6 +208,8 @@ def read_results(text):
         return []   # v2.41: every result needs a digit or a number word; most lines have neither
     if counting(text):
         return []   # v2.46: counting squares of movement, not a roll
+    if _STAT_BLOCK.search(text):
+        return []   # v2.74: a stat block read out ("an average of 6 damage a hit, two attacks, +5 to hit")
     out, used = [], []
     for m in _DC.finditer(text or ""):
         out.append({"kind": "dc", "die": None, "bonus": None, "total": number(m.group("n")), "nat": None, "said": m.group(0)})
@@ -1469,6 +1474,8 @@ _PASS = re.compile(r"(\b(?:it|that|you|he|she) hits?\b(?! for)|\bwell hit\b|\bth
                    r"\bthat kills\b|\byou kill\b|\bit dies\b)", re.I)
 _TAKEN = re.compile(rf"\b(?:take|takes|took|taking|suffer|suffers)\s+(?:a\s+)?(?P<n>{_NUM})\s*(?:points? of\s*)?(?:\w+\s)?damage\b"
                     rf"|\b(?P<m>{_NUM})\s*(?:points? of\s*)?(?:\w+\s)?damage\s+(?:to you|as you|on you|to him|to her)\b", re.I)
+_NOT_TAKEN = re.compile(r"\b(?:would(?:'ve| have)?|could(?:'ve| have)?|might(?:'ve| have)?|should(?:'ve| have)?|if (?:you|he|she|they|it|i|we) "
+                         r"(?:had|hadn'?t|did|didn'?t|were|weren'?t))\b[^.?!]{0,40}$", re.I)
 _DEALT_BY_YOU = re.compile(rf"\byou\s+(?:do|deal|did|dealt|hit (?:it |him |her |them )?for)\s+(?P<n>{_NUM})\b", re.I)
 
 
@@ -1571,6 +1578,8 @@ def find_damage_taken(segments, names=()):
         n = number(m.group("n") or m.group("m"))
         if n is None or not 1 <= n <= 150:
             continue
+        if _NOT_TAKEN.search(text[:m.start() + 6]):
+            continue   # v2.74: "he would have taken 20 damage inside it": it did not happen
         low = text.casefold()
         target = next((n_ for n_, l in lowered if re.search(rf"\b{re.escape(l)}\b", low)), "")
         out.append({"start": float(seg["start"]), "end": float(seg["end"]), "edit_id": seg.get("_edit_id"),
@@ -1642,6 +1651,8 @@ def contributions(r):
     if kind == "healing":   # v2.58; v2.72: and who received it (Target / by on the healing row)
         if r.get("total") is None:
             return []
+        if r.get("estimated"):   # v2.73: not said aloud: its own columns, so the said totals stay clean
+            return [(who, "healing_est", int(r["total"]))] + ([(r["vs"], "healing_est_received", int(r["total"]))] if r.get("vs") else [])
         return [(who, "healing_done", int(r["total"]))] + ([(r["vs"], "healing_received", int(r["total"]))] if r.get("vs") else [])
     if kind == "damage":
         if r.get("damage") is not None:
@@ -1671,7 +1682,7 @@ DM_ROW = "DM"   # v2.46
 
 STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hits", "misses", "damage_dealt",
              "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage",
-             "kills", "downs", "deaths", "healing_done", "healing_received")
+             "kills", "downs", "deaths", "healing_done", "healing_received", "healing_est", "healing_est_received")
 
 
 # ---------- v2.53: combat: targets, kills, going down, dying -------------------------------------

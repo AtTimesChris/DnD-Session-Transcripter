@@ -50,6 +50,11 @@ def configure_logging(log_dir: str) -> logging.Logger:
         console = logging.StreamHandler(sys.__stderr__)
         console.setFormatter(formatter)
         if not mirrored:
+            try:   # v2.74: started without RUN.bat: the same cut by size as run_logged.py makes
+                from .cleanup import cut_log
+                cut_log(_LOG_PATH)
+            except Exception:
+                pass
             file_handler = logging.FileHandler(_LOG_PATH, encoding="utf-8")
             file_handler.setFormatter(formatter)
             logger.addHandler(file_handler)

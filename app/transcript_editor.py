@@ -435,6 +435,9 @@ class TranscriptEditor(QDialog):
         more=QMenu(self.more_btn); more.setToolTipsVisible(True); self._more_actions=[]
         for b in (self.play_filtered_btn,self.play_previous_same_btn):
             act=more.addAction(b.text()); act.setToolTip(b.toolTip()); act.triggered.connect(lambda _=False,btn=b: btn.click()); self._more_actions.append((act,b))
+        more.addSeparator()
+        forget=more.addAction("Forget remembered initials"); forget.triggered.connect(lambda _=False: self.forget_initials())
+        forget.setToolTip("When an initial in {…} fits two people you are asked once and the answer is remembered for the campaign. This forgets those answers.")
         more.aboutToShow.connect(lambda: [ (a.setEnabled(b.isEnabled()), a.setText(b.text())) for a,b in self._more_actions])
         self.more_btn.setMenu(more)
         from .flow_layout import FlowLayout   # v2.72: these rows wrap when the window is narrow
@@ -1796,6 +1799,28 @@ class TranscriptEditor(QDialog):
                            "character":(m.get("character") or "").strip() or (pc.get(player,"") if player else "")})
         return people
 
+    def _initial_defaults(self):
+        """v2.74: {initial: player name} you chose for this campaign when an initial fitted two people."""
+        try:
+            if self.name_db is None or not self.campaign_id: return dict(getattr(self,"_initials_mem",{}))
+            return dict(json.loads(self.name_db.meta_get(f"initial_defaults/{self.campaign_id}") or "{}"))
+        except Exception:
+            return dict(getattr(self,"_initials_mem",{}))
+
+    def _save_initial_defaults(self,mapping):
+        self._initials_mem=dict(mapping)
+        try:
+            if self.name_db is not None and self.campaign_id:
+                self.name_db.meta_set(f"initial_defaults/{self.campaign_id}",json.dumps(mapping,ensure_ascii=False))
+        except Exception:
+            if self.logger: self.logger.exception("Could not remember the initials")
+
+    def forget_initials(self):
+        had=self._initial_defaults()
+        self._save_initial_defaults({})
+        self._notify("Forgotten: "+", ".join(f"{{{c.upper()}}} = {n}" for c,n in sorted(had.items()))+". You will be asked again." if had
+                     else "No initials were remembered.")
+
     def _person_label(self,sid):
         m=self.speaker_map.get(sid,{}) if isinstance(self.speaker_map.get(sid),dict) else {}
         player=(m.get("player") or "").strip(); character=(m.get("character") or "").strip()
@@ -1806,12 +1831,18 @@ class TranscriptEditor(QDialog):
         """items: [(edit_id, text)] -> ([(edit_id, parts, sids)], [unknown names]) for the lines that have markup.
         v2.51: initials work too ({S}, {DM}); one that fits several people is asked once (a short list). Returns
         (None, []) when that question is cancelled."""
-        from .markup_split import parse_markup, resolve_with_codes, initials_lookup, AMBIGUOUS
-        lookup=self._speaker_lookup(); codes=initials_lookup(self._speaker_people()); plan=[]; unknown=[]; ambiguous={}
+        from .markup_split import parse_markup, resolve_with_codes, initials_lookup, own_initials, AMBIGUOUS
+        people=self._speaker_people()
+        lookup=self._speaker_lookup(); codes=initials_lookup(people); plan=[]; unknown=[]; ambiguous={}
+        # v2.74: an initial that fits two people is asked once and remembered for the campaign ({J} = Jess, not Jo); a
+        # player's own initial wins over a character's ({A} = the player Alex, not someone else's character Ash)
+        remembered=self._initial_defaults(); by_player={(p.get("player") or "").strip().casefold():p["sid"] for p in sorted(people,key=lambda p:p.get("lines",0)) if (p.get("player") or "").strip()}
+        defaults={code:by_player[name.casefold()] for code,name in remembered.items() if name.casefold() in by_player}
+        own=own_initials(people)
         for edit_id,text in items:
             parts=parse_markup(text)
             if not parts: continue
-            sids,bad,amb=resolve_with_codes(parts,lookup,codes); unknown+=bad; ambiguous.update(amb)
+            sids,bad,amb=resolve_with_codes(parts,lookup,codes,defaults,own); unknown+=bad; ambiguous.update(amb)
             plan.append((edit_id,parts,sids))
         unknown=sorted(set(unknown),key=str.casefold)
         if ambiguous and not unknown:
@@ -1821,6 +1852,10 @@ class TranscriptEditor(QDialog):
                 label,ok=QInputDialog.getItem(self,"Split at |",f"{{{code.upper()}}} could be more than one person. Who is it?",labels,0,False)
                 if not ok: return None,[]
                 chosen[code]=choices[labels.index(label)]
+                who=(self.speaker_map.get(chosen[code]) or {}).get("player") if isinstance(self.speaker_map.get(chosen[code]),dict) else ""
+                if who:
+                    remembered[code]=who; self._save_initial_defaults(remembered)
+                    self._notify(f"{{{code.upper()}}} is {who} from now on in this campaign (⋯ More → Forget remembered initials to be asked again).")
             plan=[(e,parts,[chosen[x[1]] if isinstance(x,tuple) and x[0]==AMBIGUOUS else x for x in sids]) for e,parts,sids in plan]
         return plan,unknown
 
@@ -1872,6 +1907,11 @@ class TranscriptEditor(QDialog):
             # v2.47: > and < in a line change the speed (as on YouTube) instead of typing; speech never needs them
             if event.type()==QEvent.KeyPress and isinstance(obj,QPlainTextEdit) and event.text() in (">","<"):
                 self._nudge_speed(1 if event.text()==">" else -1); return True
+            # v2.74: Tab in a line's text goes to the next line's text (Shift+Tab: the one before); it used to type a tab
+            if (event.type()==QEvent.KeyPress and isinstance(obj,QPlainTextEdit) and event.key() in (Qt.Key_Tab,Qt.Key_Backtab)
+                    and not (event.modifiers() & (Qt.ControlModifier|Qt.AltModifier)) and obj.property("edit_id") is not None):
+                if self._text_step(obj.property("edit_id"),-1 if event.key()==Qt.Key_Backtab else 1): return True
+                return True
             if (event.type()==QEvent.KeyPress and isinstance(obj,QPlainTextEdit) and event.key() in (Qt.Key_Return,Qt.Key_Enter)
                     and not (event.modifiers() & Qt.ShiftModifier) and ('|' in obj.toPlainText() or re.search(r'\{[^{}]+\}',obj.toPlainText()))):
                 edit_id=obj.property("edit_id")
@@ -1880,6 +1920,22 @@ class TranscriptEditor(QDialog):
         except Exception:
             if self.logger: self.logger.exception("Enter to split failed")
         return super().eventFilter(obj,event)
+
+    def _text_step(self,edit_id,step):
+        """v2.74: put the typing cursor in the text of the next (step 1) or previous (-1) line that is shown."""
+        row=self._row_for_edit_id(edit_id)
+        if row is None or row<0: return False
+        n=self.table.rowCount(); row+=step
+        while 0<=row<n and self.table.isRowHidden(row): row+=step
+        if not 0<=row<n: return False
+        self._ensure_row(row)
+        self.table.setCurrentCell(row,3)
+        w=self.table.cellWidget(row,3)
+        if w is None: return False
+        self.table.scrollTo(self.table.model().index(row,3))
+        w.setFocus(Qt.TabFocusReason)
+        cur=w.textCursor(); cur.movePosition(cur.MoveOperation.End); w.setTextCursor(cur)
+        return True
 
     def split_markup(self,only=None):
         """v2.41: apply | and {name} typed into the lines (all lines that have them), after showing what will change.
@@ -2474,7 +2530,15 @@ class TranscriptEditor(QDialog):
             try: return self._read_rows()
             except Exception: return []
         dm={sid for sid,m in (self.speaker_map or {}).items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        characters={}
+        try:   # v2.73: to credit in-character quotes to the character
+            rec=db.get_recording(self.run["recording_id"]) if hasattr(db,"get_recording") else None
+            camp=(rec["campaign_id"] if rec is not None and "campaign_id" in rec.keys() else None)
+            characters=db.player_characters(camp) if camp and hasattr(db,"player_characters") else {}
+        except Exception:
+            characters={}
         win=QuotesDialog(db,self.run["recording_id"],self.run.get("id",""),lines,self._who,names=list(self.vocabulary_terms or []),dm=dm,play=self._play_range,
+                         characters=characters,
                          go_to=self._select_edit_id,session=str(self.run.get("recording_name") or ""),parent=self,
                          on_change=lambda: QTimer.singleShot(0,self._update_tool_counts))
         win.setAttribute(Qt.WA_DeleteOnClose,True)

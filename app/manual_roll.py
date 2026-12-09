@@ -114,6 +114,27 @@ def lines_near(segments, t, before=180.0, after=180.0):
                   key=lambda s: float(s.get("start") or 0))
 
 
+def chosen_line_ids(a, preselect=None):
+    """v2.74: every line id a saved roll (or a selection) points at: its lines, damage lines, against and re-rolled."""
+    out = []
+    for v in list((a or {}).get("lines", {}).values()) + list((preselect or {}).values()):
+        out += [x for x in (v if isinstance(v, (list, tuple)) else [v]) if x]
+    for group in ("against", "rerolls"):
+        out += [x.get("line") for x in (a or {}).get(group) or [] if isinstance(x, dict) and x.get("line")]
+    return list(dict.fromkeys(out))
+
+
+def lines_for_window(segments, t, chosen=(), before=180.0, after=180.0):
+    """v2.74: lines_near, plus the lines already chosen for the roll however far away they are. A line more than three
+    minutes from the roll (a death save asked for at 0:51 and answered at 0:55) was not in the window's lists, so it
+    showed as "—" and was lost at the next OK."""
+    near = lines_near(segments, t, before, after)
+    have = {s.get("_edit_id") for s in near}
+    want = set(chosen or ()) - have
+    far = [s for s in segments if s.get("_edit_id") in want]
+    return sorted(near + far, key=lambda s: float(s.get("start") or 0))
+
+
 def _seg(segments, eid):
     return next((s for s in segments if eid and s.get("_edit_id") == eid), None) if eid else None
 
@@ -147,7 +168,8 @@ def event_from_manual(a, key, segments):
     results = []
     if fam == "healing":
         if total is not None:
-            results.append(_result("healing", total, roll, a))
+            # v2.73: an estimate (the amount was not said aloud) is marked, and counted apart from said healing
+            results.append(_result("healing", total, roll, a, extra={"estimated": True} if a.get("estimated") else None))
     elif fam == "damage":
         if total is not None:
             results.append(_result("damage", total, dmg[-1] if dmg else roll, a))
@@ -401,3 +423,36 @@ LABELS["death"] = {"ask": "Asked for on", "intent": None, "roll": "Roll said on"
                    "target": None, "result": "What came of it"}
 LABELS["initiative"] = {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None,
                         "target": None, "result": "Order said on"}
+
+
+# v2.73: what Edit roll can put on a row the finder found (as that row's choices). Anything else the window holds
+# (a natural 1 on a roll whose number was never said, a DC, re-rolls, another "Roll said on" line...) has no place on
+# the finder's row; it used to be dropped without a word.
+FILL_FIELDS = ("check", "who", "adv", "outcome", "target", "used", "effect", "note", "checked", "total")
+FILL_LINES = ("intent", "ask", "result", "target")
+_PLAIN = {"nat": "Natural", "dc": "DC", "damage": "Damage", "rerolls": "Re-rolled", "against": "Against", "cause": "Cause",
+          "half": "Half damage", "order": "Initiative order", "extra_from": "Extra damage from", "extra_damage": "Extra damage",
+          "ac": "AC", "shield": "Shield", "link_to": "Belongs to", "die": "Die", "dice": "Dice", "found": "Found",
+          "roll": "Roll said on", "damage_line": "Damage said on"}
+
+
+def unkept_fields(a, before):
+    """a: what the window gives now; before: what it was opened with. -> the plain names of the things you set or
+    changed that a finder-found row cannot hold, in a steady order ([] when everything fits)."""
+    a, before = a or {}, before or {}
+    out = []
+    for k in _PLAIN:
+        if k in ("roll", "damage_line"):
+            continue
+        v = a.get(k)
+        if v in (None, "", [], {}, False) or v == before.get(k):
+            continue
+        if k == "dice" and v == 1:
+            continue
+        out.append(_PLAIN[k])
+    lines, was = a.get("lines") or {}, before.get("lines") or {}
+    if lines.get("roll") and was.get("roll") and lines["roll"] != was["roll"]:
+        out.append(_PLAIN["roll"])
+    if lines.get("damage") and list(lines["damage"]) != list(was.get("damage") or []):
+        out.append(_PLAIN["damage_line"])
+    return out

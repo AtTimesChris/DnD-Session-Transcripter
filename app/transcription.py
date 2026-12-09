@@ -30,6 +30,35 @@ def choose_window_prompt(name_hotwords="", style_hint_on=True):
     return "", ""
 
 
+def replace_with_retry(source, target, tries=6, wait=0.25, replace=os.replace, sleep=time.sleep):
+    """v2.73: os.replace, tried again when Windows refuses for a moment (PermissionError while another program has
+    the file open). Raises the last error when every try fails."""
+    for n in range(max(1, int(tries))):
+        try:
+            replace(source, target)
+            return n + 1
+        except PermissionError:
+            if n + 1 >= tries:
+                raise
+            sleep(wait * (n + 1))
+
+
+def failure_reason(error):
+    """v2.73: a short, plain reason for a failed task, from the error text."""
+    text = str(error or "").strip()
+    low = text.lower()
+    if "access is denied" in low or "permissionerror" in low or "being used by another process" in low:
+        return "Windows would not let a file be written (another program had it open). Try again."
+    if "out of memory" in low:
+        return "the graphics card ran out of memory. Close other programs using it, or use Release GPU memory, and try again."
+    if "no such file" in low or "filenotfounderror" in low:
+        return "a file was not found (was the recording moved or is its drive off?)."
+    if "no space left" in low or "not enough space" in low:
+        return "the disk is full."
+    first = text.splitlines()[0] if text else "no reason was given"
+    return first if len(first) <= 160 else first[:157] + "…"
+
+
 def _levelling_on():
     try:
         from .media import _level_filter_wanted
@@ -71,8 +100,16 @@ class TranscriptionWorker(QObject):
         payload={"recording_id":recording_id,"state":state,"updated_at":datetime.now().astimezone().isoformat(timespec="seconds"),
                  "segments":output,"text":"\n".join(plain),"metadata":metadata,"error":error}
         temp=self.checkpoint_path.with_suffix(self.checkpoint_path.suffix+".tmp")
-        temp.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
-        os.replace(temp,self.checkpoint_path)
+        # v2.73: Windows can refuse the replace for a moment (a scanner or the search index has the file open). That
+        # stopped a whole transcription twice (2026-12-07). Try again a few times; a checkpoint that still cannot be
+        # written is skipped (the next one is seconds away) and never stops the run.
+        try:
+            temp.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
+            replace_with_retry(temp,self.checkpoint_path)
+            self.checkpoint_skips = 0
+        except OSError as exc:
+            self.checkpoint_skips = getattr(self, "checkpoint_skips", 0) + 1
+            self.checkpoint_error = f"{type(exc).__name__}: {exc}"
 
     def pause(self):
         self._pause_event.clear()

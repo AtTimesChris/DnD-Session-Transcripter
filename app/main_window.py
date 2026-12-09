@@ -11,7 +11,7 @@ from .config import APP_VERSION
 from .dialogs import CampaignDialog
 from .obsidian import export_campaign_stub, export_session_transcripts
 from .vault_import import scan_vault
-from .transcription import TranscriptionWorker
+from .transcription import TranscriptionWorker, failure_reason
 from .audio_settings import AudioSettingsDialog
 from .transcript_editor import TranscriptEditor
 from .diarization import DiarizationWorker
@@ -138,10 +138,17 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "Refresh GPU memory", self.refresh_gpu_memory, self.refresh_gpu_btn)
         add(m, "Release GPU memory", self.release_gpu_memory, self.release_gpu_btn)
+        m.addSeparator()
+        add(m, "Free disk space…", self.free_disk_space,
+            tip="Listening copies (louder copies made for playback) and checkpoints of finished transcriptions: sizes shown, removed only if you say yes.")
 
         m = bar.addMenu("&View")
         add(m, "Colours…", self.choose_colours, tip="Light or dark theme, speaker colour scheme and speaker symbols.")
         add(m, "Reset window sizes", self.reset_window_sizes, tip="Every window opens at its default size again.")
+        from . import notices as _notices   # v2.74: notes in the yellow bar stay until clicked (or 12 seconds when off)
+        stay_act = m.addAction("Notes stay until clicked"); stay_act.setCheckable(True); stay_act.setChecked(_notices.stay())
+        stay_act.setToolTip("On: a note in the yellow bar stays until you click it or the next note replaces it. Off: it goes after 12 seconds.")
+        stay_act.toggled.connect(_notices.set_stay)
 
         m = bar.addMenu("&Help")
         add(m, "Keyboard shortcuts", self.show_keyboard_shortcuts, shortcut="F1")
@@ -1570,6 +1577,14 @@ class MainWindow(QMainWindow):
                 return
         use_context = self.config.get("use_campaign_context", False)
         context = self.db.campaign_prompt_context(rec["campaign_id"]) if use_context else ""
+        if not use_context and not getattr(self, "_context_reminded", False):   # v2.74: said once per start of the app
+            try:
+                if (self.db.campaign_prompt_context(rec["campaign_id"]) or "").strip():
+                    self._context_reminded = True
+                    self._notify_main("Campaign context is off: this campaign's names are not given to Whisper for this "
+                                      "transcription (Audio settings → campaign context). Said once; the run goes on.")
+            except Exception:
+                pass
         hotwords = self.db.campaign_hotwords(rec["campaign_id"]) if (use_context and self.config.get("whisper_use_hotwords", False)) else ""
         jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid]
         if jobs:
@@ -1709,7 +1724,9 @@ class MainWindow(QMainWindow):
         self.refresh_recordings()
         self.refresh_gpu_memory()
         if self._queue_active_task_id:
-            self._finish_queued_task(self._queue_active_task_failed, "Transcription failed" if self._queue_active_task_failed else "")
+            why = getattr(self, "_last_task_error", "") or ""
+            self._finish_queued_task(self._queue_active_task_failed,
+                                     (f"Transcription failed: {why}" if why else "Transcription failed") if self._queue_active_task_failed else "")
         self._start_queue_if_waiting()   # v2.47
 
     @staticmethod
@@ -1765,17 +1782,64 @@ class MainWindow(QMainWindow):
     def _safe_name(value):
         return re.sub(r'[<>:"/\\|?*]', "_", str(value)).strip(" .") or "Untitled"
 
+    def free_disk_space(self):
+        """v2.73: show what the app left behind that can be made again, and remove it only on your yes."""
+        from .cleanup import finished_checkpoints, listening_copies, old_logs, remove, size_text, listening_dir
+        if self._audio_worker_running():
+            self._notify_main("Wait until nothing is running (a transcription may be writing its checkpoint).")
+            return
+        listen = listening_copies()
+        root = Path(self.config.get("recordings_dir", "recordings") or "recordings")
+        checks = finished_checkpoints(root / "Transcripts" / ".checkpoints")
+        logs = old_logs(self.config.get("logs_dir", "logs") or "logs")   # v2.74
+        total = sum(s for _p, s, _t in listen) + sum(s for _p, s, _t in checks) + sum(s for _p, s, _t in logs)
+        if not listen and not checks and not logs:
+            QMessageBox.information(self, "Free disk space", "Nothing to free: no listening copies and no finished checkpoints older than a week.")
+            return
+        text = (f"Listening copies (louder copies of recordings made for playback, made again when needed): "
+                f"{len(listen)}, {size_text(sum(s for _p, s, _t in listen))}\n  in {listening_dir()}\n\n"
+                f"Checkpoints of finished transcriptions, older than a week (their transcripts are in the database; "
+                f"checkpoints of interrupted runs are kept): {len(checks)}, {size_text(sum(s for _p, s, _t in checks))}\n\n"
+                f"Old logs put aside when the log passed 5 MB (the log in use is kept): {len(logs)}, {size_text(sum(s for _p, s, _t in logs))}\n\n"
+                f"Remove these {len(listen) + len(checks) + len(logs)} file(s) and free {size_text(total)}? They cannot be brought back; "
+                "the listening copies and checkpoints can be made again, old logs cannot.")
+        if QMessageBox.question(self, "Free disk space", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        playing = []
+        for ed in getattr(self, "_open_editors", []) or []:
+            try:
+                playing.append(ed.player.source().toLocalFile())
+            except Exception:
+                pass
+        done, freed, failed = remove(listen + checks + logs, in_use=playing)
+        self.logger.info("Free disk space: removed %s file(s), %s; %s kept (in use)", done, size_text(freed), len(failed))
+        QMessageBox.information(self, "Free disk space", f"Removed {done} file(s), freed {size_text(freed)}."
+                                + (f" {len(failed)} were in use and kept." if failed else ""))
+
+    def _notify_main(self, text):
+        try:
+            from .notices import notify
+            notify(text, self)
+        except Exception:
+            self.statusBar().showMessage(text, 8000)
+
     def on_transcription_failed(self, rid, error):
         if self._queue_active_task_id: self._queue_active_task_failed=True
         jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid and j["stage"] == "Running"]
         if jobs:
             self.db.set_job_stage(jobs[0]["id"], "Failed", error)
         self.logger.error("Transcription failed for %s: %s", rid, error)
-        self.progress_label.setText("Transcription failed · see job error")
+        # v2.73: say why, where you are looking (a queued task used to fail with only "Transcription failed")
+        self._last_task_error = failure_reason(error)
+        self.progress_label.setText(f"Transcription failed: {self._last_task_error}")
+        self.progress_label.setToolTip(str(error))
         self.progress_bar.setValue(0)
         self.active_recording_id = None
         self.refresh_jobs(); self.refresh_recordings()
         if not self._queue_active_task_id: QMessageBox.critical(self, "Transcription failed", error)
+        else:
+            from .notices import notify
+            notify(f"Transcription failed: {self._last_task_error} (full text in logs\\LocalSessionKeeper.log)", self)
 
     def recover_transcription_checkpoint(self):
         rid=self.selected_recording_id()
@@ -2515,7 +2579,8 @@ class MainWindow(QMainWindow):
             from .config import save_config
             save_config(self.config)
             message = f"Created campaign note:\n{note}" if created else f"Campaign note already exists; left unchanged:\n{note}"
-            items, notes = [], []
+            items, notes, titles = [], [], {}
+            characters = self.db.player_characters(self.current_campaign_id) if hasattr(self.db, "player_characters") else {}
             for rec in self.db.recordings(self.current_campaign_id):
                 runs = self.db.transcript_runs(rec["id"])
                 if not runs:
@@ -2529,12 +2594,30 @@ class MainWindow(QMainWindow):
                 items.append((rec["filename"], best, segments, smap))
                 # v2.72: the session note: quotes, and the roll log of that same transcript version
                 keys = rec.keys()
+                titles[rec["filename"]] = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
                 notes.append({"recording_name": rec["filename"],
                               "title": shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"]),
                               "played_on": (rec["played_on"] if "played_on" in keys else "") or "", "speaker_map": smap,
                               "quotes": self.db.quotes(rec["id"]) if hasattr(self.db, "quotes") else [],
-                              "roll_rows": self.db.roll_log(best["id"])})
-            results = export_session_transcripts(campaign, items, vault, self.config.get("obsidian_folder", "SessionKeeper"), self.logger)
+                              "roll_rows": self.db.roll_log(best["id"]), "characters": characters})
+            # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
+            from .obsidian import pending_transcript_renames
+            root = self.config.get("obsidian_folder", "SessionKeeper")
+            renames = pending_transcript_renames(campaign, items, vault, root, titles)
+            rename_old = False
+            if renames:
+                shown = "\n".join(f"{a.name}  →  {b.name}" for a, b in renames[:12]) + ("\n…" if len(renames) > 12 else "")
+                rename_old = QMessageBox.question(
+                    self, "Name transcript notes after the sessions?",
+                    f"{len(renames)} transcript note(s) in the vault are named after the recording file. Rename them to the "
+                    f"session titles from the main list?\n\n{shown}\n\nYes renames them (nothing is deleted; links inside "
+                    "Obsidian to the old names will need updating). No keeps the old names.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+            results = export_session_transcripts(campaign, items, vault, root, self.logger, titles=titles, rename_old=rename_old)
+            used = {name: Path(path).stem.replace(" (new export)", "") for name, path, status in results if path}
+            for n in notes:
+                if n["recording_name"] in used:
+                    n["transcript_name"] = used[n["recording_name"]]
             counts = {}
             for _name, _path, status in results:
                 counts[status] = counts.get(status, 0) + 1

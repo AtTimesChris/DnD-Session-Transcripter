@@ -16,6 +16,13 @@ if errorlevel 1 (
 set "QT_QPA_PLATFORM=offscreen"
 ".venv\Scripts\python.exe" -m pytest -q tests
 set "TEST_EXIT=%ERRORLEVEL%"
+rem v2.74: the roll finder is scored too, when saved counts exist. Fewer rolls found than saved counts as a failure.
+if not exist "data\roll_answers\scores\baseline.json" goto skipscore
+echo.
+echo Roll finder score against the saved counts:
+".venv\Scripts\python.exe" -m app.roll_eval --check baseline
+if errorlevel 1 set "TEST_EXIT=1"
+:skipscore
 if "%TEST_EXIT%"=="0" echo All tests passed.
 if not "%TEST_EXIT%"=="0" echo Some tests failed - see the lines above.
 pause

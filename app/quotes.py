@@ -170,12 +170,65 @@ def extend_text(quote_text, speaker_name, line, who, before=True):
     return f"{extra}\n{body}" if before else f"{body}\n{extra}"
 
 
-def quotes_markdown(quotes, session=""):
-    """The kept quotes in time order as an Obsidian-style section: a callout per quote with speaker, time and note."""
+SAID_AS = (("character", "In character"), ("table", "At the table"))
+
+
+def guess_said_as(text):
+    """v2.73: 'character' when a quote reads as said in character (an action, or speaking to someone, with no talk
+    about the game night), 'table' when it is about the game night, rules or numbers, else 'character' for a first-
+    person line and 'table' otherwise. A guess you can change on each quote."""
+    text = " ".join(str(text or "").split())
+    if _TABLE.search(text) or _RULES.search(text):
+        return "table"
+    if _ACTION.search(text) or _FIRST.search(text) or _AT_YOU.search(text):
+        return "character"
+    return "table"
+
+
+def said_as(q):
+    """The quote's 'character' / 'table': your choice if made, else the guess."""
+    v = str(q.get("said_as") or "")
+    return v if v in ("character", "table") else guess_said_as(q.get("text"))
+
+
+def _as_character(name, characters):
+    """A player's name as their character's ("Pat" -> "Mira (Pat)"); a name that is already a character, or a
+    player with no character, stays as it is."""
+    name = str(name or "").strip()
+    chars = {str(k).strip().casefold(): str(v).strip() for k, v in (characters or {}).items() if v}
+    if name.casefold() in chars:
+        return f"{chars[name.casefold()]} ({name})"
+    return name
+
+
+def shown_name(q, characters=None):
+    """v2.73: who a quote is credited to: the character for a quote said in character, the player for one said at
+    the table. characters: {player: character}."""
+    names = [n.strip() for n in str(q.get("speaker_name") or "").split(",") if n.strip()] or ["Unknown"]
+    if said_as(q) == "character" and characters:
+        names = [_as_character(n, characters) for n in names]
+    return ", ".join(names)
+
+
+def shown_text(q, characters=None):
+    """A several-line quote's "Name: words" lines with the names credited as shown_name does."""
+    text = str(q.get("text") or "")
+    if "\n" not in text or said_as(q) != "character" or not characters:
+        return text
+    out = []
+    for part in text.split("\n"):
+        name, sep, rest = part.partition(": ")
+        out.append(f"{_as_character(name, characters)}{sep}{rest}" if sep and len(name) <= 40 else part)
+    return "\n".join(out)
+
+
+def quotes_markdown(quotes, session="", characters=None):
+    """The kept quotes in time order as an Obsidian-style section: a callout per quote with speaker, time and note.
+    v2.73: characters ({player: character}): quotes said in character are credited to the character."""
     lines = [f"## Quotes{': ' + session if session else ''}", ""]
     for q in sorted(quotes, key=lambda q: float(q.get("start") or 0)):
-        who = q.get("speaker_name") or "Unknown"
-        parts = [" ".join(p.split()) for p in str(q.get("text") or "").split("\n") if p.strip()]
+        who = shown_name(q, characters)
+        parts = [" ".join(p.split()) for p in shown_text(q, characters).split("\n") if p.strip()]
         if len(parts) > 1:
             lines.extend(f"> {p}" for p in parts)
             lines.append(f"> — {clock(q.get('start'))}" + (f" · {q['note']}" if q.get("note") else ""))

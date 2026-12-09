@@ -4,7 +4,7 @@ attack or a turn hand-off, ranked by how much they look like a roll. Qt-free; te
 Nothing is added by itself: the roll finder lists them (greyed) for you to accept into Add roll or dismiss."""
 import re
 
-from .roll_finder import _ANY_NUMBER, _DECLARE, _MEASURE, _NUM, detect_check, number
+from .roll_finder import _ANY_NUMBER, _DECLARE, _MEASURE, _NUM, check_label, detect_check, number
 
 _HANDOFF = re.compile(r"\b(?:your turn|you'?re up|what do you (?:do|want to do)|what are you doing|over to you|"
                       r"(?:it'?s|that'?s) (?:you|your go)|you'?re next|next up)\b", re.I)
@@ -27,6 +27,37 @@ def _trigger(seg, dm):
     if _DECLARE.search(text) and seg.get("speaker_id") not in dm:
         return "attack"
     return None
+
+
+_ADV = re.compile(r"\b(?:dis)?advantage\b", re.I)
+_DAMAGE_SAID = re.compile(r"\bdamage\b|\bpoints? on\b", re.I)
+_HEAL_SAID = re.compile(r"\bheal|\bhit points?\b|\bhp\b", re.I)
+
+
+def probably(why, trigger_text, text):
+    """v2.73: the roll a possible roll is believed to be, as an Add roll type name ("Stealth check", "Attack roll",
+    "Damage", "Healing", "Initiative"...), or "" when nothing says. why: 'ask' / 'attack' / 'turn'; trigger_text: the
+    line that set it off; text: the line with the number."""
+    d20 = bool(_ADV.search(text or ""))   # v2.74: "six with advantage" is a d20 roll, never damage or healing
+    if _HEAL_SAID.search(text or "") and not d20:
+        return "Healing"
+    if _DAMAGE_SAID.search(text or "") and not d20:
+        return "Damage"
+    if why == "ask":
+        check = None
+        for part in reversed(re.split(r"(?<=[.?!,;])\s+", str(trigger_text or ""))):   # the last thing asked for in the line
+            check = detect_check(part)
+            if check and check[0] != "dc" and not (d20 and check[0] in ("damage", "healing")):
+                break
+            check = None
+        if check is None:
+            check = detect_check(trigger_text or "")
+            if check and (check[0] == "dc" or (d20 and check[0] in ("damage", "healing"))):
+                check = None
+        return check_label(check) if check else ""
+    if why == "attack":
+        return "Attack roll"
+    return ""
 
 
 def _number_in(text):
@@ -55,7 +86,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
     for s in segs:
         why = _trigger(s, dm)
         if why:
-            triggers.append((float(s.get("start") or 0), why))
+            triggers.append((float(s.get("start") or 0), why, str(s.get("text") or "")))
     ti = 0
     for s in segs:
         t = float(s.get("start") or 0)
@@ -69,10 +100,10 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
             continue
         while ti < len(triggers) and triggers[ti][0] < t - window:
             ti += 1
-        near = [(t - a, why) for a, why in triggers[ti:] if 0 <= t - a <= window]
+        near = [(t - a, why, said) for a, why, said in triggers[ti:] if 0 <= t - a <= window]
         if not near:
             continue
-        gap, why = min(near)
+        gap, why, said = min(near)
         key = key_of(s)
         if key in gone or key in seen:
             continue
@@ -89,7 +120,8 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
                     "speaker_id": s.get("speaker_id") or "", "text": text, "number": n, "score": round(score, 2),
                     "why": {"ask": "after an ask for a roll", "attack": "after a declared attack",
                             "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)",
-                    "reviewed": bool(s.get("speaker_confirmed"))})
+                    "reviewed": bool(s.get("speaker_confirmed")), "probably": probably(why, said, text),
+                    "trigger_text": said, "trigger_start": t - gap})
     out.sort(key=lambda c: (-c["score"], c["start"]))
     return out
 

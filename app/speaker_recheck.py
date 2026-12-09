@@ -26,6 +26,12 @@ DEFAULTS = {
     "match_margin": 0.10,          # best match must beat the runner-up by this much
     "target_seconds": 60.0,        # suggested reviewed speech per person
     "voiceprint_min_seconds": 10.0,
+    # v2.74: a few seconds of Reviewed lines no longer rename a whole voice group that clearly is someone else's
+    # voice (Witchlight 04: three Reviewed lines of under 1.2 s in a crosstalk stretch, 2.6 s in all, turned the
+    # 19 minutes of another player's voice group into the DM). The Reviewed lines themselves are still never changed.
+    "doubt_score": 0.85,           # the group's voice matches another person's saved voiceprint at least this well
+    "doubt_margin": 0.15,          # ... and that much better than the reviewed speaker's own voiceprint
+    "doubt_evidence_seconds": 20.0,   # ... and the Reviewed speech in the group is less than this
 }
 
 
@@ -97,19 +103,48 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
         votes[best][sid] = votes[best].get(sid, 0.0) + per[best]
 
     # 2. Clusters with enough consistent votes take the user's speaker.
-    assignment, mixed = {}, []
+    def name_of(sid):
+        entry = speaker_map.get(sid)
+        return (entry.get("player") or "").strip().casefold() if isinstance(entry, dict) else ""
+
+    def print_scores(cluster):
+        out = {}
+        if centroids.get(cluster):
+            for p in stored_prints:
+                if p.get("vector") and p.get("name"):
+                    k = str(p["name"]).strip().casefold()
+                    out[k] = max(out.get(k, -1.0), cosine(centroids[cluster], p["vector"]))
+        return out
+
+    assignment, mixed, doubted = {}, [], []
     for cluster, tally in votes.items():
         total = sum(tally.values())
         winner = max(tally, key=tally.get)
         purity = tally[winner] / total
         if total >= cfg["min_evidence_seconds"] and purity >= cfg["min_purity"]:
+            scores = print_scores(cluster)
+            mine = name_of(winner)
+            others = sorted(((s, n) for n, s in scores.items() if n != mine), reverse=True)
+            if (mine and others and tally[winner] < cfg["doubt_evidence_seconds"] and others[0][0] >= cfg["doubt_score"]
+                    and others[0][0] - scores.get(mine, -1.0) >= cfg["doubt_margin"]):
+                doubted.append({"cluster": cluster, "reviewed_as": winner, "voice": others[0][1], "score": others[0][0],
+                                "evidence_seconds": tally[winner], "seconds": cluster_seconds.get(cluster, 0.0)})
+                continue   # left to the voice match below
             assignment[cluster] = {"speaker_id": winner, "method": "confirmed", "evidence": tally[winner], "purity": purity}
         elif total >= cfg["min_evidence_seconds"]:
             mixed.append(cluster)  # pyannote put two people in one cluster: cannot be fixed by relabelling
 
     # 3. Remaining clusters: try to match by voice.
     player_to_id = {}
-    for sid, entry in speaker_map.items():
+    # v2.74: when a player is in the mapping twice, the entry that has Reviewed lines (then the one with more lines) is
+    # theirs; the first in the list used to win, which could be a leftover entry with no lines at all.
+    locked_n, lines_n = {}, {}
+    for seg in segments:
+        sid = seg.get("speaker_id") or ""
+        lines_n[sid] = lines_n.get(sid, 0) + 1
+        if locked(seg):
+            locked_n[sid] = locked_n.get(sid, 0) + 1
+    for sid, entry in sorted(speaker_map.items(), key=lambda kv: (-locked_n.get(kv[0], 0), -lines_n.get(kv[0], 0), str(kv[0]))):
         if not str(sid).startswith("_") and isinstance(entry, dict) and (entry.get("player") or "").strip():
             player_to_id.setdefault(entry["player"].strip().casefold(), sid)
     references = []  # (key, vector)
@@ -182,6 +217,7 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
         # v2.31: pyannote cluster -> final speaker id, so the turns can be saved in the transcript's own labels.
         "turn_labels": {c: a["speaker_id"] for c, a in assignment.items()},
         "lines_by_speaker": lines,
+        "doubted": doubted,   # v2.74
     }
     return segments, updates, report
 
@@ -280,6 +316,24 @@ def summarise_report(report, speaker_map=None, settings=None):
             why = "contains two people" if c["method"] == "mixed" else "no reviewed clips yet"
             count = f" · {lines_by[c['speaker_id']]} line(s) in the editor" if lines_by is not None else ""
             lines.append(f"  {c['speaker_id']} · {_mmss(c['seconds'])} of speech{count} · {why}")
+    for d in report.get("doubted") or []:   # v2.74
+        lines.append("")
+        lines.append(f"Check: {_mmss(d['evidence_seconds'])} of lines Reviewed as {label(d['reviewed_as'])} sit in a voice group "
+                     f"({_mmss(d['seconds'])}) whose voice matches {d['voice'].title()}'s saved voiceprint ({d['score']:.2f}). "
+                     "The group was matched by voice instead; those Reviewed lines are kept as you set them. If they are "
+                     "talked-over lines, that is expected.")
+    same = {}
+    for sid, entry in speaker_map.items():
+        if not str(sid).startswith("_") and isinstance(entry, dict) and (entry.get("player") or "").strip():
+            same.setdefault(entry["player"].strip().casefold(), []).append(sid)
+    if lines_by is not None:
+        for name, ids in same.items():
+            empty = [i for i in ids if not lines_by.get(i)]
+            if len(ids) > 1 and empty and len(empty) < len(ids):
+                lines.append("")
+                lines.append(f"{speaker_map[ids[0]]['player']} is in the speaker mapping {len(ids)} times; {', '.join(empty)} "
+                             "has no lines in the transcript (a leftover from an earlier run): it can be set to Unknown "
+                             "in the mapping, or left.")
     if no_lines:
         lines.append("")
         lines.append(f"{len(no_lines)} other voice group(s) the speaker identification heard ("

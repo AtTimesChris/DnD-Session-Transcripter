@@ -423,6 +423,12 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
     return results
 
 
+def worse_than(saved, now):
+    """v2.74: True when fewer rolls are found in total than in the saved counts (the check RUN_TESTS.bat makes)."""
+    total = lambda r: int((r.get("TOTAL") or {}).get("found", 0))
+    return total(now) < total(saved)
+
+
 def _main(argv=None):
     """python -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--db PATH] [--answers DIR]
     --save keeps the counts in data/roll_answers/scores/NAME.json; --compare shows what changed since a saved NAME."""
@@ -431,11 +437,21 @@ def _main(argv=None):
     p.add_argument("--items", action="store_true", help="list every answer missed and every row that is wrong")
     p.add_argument("--save", help="save the counts under this name")
     p.add_argument("--compare", help="compare with counts saved under this name")
+    p.add_argument("--check", help="like --compare, and exit with 1 when fewer rolls are found than in the saved counts (RUN_TESTS.bat)")
     p.add_argument("--db", default="data/localsessionkeeper.sqlite3")
     p.add_argument("--answers", default="data/roll_answers")
     a = p.parse_args(argv)
     res = score_all(".", a.db, a.answers, items=a.items)
     folder = os.path.join(a.answers, "scores")
+    worse = False
+    if a.check:   # v2.74
+        a.compare = a.check
+        try:
+            saved = json.load(open(os.path.join(folder, a.check + ".json"), encoding="utf-8"))
+            worse = worse_than(saved, res)
+        except OSError:
+            print(f"\nNo saved counts called '{a.check}' yet: run with --save {a.check} once.")
+            a.compare = None
     if a.compare:
         old = json.load(open(os.path.join(folder, a.compare + ".json"), encoding="utf-8"))
         print(f"\nChanges since '{a.compare}':")
@@ -452,6 +468,10 @@ def _main(argv=None):
         os.makedirs(folder, exist_ok=True)
         json.dump(res, open(os.path.join(folder, a.save + ".json"), "w", encoding="utf-8"), indent=1)
         print(f"\nSaved as '{a.save}' ({folder}).")
+    if a.check and a.compare:
+        print("\nRoll finder score: " + ("WORSE than the saved counts (fewer rolls found)." if worse else "not worse than the saved counts."))
+    if worse:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

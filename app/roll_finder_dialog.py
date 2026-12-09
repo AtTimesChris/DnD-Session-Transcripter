@@ -360,9 +360,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.ctx_table.cellPressed.connect(lambda *_: setattr(self, "_go_from", "ctx"))   # v2.57: Go to line uses it
         self.table.cellPressed.connect(lambda *_: setattr(self, "_go_from", "table"))   # v2.50.5: one speaker list at a time, made on click
         bl.addWidget(self.ctx_table, 1)
+        # v2.73: scrolling to the top or bottom of the lines brings in the next minute, so the list no longer stops
+        self.ctx_table.verticalScrollBar().valueChanged.connect(self._ctx_scrolled)
         crow = QGridLayout(); crow.setHorizontalSpacing(4); crow.setVerticalSpacing(4)   # v2.68: two rows of three, so the right side can be narrow
         earlier = QPushButton("◀ Earlier 30 s"); earlier.clicked.connect(lambda: self._extend_context(-30))
-        earlier.setToolTip("Show 30 more seconds before the roll (press again for more): to find the spell cast or what led to it.")
+        earlier.setToolTip("Show 30 more seconds before the roll (press again for more): to find the spell cast or what led to it. "
+                           "Scrolling to the top of the lines also brings in a minute more.")
         later = QPushButton("Later 30 s ▶"); later.clicked.connect(lambda: self._extend_context(30))
         later.setToolTip("Show 30 more seconds after the roll (press again for more): to find the result or the response.")
         self.play_on = QPushButton("▶ Play from here (30 s)"); self.play_on.clicked.connect(self._play_on)
@@ -1526,7 +1529,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "checked": bool(x.get("checked")),
                          # v2.70: the d20 face said ("17 plus 5": 17), for the luck figures
                          "die": ((r or {}).get("die") or (r or {}).get("nat")) if (r or {}).get("kind") == "d20" else None,
-                         "die_sheet": _sheet_face(r, x.get("info"))})   # v2.72
+                         "die_sheet": _sheet_face(r, x.get("info")),   # v2.72
+                         "estimated": bool((r or {}).get("estimated"))})   # v2.73: healing not said aloud
             if x["kind"] == "damage" and rows[-1]["damage"] is not None and last_damage.get((e["start"], x["character"] or x["player"])) != x["key"]:
                 rows[-1]["kind"] = "damage_repeat"   # an earlier figure for the same roll: shown, not added up
             if x.get("repeat") and not x["dm_attack"]:   # v2.55: the same roll is counted on another row
@@ -2146,7 +2150,36 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 taken.append(float(e["start"]))
         dm = {s.get("speaker_id") for s in getattr(self, "segments", []) if s.get("speaker_id") and self.ctx.role(s["speaker_id"]) == "DM"}
         dismissed = {k for (k, f), v in self.ctx.overrides().items() if f == "possible_dismissed" and v}
-        return possible_rolls(getattr(self, "segments", []), taken, dm, dismissed)
+        # v2.74: also by line. A roll you added starts 0.3 s into its line, so its line was still offered after adding it.
+        used_ids = {x.get("edit_id") for x in getattr(self, "all_rows", []) if x.get("edit_id")}
+        for e in getattr(self, "events", []):
+            used_ids |= {r.get("edit_id") for r in e.get("results", []) if r.get("edit_id")}
+        by_id = {s.get("_edit_id"): s for s in getattr(self, "segments", [])}
+        taken += [float(by_id[i]["start"]) for i in used_ids if i in by_id]
+        out = possible_rolls(getattr(self, "segments", []), taken, dm, dismissed)
+        # v2.73: healing whose amount was never said (an item eaten, its die rolled silently), with an estimate
+        from .possible_rolls import key_of
+        from .unsaid_healing import unsaid_healing
+        said = [float(x["start"]) for x in getattr(self, "all_rows", []) if x["type"] == "roll" and x["kind"] == "healing"]
+        used = {round(float(t), 1) for t in taken}
+        extra = []
+        for c in unsaid_healing(getattr(self, "segments", []), dm, said):
+            key = key_of(c)
+            if key in dismissed or round(c["start"], 1) in used:
+                continue
+            c = dict(c, key=key, number=c["estimate"], probably="Healing", unsaid=True, score=9.0)
+            try:   # v2.74: worked out from the damage they took before it, when the rows give a number the die can give
+                from .unsaid_healing import tracked_amount
+                who = (self.ctx.lookup(c["speaker_id"]) or ("",))[0] if c.get("speaker_id") else ""
+                amount, how = tracked_amount(c, self.log_rows(), who)
+                c["how"] = how
+                if amount is not None:
+                    c["number"] = c["estimate"] = amount
+                    c["why"] += "; worked out from damage taken"
+            except Exception:
+                pass
+            extra.append(c)
+        return extra + [c for c in out if c["key"] not in {e["key"] for e in extra}]
 
     def _possible_rolls(self):
         open_one = getattr(self, "_possible_win", None)
@@ -2164,7 +2197,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if seg is None:
             from .notices import notify
             notify("That line is no longer in the transcript.", self); return
-        self._add_roll(seg)
+        # v2.73: Add roll opens with what the roll is believed to be, its number and the line's speaker
+        who = ""
+        if cand.get("speaker_id"):
+            try:   # the speaker's character when they have one (stats are per character), else their name
+                who = (self.ctx.lookup(cand["speaker_id"]) or ("",))[0] or ""
+            except Exception:
+                who = ""
+            who = who or self.ctx.who(cand["speaker_id"])
+        guess = {k: v for k, v in (("check", cand.get("probably")), ("total", cand.get("number")), ("who", who)) if v}
+        if cand.get("unsaid"):
+            from .unsaid_healing import note_for
+            guess.update(estimated=True, target=guess.get("who", ""), used=cand.get("item", ""),
+                         note=note_for(cand, lambda t: self.fmt_time(float(t))[:8]))
+        self._add_roll(seg, guess=guess)
 
     def _dismiss_possible(self, cand):
         self._set_choice(cand["key"], "possible_dismissed", "1")
@@ -2558,12 +2604,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
             a["note"] = mine
         return a
 
-    def _add_roll(self, seg, selected=None, key=None, edit_row=None):
+    def _add_roll(self, seg, selected=None, key=None, edit_row=None, guess=None):
         """v2.46: a roll the finder missed, added at this line. v2.63: the whole roll in one window; a row the finder already
         has on the line fills the window and can be filled in, replaced or kept beside yours; key: edit a roll you added.
         v2.63.1: edit_row: edit a roll the finder found (saved as its rows' choices); the window no longer blocks the
         editor (opened with show(); a stand-in without show() is still run with exec())."""
-        from .manual_roll import assign_selected, lines_near
+        from .manual_roll import assign_selected, chosen_line_ids, lines_for_window
         existing = dict(getattr(self, "_added", {}).get(key) or {}) if key else {}
         pre = assign_selected(selected) if selected else {}
         found, title = None, None
@@ -2576,6 +2622,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             found = self._found_row_at(roll_id)
             if found is not None and not existing:
                 existing = self._prefill_from(found)
+        if guess and not existing:
+            existing = dict(guess)   # v2.73: from Possible rolls
         anchor_t = float(existing.get("start", seg["start"]))
         if key:
             existing["_editing"] = True
@@ -2586,14 +2634,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
         except Exception:
             pass
         dlg = AddRollDialog(self.ctx.people(), seg.get("text", ""), self.fmt_time(float(seg["start"]))[:8], self,
-                            lines=lines_near(self.segments, anchor_t), anchor_id=roll_id, targets=targets,
+                            lines=lines_for_window(self.segments, anchor_t, chosen_line_ids(existing, pre)),
+                            anchor_id=roll_id, targets=targets,
                             attacks=self._attacks_before(anchor_t), custom_types=custom, existing=existing, preselect=pre,
                             fmt_time=self.fmt_time, who_of=self.ctx.who,
                             editor_line=self._editor_seg if hasattr(self.ctx, "editor_line") else None,
                             lines_fn=self._lines_now, ac_for=self._ac_for, title=title)
 
+        try:
+            opened = dlg.values()   # v2.73: as the window opened, to tell what you set or changed
+        except Exception:
+            opened = None
+
         def done():
-            self._save_roll(dlg.values(), seg, key, existing, found, custom, editing_found=edit_row is not None)
+            self._save_roll(dlg.values(), seg, key, existing, found, custom, editing_found=edit_row is not None, opened=opened)
         if isinstance(dlg, QDialog):
             dlg.setModal(False)
             dlg.setAttribute(Qt.WA_DeleteOnClose)
@@ -2604,10 +2658,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if dlg.exec() == QDialog.Accepted:
             done()
 
-    def _save_roll(self, a, seg, key, existing, found, custom, editing_found=False):
-        """v2.63.1: what the Add roll / Edit roll window saves (after OK)."""
+    def _save_roll(self, a, seg, key, existing, found, custom, editing_found=False, opened=None):
+        """v2.63.1: what the Add roll / Edit roll window saves (after OK). v2.73: when the window holds something a row
+        the finder found cannot keep (a natural 1 on a roll whose number was never said, a DC, another "Roll said on"
+        line), the roll is saved as your own and the finder's row is set to Ignore, instead of dropping those values."""
         import json
-        from .manual_roll import type_names
+        from .manual_roll import type_names, unkept_fields
+        extra = unkept_fields(a, opened if opened is not None else existing) if found is not None and not key else []
         from . import roll_finder as rf_mod
         rseg = next((s for s in self.segments if s.get("_edit_id") == (a.get("lines") or {}).get("roll")), None) or seg
         if key:
@@ -2625,7 +2682,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if found is not None and not key:
             r = found.get("result") or {}
             same = a.get("total") is None or a.get("total") in (r.get("total"), damage_total(r))
-            choice = "fill" if (editing_found and same) else self._ask_found(found, a)
+            if not r and a.get("total") is not None:
+                extra = ["Number"] + extra   # the finder's row has no number to hold yours
+            if editing_found and (extra or not same):
+                choice = "replace"
+                from .notices import notify
+                notify("Saved as your own roll, so that " + ", ".join(extra or ["Number"]) + " is kept. The finder's row "
+                       "it came from is set to Ignore (Your changes… can undo both).", self)
+            else:
+                choice = "fill" if (editing_found and same) else (self._ask_found(found, a, extra) if extra else self._ask_found(found, a))
             if choice is None:
                 return
             if choice == "fill":
@@ -2644,17 +2709,18 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._reload()
         self.select_line(a.get("edit_id"))
 
-    def _ask_found(self, found, a):
+    def _ask_found(self, found, a, extra=()):
         """v2.63: the finder already has a row on this line: fill it in, replace it, or add yours beside it. -> choice or None."""
         r = found.get("result") or {}
         said = read_as(r) if r else "no number"
-        same = a.get("total") is None or a.get("total") in (r.get("total"), damage_total(r))
+        same = (a.get("total") is None or a.get("total") in (r.get("total"), damage_total(r))) and not extra
         box = QMessageBox(self)
         box.setWindowTitle("Already found on this line")
         box.setText(f"The roll finder already has a row on this line: {check_label(found['check'])}, {said}, "
                     f"{found.get('character') or found.get('player') or 'no one'}.")
         box.setInformativeText(("Fill in that row: your choices go on it (no second row). " if same else
-                                "Its number differs from yours, so it cannot just be filled in. ")
+                                (", ".join(extra) + " cannot be kept on that row, so it cannot just be filled in. " if extra else
+                                 "Its number differs from yours, so it cannot just be filled in. "))
                                + "Replace it: that row is set to Ignore and yours is added. Add beside it: both are kept.")
         fill = box.addButton("Fill in that row", QMessageBox.AcceptRole) if same else None
         rep = box.addButton("Replace it", QMessageBox.DestructiveRole)
@@ -3174,6 +3240,44 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._ctx_after += seconds
         self._show_context(self.table.currentRow(), keep=True)
 
+    CTX_MORE = 60   # seconds brought in when the lines list is scrolled to an end
+
+    def _ctx_scrolled(self, value):
+        """v2.73: at the top or bottom of the lines list, show a minute more that way and keep your place. Not while
+        you have corrections waiting for Apply (bringing lines in rebuilds the list)."""
+        bar = self.ctx_table.verticalScrollBar()
+        lines = getattr(self, "ctx_lines", [])
+        if getattr(self, "_ctx_busy", False) or not lines or bar.maximum() <= 0:
+            return
+        if getattr(self, "_edits", None) or getattr(self, "_speaker_edits", None):
+            return
+        up = value <= bar.minimum()
+        if not up and value < bar.maximum():
+            return
+        segs = getattr(self, "segments", [])
+        if not segs:
+            return
+        if up and float(lines[0]["start"]) <= float(segs[0]["start"]):
+            return   # already at the start of the transcript
+        if not up and float(lines[-1]["start"]) >= float(segs[-1]["start"]):
+            return
+        keep_id = lines[0].get("_edit_id") if up else None
+        if up:
+            self._ctx_before += self.CTX_MORE
+        else:
+            self._ctx_after += self.CTX_MORE
+        self._ctx_busy = True
+        try:
+            self._show_context(self.table.currentRow(), keep=True)
+            if up:
+                row = next((r for r, s in enumerate(self.ctx_lines) if s.get("_edit_id") == keep_id), 0)
+                if self.ctx_table.item(row, 0) is not None:
+                    self.ctx_table.scrollToItem(self.ctx_table.item(row, 0), QAbstractItemView.PositionAtTop)
+            else:
+                bar.setValue(value)
+        finally:
+            self._ctx_busy = False
+
     def _show_context(self, i, keep=False):
         self._show_details(i)   # v2.67
         if not keep:
@@ -3532,11 +3636,15 @@ class PossibleRollsDialog(QDialog):
                        "not take as a roll. Nothing is added by itself. A: add it in Add roll (Who = the line's speaker). "
                        "D: dismiss it (remembered). Space or ▶ plays the line.")
         intro.setWordWrap(True); tone(intro, "dim"); lay.addWidget(intro)
-        self.table = QTableWidget(0, 5); self.table.setHorizontalHeaderLabels(["Time", "Who", "Number", "Line", "Why"])
+        # v2.73: Probably = the roll it is believed to be (from the ask or attack before it); Add roll opens with it
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Time", "Who", "Number", "Probably", "Line", "Why"])
         h = self.table.horizontalHeader()
-        for c in (0, 1, 2):
+        for c in (0, 1, 2, 3):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(3, QHeaderView.Stretch); h.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(4, QHeaderView.Stretch); h.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.table.horizontalHeaderItem(3).setToolTip("The roll this number is believed to be. — when nothing says. "
+                                                      "Add roll opens with it chosen; change it there if it is wrong.")
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         lay.addWidget(self.table, 1)
@@ -3563,10 +3671,14 @@ class PossibleRollsDialog(QDialog):
         grey = QColor("#8b949e")
         for i, c in enumerate(self.items):
             who = self.finder.ctx.who(c["speaker_id"]) if c["speaker_id"] else ""
-            vals = [self.finder.fmt_time(c["start"])[:8], who + (" ✓" if c["reviewed"] else ""), str(c["number"]), c["text"], c["why"]]
+            vals = [self.finder.fmt_time(c["start"])[:8], who + (" ✓" if c["reviewed"] else ""),
+                    (f"≈ {c['number']}" if c.get("unsaid") else str(c["number"])),
+                    c.get("probably") or "—", c["text"], c["why"]]
             for k, v in enumerate(vals):
                 it = QTableWidgetItem(v); it.setForeground(grey); self.table.setItem(i, k, it)
             self.table.item(i, 1).setToolTip("✓ = the line's speaker is ticked Reviewed" if c["reviewed"] else "")
+            if c.get("trigger_text"):
+                self.table.item(i, 5).setToolTip(f"{self.finder.fmt_time(c['trigger_start'])[:8]}  {c['trigger_text']}")
         self.table.resizeRowsToContents()
         if self.items:
             self.table.selectRow(min(max(keep, 0), len(self.items) - 1))
@@ -3600,7 +3712,35 @@ SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("un
                 ("damage_taken", "Damage\ntaken"), ("attacked", "Attacked\nby DM"), ("hit_by_dm", "Hit\nby DM"),
                 ("missed_by_dm", "DM\nmissed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage"),
                 ("kills", "Kills"), ("downs", "Went\ndown"), ("deaths", "Died"), ("healing_done", "Healing\ndone"),
-                ("healing_received", "Healing\nreceived")]   # v2.53, v2.58, v2.72
+                ("healing_received", "Healing\nreceived"), ("healing_est", "Healing done\n(estimated)"),
+                ("healing_est_received", "Healing received\n(estimated)")]   # v2.53, v2.58, v2.72, v2.73
+
+
+# v2.73: the Stats tab was one very wide table. "Show" picks a group of columns; all-zero columns can be hidden.
+STAT_VIEWS = [("Everything", None),
+              ("Rolls", ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "advantage", "disadvantage", "no_roll")),
+              ("Attacks and damage", ("attacks", "hits", "misses", "damage_dealt", "damage_rolls_no_total", "kills")),
+              ("Being attacked", ("damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "downs", "deaths")),
+              ("Healing", ("healing_done", "healing_received", "healing_est", "healing_est_received"))]
+
+
+def stat_columns(stats, view="Everything", hide_zero=False):
+    """The summary columns to show: [(key, label)] for a Show choice, without the all-zero ones when hide_zero."""
+    keys = dict(STAT_VIEWS).get(view)
+    cols = [(k, label) for k, label in SUMMARY_COLS if keys is None or k in keys]
+    if hide_zero:
+        cols = [(k, label) for k, label in cols if any(int(s.get(k, 0) or 0) for s in stats.values())]
+    return cols
+
+
+def wrap_list(lst):
+    """v2.73: a list whose long lines wrap to the window's width (word wrap alone does nothing while the list can
+    scroll sideways)."""
+    from PySide6.QtWidgets import QListView
+    lst.setWordWrap(True); lst.setResizeMode(QListView.Adjust)
+    lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); lst.setTextElideMode(Qt.ElideNone)
+    lst.setUniformItemSizes(False)
+    return lst
 
 
 def summary_label(label):
@@ -3648,24 +3788,37 @@ class SessionSummaryDialog(QDialog):
         self.unticked.setChecked(str(get_value("summary/unticked", "false")).lower() == "true")
         self.unticked.toggled.connect(lambda on: (set_value("summary/unticked", "true" if on else "false"), self._fill_awards(), self._fill_luck()))
         moments = notable_moments(self.rows)
-        table = QTableWidget(len(stats), len(SUMMARY_COLS) + 1)
-        table.setHorizontalHeaderLabels(["Character"] + [label for _k, label in SUMMARY_COLS])
+        table = QTableWidget(0, 0)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.cellDoubleClicked.connect(lambda r, c: self._details(table, r, c))
-        self.table = table
-        for r, (who, s) in enumerate(sorted(stats.items(), key=lambda kv: kv[0].casefold())):
-            item = QTableWidgetItem(self.dm_label if who == DM_ROW else who)
-            item.setData(Qt.UserRole, who)
-            table.setItem(r, 0, item)
-            for c, (k, _label) in enumerate(SUMMARY_COLS, 1):
-                table.setItem(r, c, QTableWidgetItem(str(s.get(k, 0))))
-        self._tab("Stats").addWidget(table, 1)
+        self.table, self.stats = table, stats
+        # v2.73: Show (a group of columns), characters down or across, and all-zero columns hidden; each remembered
+        self.stat_view = QComboBox()
+        for name, _keys in STAT_VIEWS:
+            self.stat_view.addItem(name)
+        self.stat_view.setToolTip("Which numbers to show. Everything is the whole table.")
+        self.stat_across = QCheckBox("Characters across the top")
+        self.stat_across.setToolTip("One column per character and one line per number: narrow, and easier to compare people.")
+        self.stat_zero = QCheckBox("Hide numbers that are 0 for everyone")
+        self.stat_view.setCurrentIndex(max(0, self.stat_view.findText(str(get_value("summary/stat_view", "Everything")))))
+        self.stat_across.setChecked(str(get_value("summary/stat_across", "false")).lower() == "true")
+        self.stat_zero.setChecked(str(get_value("summary/stat_zero", "true")).lower() == "true")
+        from .flow_layout import FlowLayout
+        srow = FlowLayout(spacing=6)
+        show_label = QLabel("Show")
+        for w in (show_label, self.stat_view, self.stat_across, self.stat_zero):
+            srow.addWidget(w)
+        stats_tab = self._tab("Stats"); stats_tab.addLayout(srow); stats_tab.addWidget(table, 1)
+        self._fill_stats()
+        self.stat_view.currentTextChanged.connect(lambda v: (set_value("summary/stat_view", v), self._fill_stats()))
+        self.stat_across.toggled.connect(lambda on: (set_value("summary/stat_across", "true" if on else "false"), self._fill_stats()))
+        self.stat_zero.toggled.connect(lambda on: (set_value("summary/stat_zero", "true" if on else "false"), self._fill_stats()))
         if moments:   # v2.46: the rare things worth remembering
             box = QGroupBox(f"Notable moments ({len(moments)})")
             bl = QVBoxLayout(box)
             from PySide6.QtWidgets import QListWidget
-            lst = QListWidget()
+            lst = wrap_list(QListWidget())   # v2.73: long lines wrap when the window is narrow
             for m in moments:
                 lst.addItem((f"{m['session']} · " if m.get("session") else "") + f"{self.fmt_time(float(m['start']))[:8]}  "
                             f"{self.dm_label if m['who'] == DM_ROW else m['who']}: {m['what']}")
@@ -3700,6 +3853,33 @@ class SessionSummaryDialog(QDialog):
         from .window_state import remember
         remember(self, "campaign_summary_v3" if title.startswith("Campaign") else "session_summary_v3")   # v2.72: tabs, a new size
 
+    def _fill_stats(self):
+        """v2.73: the Stats table for the Show choice, characters down the side or across the top."""
+        table = self.table
+        people = sorted(self.stats.items(), key=lambda kv: kv[0].casefold())
+        cols = stat_columns(self.stats, self.stat_view.currentText(), self.stat_zero.isChecked())
+        self._stat_people, self._stat_keys = [who for who, _s in people], cols
+        across = self._across = self.stat_across.isChecked()
+        name = lambda who: self.dm_label if who == DM_ROW else who
+        table.clear()
+        if across:
+            table.setRowCount(len(cols)); table.setColumnCount(len(people) + 1)
+            table.setHorizontalHeaderLabels(["Number"] + [name(who) for who, _s in people])
+            for r, (k, label) in enumerate(cols):
+                table.setItem(r, 0, QTableWidgetItem(summary_label(label)))
+                for c, (_who, s) in enumerate(people, 1):
+                    it = QTableWidgetItem(str(s.get(k, 0))); it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    table.setItem(r, c, it)
+        else:
+            table.setRowCount(len(people)); table.setColumnCount(len(cols) + 1)
+            table.setHorizontalHeaderLabels(["Character"] + [label for _k, label in cols])
+            for r, (who, s) in enumerate(people):
+                item = QTableWidgetItem(name(who)); item.setData(Qt.UserRole, who)
+                table.setItem(r, 0, item)
+                for c, (k, _label) in enumerate(cols, 1):
+                    table.setItem(r, c, QTableWidgetItem(str(s.get(k, 0))))
+        table.resizeColumnsToContents(); table.resizeRowsToContents()
+
     def _tab(self, title):
         """v2.72: a new tab; -> its layout."""
         w = QWidget(); lay = QVBoxLayout(w); lay.setContentsMargins(6, 6, 6, 6)
@@ -3733,7 +3913,7 @@ class SessionSummaryDialog(QDialog):
         from PySide6.QtWidgets import QListWidget, QApplication
         from .achievements import as_text
         self.awards_head = QLabel(); self.awards_head.setWordWrap(True)
-        lst = QListWidget(); lst.setWordWrap(True)
+        lst = wrap_list(QListWidget())
         self.awards, self.awards_list = [], lst
         if self.go:
             lst.setToolTip("Double-click an award with a time to go to that roll (this session's).")
@@ -3783,7 +3963,7 @@ class SessionSummaryDialog(QDialog):
                       "A die face that was said counts (“17 plus 5”); a bare total counts when the character's sheet has one "
                       "bonus for that roll, so the face can be worked out. Rolls with advantage or disadvantage are left out.")
         note.setWordWrap(True); tone(note, "dim")
-        lst = QListWidget(); lst.setWordWrap(True)
+        lst = wrap_list(QListWidget())
         self.luck, self.luck_list = [], lst
         layout.addWidget(note); layout.addWidget(lst, 1)
         self._fill_luck()
@@ -3888,8 +4068,12 @@ class SessionSummaryDialog(QDialog):
         """v2.44: the rolls behind one number."""
         if c < 1 or not self.rows:
             return
-        who, (key, label) = table.item(r, 0).data(Qt.UserRole), SUMMARY_COLS[c - 1]
-        shown_who = table.item(r, 0).text()
+        if getattr(self, "_across", False):   # v2.73: characters across the top
+            who, (key, label) = self._stat_people[c - 1], self._stat_keys[r]
+            shown_who = self.dm_label if who == DM_ROW else who
+        else:
+            who, (key, label) = table.item(r, 0).data(Qt.UserRole), self._stat_keys[c - 1]
+            shown_who = table.item(r, 0).text()
         found = stat_rows(self.rows, who, key)
         dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {summary_label(label)} ({len(found)})"); dlg.resize(1000, 420)
         lay = QVBoxLayout(dlg)
@@ -4185,6 +4369,10 @@ class AddRollDialog(QDialog):
         hf = QFormLayout(self.heal_box)
         self.healed = combo(True, [""] + list(people))
         hf.addRow("Healed", self.healed)
+        self.estimated = QCheckBox("Estimated: the amount was not said aloud")   # v2.73
+        self.estimated.setToolTip("Tick when the number is your estimate (a die rolled silently). The summary counts it "
+                                  "under Healing (estimated), apart from healing that was said.")
+        hf.addRow("", self.estimated)
         lay.addWidget(self.heal_box)
         self.loot_box = QGroupBox("Found")
         of = QFormLayout(self.loot_box)
@@ -4395,6 +4583,7 @@ class AddRollDialog(QDialog):
         self.note.setText(a.get("note") or "")
         if a.get("target"):
             self.target.setEditText(a["target"]); self.healed.setEditText(a["target"])
+        self.estimated.setChecked(bool(a.get("estimated")))
         self.used.setText(a.get("used") or "")
         pick(self.outcome, a.get("outcome") or ""); pick(self.check_outcome, a.get("outcome") or "")
         put(self.damage, a.get("damage")); pick(self.effect, a.get("effect") or "")
@@ -4512,6 +4701,7 @@ class AddRollDialog(QDialog):
             out["link_to"] = self.link.currentData()
         elif fam == "healing":
             out["target"] = self.healed.currentText().strip()
+            out["estimated"] = self.estimated.isChecked() or None
         if fam == "save":   # v2.65
             out.update(cause=self.cause.currentText().strip(), damage=val(self.save_damage), half=self.half.isChecked() or None)
             if out["check"] == "Concentration save" and val(self.dc) is None and out.get("damage") is not None:

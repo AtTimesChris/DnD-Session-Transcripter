@@ -23,7 +23,8 @@ SECTIONS = [("party", "Party"), ("quotes", "Quotes"), ("achievements", "Achievem
 _BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
 _STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
               ("hits", "Hits"), ("misses", "Misses"), ("damage_dealt", "Damage dealt"), ("damage_taken", "Damage taken"),
-              ("kills", "Kills"), ("downs", "Went down"), ("healing_done", "Healing done"), ("healing_received", "Healing received")]
+              ("kills", "Kills"), ("downs", "Went down"), ("healing_done", "Healing done"), ("healing_received", "Healing received"),
+              ("healing_est", "Healing (estimated)")]
 
 
 def _link(name, alias=""):
@@ -51,13 +52,13 @@ def party_lines(speaker_map):
     return out
 
 
-def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True):
+def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
     rows = list(roll_rows or ())
     out = {}
     party = party_lines(speaker_map)
     out["party"] = "\n".join(party) if party else "_Map the speakers to players in the transcript editor to list who played._"
-    out["quotes"] = "\n".join(quotes_markdown(list(quotes or ())).split("\n")[2:]).strip() or "_No quotes kept yet._"
+    out["quotes"] = "\n".join(quotes_markdown(list(quotes or ()), characters=characters).split("\n")[2:]).strip() or "_No quotes kept yet._"
     has_ticks = any("checked" in r for r in rows)
     awards = achievements(rows, seed=title, checked_only=checked_only) if has_ticks else []
     ticked, total = coverage(rows) if has_ticks else (0, 0)

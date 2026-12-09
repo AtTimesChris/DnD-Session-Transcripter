@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.72
+# Local SessionKeeper — v2.74
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.72 (current)
+## v2.74 (current)
+
+Fixes from the v2.73 tests (Add roll lines far from the roll, Possible rolls, speaker identification on Session 4), Tab between lines in the editor, remembered initials, notes that stay until clicked, the log cut by size, and the roll finder scored by RUN_TESTS.
+
+## v2.73
+
+A transcription is no longer stopped by a checkpoint file Windows would not replace, and failures say why. Edit roll keeps everything you enter. Possible rolls says what each roll probably is and offers healing that was never said aloud as an estimate, counted apart. The Session summary's Stats can be shown in parts or with characters across the top. Quotes are credited to the character or the player, transcript notes take the session title, and Queue → Free disk space… clears the app's listening copies.
+
+## v2.72
 
 The Session summary is in tabs and no longer blocks other windows; more awards; who was healed is tracked. Quotes can be several lines and are suggested by kind. The editor and roll finder go much narrower, and scrolling no longer stalls. The Obsidian export writes a session note whose generated parts refresh while your own writing stays.
 

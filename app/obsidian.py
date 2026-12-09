@@ -167,24 +167,53 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
     results = []
     for it in items:
         title = it.get("title") or Path(it["recording_name"]).stem
-        transcript = safe_folder_name(Path(it["recording_name"]).stem) + " - transcript"
-        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript)
+        transcript = it.get("transcript_name") or (safe_folder_name(Path(it["recording_name"]).stem) + " - transcript")
+        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript,
+                                  characters=it.get("characters"))
         path, status = write_session_note(folder / (safe_folder_name(title) + ".md"), title, campaign["name"], it.get("played_on") or "", sections)
         logger.info("Obsidian session note %s: %s", status, path)
         results.append((it["recording_name"], path, status))
     return results
 
 
-def export_session_transcripts(campaign, items, vault_path, root_folder, logger):
+def transcript_note_names(recording_name, title=""):
+    """v2.73: (new name, old name) of a recording's transcript note: named after the session title from the main list
+    when there is one ("Witchlight 7 - transcript.md"), and the old file-name-based name it had before."""
+    old = safe_folder_name(Path(recording_name).stem) + " - transcript.md"
+    new = (safe_folder_name(title) + " - transcript.md") if str(title or "").strip() else old
+    return new, old
+
+
+def pending_transcript_renames(campaign, items, vault_path, root_folder, titles=None):
+    """v2.73: the transcript notes still under their old file-name-based name that would take the session title:
+    [(old path, new path)]. Only where the old note exists and nothing is at the new name yet."""
+    folder = campaign_folder(vault_path, root_folder, campaign) / "Transcripts"
+    out = []
+    for recording_name, *_rest in items:
+        new, old = transcript_note_names(recording_name, (titles or {}).get(recording_name, ""))
+        if new != old and (folder / old).exists() and not (folder / new).exists():
+            out.append((folder / old, folder / new))
+    return out
+
+
+def export_session_transcripts(campaign, items, vault_path, root_folder, logger, titles=None, rename_old=False):
     """items: iterable of (recording_name, run_row, segments, speaker_map). Returns a list of
-    (recording_name, path, status)."""
+    (recording_name, path, status). v2.73: titles {recording_name: session title}: notes are named after the title.
+    A note already exported under its old name is renamed only when rename_old is True (you said yes); otherwise it
+    keeps its old name and is written there."""
     folder = campaign_folder(vault_path, root_folder, campaign) / "Transcripts"
     results = []
     for recording_name, run, segments, speaker_map in items:
         if not segments:
             results.append((recording_name, None, "no-transcript"))
             continue
-        name = safe_folder_name(Path(recording_name).stem) + " - transcript.md"
+        name, old = transcript_note_names(recording_name, (titles or {}).get(recording_name, ""))
+        if name != old and (folder / old).exists() and not (folder / name).exists():
+            if rename_old:
+                (folder / old).rename(folder / name)
+                logger.info("Obsidian transcript renamed to the session title: %s -> %s", old, name)
+            else:
+                name = old
         path, status = write_transcript_note(folder / name, build_transcript_note(campaign, recording_name, run, segments, speaker_map))
         logger.info("Obsidian transcript %s: %s", status, path)
         results.append((recording_name, path, status))

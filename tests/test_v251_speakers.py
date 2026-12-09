@@ -155,6 +155,10 @@ def test_an_ambiguous_initial_is_asked_once_and_cancel_changes_nothing(app, tmp_
         assert unknown == [] and len(asked) == 1 and asked[0][1] == ["Jo (Brindle Ashfoot)", "Jem (Kestrel)"]
         assert [sids for _e, _p, sids in plan] == [["SPEAKER_02", "SPEAKER_03"], ["SPEAKER_02", "SPEAKER_02"]]
         monkeypatch.setattr(te.QInputDialog, "getItem", lambda *a: ("", False))
+        # v2.74: the answer is remembered, so {J} is not asked again...
+        plan, _unknown = ed._markup_plan([("a", "{J} One | {S} Two")])
+        assert [sids for _e, _p, sids in plan] == [["SPEAKER_02", "SPEAKER_03"]]
+        ed.forget_initials()   # ...until it is forgotten; then Cancel changes nothing, as before
         assert ed._markup_plan([("a", "{J} One | {S} Two")]) == (None, [])
     finally:
         _close(ed)

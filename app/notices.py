@@ -2,7 +2,8 @@
 
 Each working window gets a bar with attach(window). notify(text, origin) shows the note in every open window's bar,
 so you see it in whichever window you are working in. In the other windows it starts with the name of the window it
-came from ("Editor: Select a segment first."). It stays for 12 seconds; click a bar to hide it sooner.
+came from ("Editor: Select a segment first."). v2.74: it stays until you click it (or the next note replaces it);
+View → "Notes stay until clicked" off brings back the 12 seconds.
 Nothing runs between notes: no timers or checks while you work.
 """
 import weakref
@@ -13,7 +14,30 @@ from PySide6.QtWidgets import QLabel, QMainWindow
 from .theme import tone
 
 SHOW_MS = 12000
+STAY_KEY = "notices/stay"
 _windows = weakref.WeakSet()
+
+
+def stay():
+    """v2.74: do notes stay until clicked? (View menu; on unless you turned it off.)"""
+    try:
+        from .window_state import get_value
+        return str(get_value(STAY_KEY, "true")).lower() != "false"
+    except Exception:
+        return True
+
+
+def set_stay(on):
+    from .window_state import set_value
+    set_value(STAY_KEY, "true" if on else "false")
+    if not on:
+        for window in list(_windows):
+            bar = bar_of(window)
+            try:
+                if bar is not None and bar.isVisible():
+                    bar._timer.start(SHOW_MS)
+            except RuntimeError:
+                _windows.discard(window)
 
 
 def _name(window):
@@ -29,7 +53,8 @@ def attach(window):
     layout = window.centralWidget().layout() if isinstance(window, QMainWindow) and window.centralWidget() else window.layout()
     if layout is None: return None
     bar = tone(QLabel(""), "notice"); bar.setWordWrap(True); bar.hide()
-    bar.setToolTip("Click to hide"); bar.mousePressEvent = lambda _e: bar.hide()
+    bar.setToolTip("Click to hide (it stays until you do; View → Notes stay until clicked)")
+    bar.mousePressEvent = lambda _e: bar.hide()
     timer = QTimer(bar); timer.setSingleShot(True); timer.timeout.connect(bar.hide)
     bar._timer = timer
     layout.addWidget(bar)
@@ -51,6 +76,10 @@ def notify(text, origin=None, ms=SHOW_MS):
         try:
             if window is not origin and not window.isVisible(): continue
             bar.setText(text if window is origin or origin is None else f"{_name(origin)}: {text}")
-            bar.show(); bar._timer.start(ms)
+            bar.show()
+            if stay():
+                bar._timer.stop(); bar._timer.setInterval(ms)   # stays until clicked or replaced
+            else:
+                bar._timer.start(ms)
         except RuntimeError:   # the window was closed and Qt already deleted it
             _windows.discard(window)

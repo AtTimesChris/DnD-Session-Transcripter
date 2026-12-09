@@ -396,6 +396,9 @@ class Database:
             self.conn.execute("ALTER TABLE reference_sources ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
         if "use_level" not in ref_cols:   # v2.47: Campaign book / Rules / Other / Off ('' = the default)
             self.conn.execute("ALTER TABLE reference_sources ADD COLUMN use_level TEXT NOT NULL DEFAULT ''")
+        quote_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(quotes)")}
+        if quote_cols and "said_as" not in quote_cols:   # v2.73: 'character' / 'table' ('' = not chosen: guessed)
+            self.conn.execute("ALTER TABLE quotes ADD COLUMN said_as TEXT NOT NULL DEFAULT ''")
         dict_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(campaign_dictionary)")}
         # v2.36: also_known_as = other real names of the same entry (Creeping Lyn for Endelyn Moongrave). The old
         # aliases column keeps its data and meaning: wrong spellings that should become the canonical name.
@@ -1170,7 +1173,7 @@ class Database:
         text, note, created_at}]."""
         return [{"id": r["id"], "run_id": r["run_id"], "edit_id": r["edit_id"], "start": r["start_time"], "end": r["end_time"],
                  "speaker_id": r["speaker_id"], "speaker_name": r["speaker_name"], "text": r["quote_text"], "note": r["note"],
-                 "created_at": r["created_at"]}
+                 "created_at": r["created_at"], "said_as": r["said_as"] if "said_as" in r.keys() else ""}
                 for r in self.conn.execute("SELECT * FROM quotes WHERE recording_id=? ORDER BY start_time, created_at", (recording_id,))]
 
     def add_quote(self, recording_id, run_id, edit_id, start, end, speaker_id, speaker_name, text, note=""):
@@ -1196,6 +1199,11 @@ class Database:
         with self.conn:
             self.conn.execute("UPDATE quotes SET quote_text=?, start_time=?, end_time=?, speaker_name=?, speaker_id=? WHERE id=?",
                               (str(text), float(start or 0), float(end or 0), str(speaker_name or ""), str(speaker_id or ""), quote_id))
+
+    def set_quote_said_as(self, quote_id, value):
+        """v2.73: 'character' or 'table' ('' goes back to the guess)."""
+        with self.conn:
+            self.conn.execute("UPDATE quotes SET said_as=? WHERE id=?", (str(value or ""), quote_id))
 
     def set_quote_note(self, quote_id, note):
         with self.conn:

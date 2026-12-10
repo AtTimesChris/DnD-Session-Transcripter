@@ -571,14 +571,22 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
     events, current = [], None
     declared = None   # v2.46: (time, speaker, text) of "I attack the wolf"
     last_heal = None   # v2.58: (time, amount) of the last healing said
+    turn = None   # v2.79: (time, speaker) of the player the DM just handed the turn to
     for i, seg in enumerate(ordered):
         text = str(seg.get("text") or "")
         speaker = seg.get("speaker_id", "")
         t = float(seg["start"])
-        if speaker not in dm and _DECLARE.search(text) and not read_results(text):
-            declared = (t, speaker, text.strip())
+        if speaker not in dm and (_DECLARE.search(text) or _COMBAT_WORDS.search(text)) and not read_results(text):
+            declared = (t, speaker, text.strip())   # v2.79: "I use my bonus action…" counts as saying what you do
+        if dm and speaker in dm and _TURN_GIVEN.search(text):
+            nxt = next((s for s in ordered[i + 1:i + 4] if float(s["start"]) - t <= 10
+                        and s.get("speaker_id", "") and s.get("speaker_id", "") not in dm), None)
+            turn = (t, nxt.get("speaker_id", "")) if nxt else None
         pending = current and current.get("_pending")
         in_window = current is not None and (t - current["start"] <= window or bool(pending and t - pending["t"] <= late_total))
+        if (in_window and turn and turn[0] > current["start"] and turn[1] == speaker and current["results"]
+                and not pending and speaker != current.get("asked_by")):
+            in_window = False   # v2.79: the DM gave someone the turn after this roll had its number: a new roll
         if (in_window and declared and declared[1] == speaker and t - declared[0] <= 15 and speaker not in dm
                 and current["asked_by"] != speaker and not (pending and pending["speaker"] == speaker and pending["t"] > declared[0])
                 and any(r["kind"] == "d20" and r["total"] is not None for r in read_results(text))):
@@ -616,6 +624,12 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
             if plain:   # v2.46: "I attack the wolf." … "So, that's a 13."
                 check = ("attack", None); unasked = True
+        turn_guess = False
+        if (not check and not in_window and turn and turn[1] == speaker and 0 < t - turn[0] <= 90 and speaker not in dm
+                and _BARE_NUMBER.fullmatch(text.strip()) and not counting(text)):
+            plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 30]
+            if plain:   # v2.79: "Robin, you're up." … "Seventeen.": a number on its own in your turn, likely an attack
+                check = ("attack", None); unasked = True; turn_guess = True
         if not check and not in_window and speaker not in dm and _SELF_HIT.search(text) and not counting(text):
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
             if plain:   # v2.58: "I don't think I hit, because that is a 16."
@@ -676,6 +690,12 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                            "unasked": unasked, "_asked_roll": None}
                 if opposed:
                     current["opposed"] = opposed
+                if turn_guess:
+                    current["turn_guess"] = True
+                if speaker in dm and check[0] in ("save", "skill", "check"):
+                    npc = npc_roller(text)
+                    if npc:   # v2.79: "The goblin makes a Dexterity save": the DM's roll for a creature
+                        current["npc"] = npc
                 if check[0] == "dm_attack":
                     if speaker not in dm:
                         current["target_sid"] = speaker      # "does it get my AC?"
@@ -892,6 +912,43 @@ _LEAD = re.compile(r"\b(?:attack|attacks|hit|hits|roll|rolls|rolling|damage|swin
 # v2.46: a player saying what they attack ("I attack the wolf"): the number they say next is that attack
 _DECLARE = re.compile(r"\b(?:take a swing|swing at|swings? at|attack(?:ing)?|go(?:ing)? for (?:the|him|her|it|them)|shoot(?:ing)?|"
                       r"stab(?:bing)?|slash(?:ing)?|hit (?:it|him|her|them|one|that \w+|this \w+|the \w+) with|smit(?:e|ing))\b", re.I)
+# v2.79: combat action words: evidence that a fight is on and that a number after them is an attack
+_COMBAT_WORDS = re.compile(r"\b(?:bonus action|action surge|(?:I'?ll |I )?dash(?:ing)?|disengag(?:e|ing)|"
+                           r"opportunity attack|attack of opportunity|sneak attack|hunter'?s mark|divine smite|extra attack|"
+                           r"(?:use|using) my (?:action|reaction)|end (?:of )?my turn|my movement)\b", re.I)
+# v2.79: the DM handing the turn on, names not needed: "you're up", "your turn", "what do you do?"
+_TURN_GIVEN = re.compile(r"\b(?:you'?re up|you are up|(?:it'?s )?your (?:turn|go)|what do you (?:want to )?do\b\??)", re.I)
+_NPC_ROLL = re.compile(
+    r"\b(?:the\s+(?P<c>(?!party\b|group\b|dc\b)[a-z]+(?:\s+(?!makes?\b|rolls?\b|gets?\b|got\b|has\b|needs\b|is\b|fails?\b|"
+    r"succeeds?\b|passe[sd]\b)[a-z]+)?)|(?P<p>it|its|it'?s))\s+(?:makes?|rolls?|gets?|got|has to make|needs to make|"
+    r"is going to make|is making|fails?|failed|succeeds?|succeeded|passe[sd]|'?s going to make)\b[^.?!]{0,40}?"
+    r"\b(?:sav(?:e|ing)|check|throw|perception|stealth|athletics|acrobatics|insight|investigation)", re.I)
+
+
+def npc_roller(text):
+    """v2.79: the creature the DM rolls a save or check for ("The goblin makes a Dexterity save" -> 'goblin'; "It
+    fails its Wisdom save" -> 'it'), or ''. Only 'the <creature>' and 'it': "he" / "she" may be a character."""
+    m = _NPC_ROLL.search(str(text or ""))
+    if not m:
+        return ""
+    return (m.group("c") or "it").strip().lower() if m.group("c") else "it"
+
+
+def fight_starts(events, segments=(), gap=300.0):
+    """v2.79: when fights start: each initiative asked, and also (fights that start without initiative) the first
+    attack, DM attack or damage - or a combat action word ("bonus action", "dash") - after `gap` seconds without any.
+    -> sorted list of times."""
+    inits = {float(e["start"]) for e in events if (e.get("check") or [None])[0] == "initiative"}
+    hits = sorted([float(e["start"]) for e in events if (e.get("check") or [None])[0] in ("attack", "spell_attack", "dm_attack", "damage")]
+                  + [float(s["start"]) for s in segments or () if _COMBAT_WORDS.search(str(s.get("text") or ""))])
+    out, last = set(inits), None
+    for h in hits:
+        if (last is None or h - last > gap) and not any(0 <= h - i <= gap for i in inits):
+            out.add(h)
+        last = h
+    return sorted(out)
+
+
 # v2.58: a player saying their own number hits or misses: "I don't think I hit, because that is a 16."
 _SELF_HIT = re.compile(r"\bI (?:don'?t think I |think I |probably |might |might not |didn'?t |don'?t )?(?:hit|miss)\b", re.I)
 # v2.58: a player answering the DM's bare number: "It hits." "That meets…" "Does that hit me?"
@@ -1813,9 +1870,10 @@ def combat_effect(text, side):
 
 def fight_span(events, t, quiet=900.0):
     """v2.53: (start, end) of the fight a row at time t is in: from the last initiative asked at or before t (else the
-    first roll after a quiet stretch of `quiet` seconds) to the next initiative or the next quiet stretch."""
+    first roll after a quiet stretch of `quiet` seconds) to the next initiative or the next quiet stretch.
+    v2.79: a fight that started without initiative (first attack after 5 minutes without one) starts there too."""
     starts = sorted(float(e["start"]) for e in events)
-    inits = sorted(float(e["start"]) for e in events if (e.get("check") or [None])[0] == "initiative")
+    inits = fight_starts(events)
     before = [s for s in starts if s <= t]
     lo = max([s for s in inits if s <= t] or [before[0] if before else t])
     for a, b in zip(before, before[1:]):

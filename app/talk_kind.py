@@ -5,11 +5,13 @@ A guess from the words, shown in the editor's "Said as" column, that you change 
 transcript version by the line's start time (app_metadata "talk|<run id>"), so nothing in the transcript changes."""
 from .quotes import _ACTION, _AT_YOU, _FILLER, _FIRST, _RULES, _TABLE
 
-KINDS = (("character", "🎭", "In character"), ("npc", "🗨", "An NPC speaking (the DM in a role) or speaking to one"),
-         ("table", "🎲", "About the game (rules, numbers, the evening)"))
+KINDS = (("character", "🎭", "In character (a player as their character, talking to an NPC included)"),
+         ("npc", "🗨", "The DM speaking as an NPC"),
+         ("table", "🎲", "About the game (rules, numbers, the evening)"),
+         ("chat", "😂", "Joking / off topic (neither in character nor about the game)"))   # v2.79
 ICON = {k: i for k, i, _l in KINDS}
 LABEL = {k: l for k, _i, l in KINDS}
-ORDER = ["", "character", "npc", "table"]   # a click moves to the next; "" = back to the guess
+ORDER = ["", "character", "npc", "table", "chat"]   # a click moves to the next; "" = back to the guess
 NEAR = 0.05
 
 
@@ -70,7 +72,7 @@ def talk_of(seg, choices, dm_ids=()):
 
 def minutes_by_kind(segments, choices, dm_ids=()):
     """v2.77 (N99): seconds of speech per kind ('' = not said either way) for the session summary and notes."""
-    out = {"character": 0.0, "npc": 0.0, "table": 0.0, "": 0.0}
+    out = {"character": 0.0, "npc": 0.0, "table": 0.0, "chat": 0.0, "": 0.0}
     for s in segments:
         kind, _y = talk_of(s, choices, dm_ids)
         out[kind] = out.get(kind, 0.0) + max(0.0, float(s.get("end") or 0) - float(s.get("start") or 0))

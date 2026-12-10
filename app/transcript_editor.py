@@ -513,7 +513,8 @@ class TranscriptEditor(QDialog):
             "Lines not yet Reviewed whose words Whisper was, on average, less than 60% sure of: where the text is most "
             "likely wrong (about 1 line in 10). Edited lines have lost Whisper's word list and are not shown. "
             "Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
-        for kind,label in (("character","🎭 Said in character"),("npc","🗨 An NPC speaking"),("table","🎲 About the game")):   # v2.77 (N23)
+        for kind,label in (("character","🎭 Said in character"),("npc","🗨 The DM as an NPC"),("table","🎲 About the game"),
+                           ("chat","😂 Joking / off topic")):   # v2.77 (N23), v2.79 chat
             self.speaker_filter.addItem(label,f"talk:{kind}")
             self.speaker_filter.setItemData(self.speaker_filter.findData(f"talk:{kind}"),
                 "Lines whose Said as column shows this, set by you or guessed (grey).", Qt.ToolTipRole)
@@ -1270,7 +1271,7 @@ class TranscriptEditor(QDialog):
         button.setText(ICON.get(kind,"·"))
         button.setStyleSheet("" if yours else "color:#8a8a8a;")
         button.setToolTip((("Set by you: " if yours else "Guess: ")+LABEL[kind]) if kind else
-                          "Not guessed (too short, or narration). Click to set: 🎭 → 🗨 → 🎲 → back to the guess.")
+                          "Not guessed (too short, or narration). Click to set: 🎭 → 🗨 → 🎲 → 😂 → back to the guess.")
 
     def _cycle_talk(self,button):
         from .talk_kind import chosen, next_kind, set_choice, LABEL
@@ -1278,13 +1279,22 @@ class TranscriptEditor(QDialog):
         if row<0: return
         seg=self._row_segment(row)
         kind=next_kind(chosen(self._talk_choices(),seg["start"]))
-        self._talk_cache=set_choice(self._talk_choices(),seg["start"],kind); self._talk_mem=dict(self._talk_cache)
+        # v2.79: clicked on one of several selected lines (Ctrl / Shift-click): every selected line gets the same choice
+        picked=sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        rows=picked if row in picked and len(picked)>1 else [row]
+        choices=self._talk_choices()
+        for r in rows:
+            choices=set_choice(choices,self._row_segment(r)["start"],kind)
+        self._talk_cache=choices; self._talk_mem=dict(choices)
         try:
             if self.name_db is not None: self.name_db.meta_set(self._talk_key(),json.dumps(self._talk_cache))
         except Exception:
             if self.logger: self.logger.exception("Could not save Said as")
-        self._show_talk(button,seg)
-        self._notify(f"Said as: {LABEL[kind]}." if kind else "Said as: back to the guess.")
+        for r in rows:
+            b=button if r==row else self._cw(r,6)
+            if b is not None and hasattr(b,"setText"): self._show_talk(b,self._row_segment(r))
+        n=f" ({len(rows)} lines)" if len(rows)>1 else ""
+        self._notify((f"Said as: {LABEL[kind]}." if kind else "Said as: back to the guess.")+n)
 
     def _meta_flag(self,name,default):
         try:

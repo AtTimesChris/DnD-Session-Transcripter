@@ -132,7 +132,7 @@ def test_said_as_guess_and_your_choice():
     c = set_choice({}, 12.0, "npc")
     assert chosen(c, 12.03) == "npc" and chosen(c, 13.0) == ""
     assert set_choice(c, 12.0, "") == {}
-    assert [next_kind(k) for k in ("", "character", "npc", "table")] == ["character", "npc", "table", ""]
+    assert [next_kind(k) for k in ("", "character", "npc", "table", "chat")] == ["character", "npc", "table", "chat", ""]   # v2.79
     seg = {"start": 12.0, "end": 15.0, "text": "Can you pass the pizza?", "speaker_id": "S1"}
     assert talk_of(seg, c) == ("npc", True) and talk_of(seg, {}) == ("table", False)
     assert minutes_by_kind([seg], c)["npc"] == 3.0

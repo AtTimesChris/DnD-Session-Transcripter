@@ -15,14 +15,25 @@ def main():
         logger.critical("Uncaught application exception", exc_info=(exc_type, exc_value, exc_traceback))
     sys.excepthook = log_uncaught
     qInstallMessageHandler(qt_message_handler)
+    from . import icon
+    icon.set_app_id()   # v2.80.1: the taskbar groups the window with the desktop shortcut (same AppUserModelID)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    try:
+        from PySide6.QtGui import QIcon
+        ico = icon.ensure_icon(config["data_dir"])
+        if ico:
+            app.setWindowIcon(QIcon(ico))   # v2.80.1: the d20 on every window and the taskbar button
+    except Exception:
+        logger.exception("Could not set the d20 icon")
     from .wheel_guard import install as install_wheel_guard
     install_wheel_guard(app)   # v2.46: the wheel never changes a closed dropdown list
     from . import theme
     theme.configure(config); theme.apply_app_theme(app, config.get("app_theme", "system"))   # v2.47: View → Colours…
     from .window_state import configure as configure_window_state
     configure_window_state(f"{config['data_dir']}/window_state.ini")   # v2.46.1: windows open where you left them
+    from . import text_size
+    text_size.apply(app)   # v2.80: View → Text size
     db = Database(f"{config['data_dir']}/localsessionkeeper.sqlite3")
     window = MainWindow(db, config, logger)
     window.show()

@@ -95,11 +95,13 @@ def talk_split_line(segments, talk_choices, speaker_map):
     from .talk_kind import chosen, minutes_by_kind
     dm = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
     by = minutes_by_kind(segments, talk_choices or {}, dm)
-    if not any(by[k] for k in ("character", "npc", "table")):
+    if not any(by[k] for k in ("character", "npc", "table", "chat")):
         return ""
     mine = sum(1 for s in segments if chosen(talk_choices or {}, s.get("start", 0)))
+    chat = f" · {minutes_text(by['chat'])} joking / off topic" if by["chat"] else ""   # v2.79: only set by you
     return (f"- Talk: {minutes_text(by['character'])} in character · {minutes_text(by['npc'])} NPCs · "
-            f"{minutes_text(by['table'])} about the game ({'guessed' if not mine else f'guessed, {mine} line(s) set by you'})")
+            f"{minutes_text(by['table'])} about the game{chat} "
+            f"({'guessed' if not mine else f'guessed, {mine} line(s) set by you'})")
 
 
 def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
@@ -159,6 +161,9 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         said = hp_lines(hp_readings(segments, _who), clock)
         if said:
             combat += ["", "Hit points said aloud:"] + said
+        from .dnd_track import tracking_lines   # v2.80: inspiration, experience / levels, time in the game
+        dm_ids = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+        combat += tracking_lines(segments, _who, dm_ids, clock)
     for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
         combat.append(f"- {who} dealt {n} damage to {'a target not set' if target == '(target not set)' else target}")
     out["combat"] = "\n".join(combat) if combat else "_No kills, falls or damage totals recorded._"

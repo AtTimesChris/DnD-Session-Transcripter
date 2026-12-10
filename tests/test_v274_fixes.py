@@ -42,9 +42,9 @@ def test_editing_an_added_roll_keeps_its_far_ask_line(app):
 # ---- Possible rolls ---------------------------------------------------------------------------------------------------
 
 def test_a_line_you_added_a_roll_on_is_no_longer_a_possible_roll(app):
-    segs = [seg(10, DM, "Okay Robin, your turn."), seg(14, "s1", "Fourteen."), seg(40, "s2", "Lovely weather.")]
+    segs = [seg(10, DM, "Okay Robin, your turn."), seg(14, "s1", "Hmm, fourteen I think."), seg(40, "s2", "Lovely weather.")]   # v2.79: a bare number is now a found roll
     a = {"check": "Acrobatics check", "total": 6, "who": "Mira", "lines": {"ask": "e10", "roll": "e14"}, "checked": True,
-         "start": 14.0, "end": 16.0, "edit_id": "e14", "text": "Fourteen."}
+         "start": 14.0, "end": 16.0, "edit_id": "e14", "text": "Hmm, fourteen I think."}
     d = _dialog(segs, {})
     before = [c["edit_id"] for c in d._possible_list()]
     d.close()

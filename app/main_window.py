@@ -145,6 +145,12 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("&View")
         add(m, "Colours…", self.choose_colours, tip="Light or dark theme, speaker colour scheme and speaker symbols.")
         add(m, "Reset window sizes", self.reset_window_sizes, tip="Every window opens at its default size again.")
+        m.addSeparator()   # v2.80: text size for every window, kept between runs
+        add(m, "Text bigger", lambda: self._text_size(1), shortcut="Ctrl+Shift+=",
+            tip="Larger text in every window (kept for next time).")
+        add(m, "Text smaller", lambda: self._text_size(-1), shortcut="Ctrl+Shift+-",
+            tip="Smaller text in every window (kept for next time).")
+        add(m, "Text size: Windows default", lambda: self._text_size(0), tip="Back to Windows' own text size.")
         from . import notices as _notices   # v2.74: notes in the yellow bar stay until clicked (or 12 seconds when off)
         stay_act = m.addAction("Notes stay until clicked"); stay_act.setCheckable(True); stay_act.setChecked(_notices.stay())
         stay_act.setToolTip("On: a note in the yellow bar stays until you click it or the next note replaces it. Off: it goes after 12 seconds.")
@@ -235,6 +241,16 @@ class MainWindow(QMainWindow):
         from .colours_dialog import ColoursDialog
         if ColoursDialog(self.config, self).exec():
             self._notify("Colours saved. Transcript editors that are open show the new speaker colours when opened again.")
+
+    def _text_size(self, delta):
+        """v2.80: View → Text bigger / smaller / Windows default, for every window."""
+        from . import text_size
+        size = text_size.step(delta)
+        try:
+            from .notices import notify
+            notify(f"Text size: {size:g} pt" + (" (Windows default)" if delta == 0 else "") + ".", self)
+        except Exception:
+            pass
 
     def reset_window_sizes(self):
         from . import window_state

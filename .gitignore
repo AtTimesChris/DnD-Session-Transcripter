@@ -11,6 +11,7 @@
 !/RUN.bat
 !/RUN_HIDDEN.bat
 !/MAKE_SHORTCUT.bat
+!/make_shortcut.ps1
 !/requirements.txt
 !/requirements-torch.txt
 !/requirements-diarization.txt

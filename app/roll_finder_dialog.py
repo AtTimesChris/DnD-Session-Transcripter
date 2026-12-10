@@ -336,11 +336,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.details = QLabel("Select a row."); self.details.setWordWrap(True); self.details.setTextFormat(Qt.RichText)
         self.details.setAlignment(Qt.AlignTop | Qt.AlignLeft); self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
         dl.addWidget(self.details, 1)
+        self._detail_holder = QVBoxLayout(); self._detail_edit = None   # v2.79: Used / Target / Adv / Result set here too
+        dl.addLayout(self._detail_holder)
         self.all_cols_btn = QPushButton("⇆ All columns"); self.all_cols_btn.setCheckable(True)
         self.all_cols_btn.setToolTip("Show every column in the list, to change Used, Target / by, Adv / Dis, Result or the note "
                                      "there (the keys P, F, N, I, C, J, K work in the list either way). Press again for the short list.")
         self.all_cols_btn.toggled.connect(self._all_columns)
-        drow = QHBoxLayout(); drow.addWidget(tone(QLabel("Change these in the list: ⇆ All columns, or right-click a row."), "dim"), 1)
+        drow = QHBoxLayout(); drow.addWidget(tone(QLabel("Set them above, in the list (⇆ All columns), or right-click a row."), "dim"), 1)
         drow.addWidget(self.all_cols_btn); dl.addLayout(drow)
         right.addWidget(self.details_box)
 
@@ -486,6 +488,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._keep_under_new_keys()
         self._fill()
         self._save_log()
+        self._show_details(self.table.currentRow())   # v2.79: the details pane's boxes follow the rebuilt row
 
     def _alias(self, new, old, by_old):
         """v2.52: the key a row uses. Choices saved under the old key are copied in memory to the new one (nothing is
@@ -1519,6 +1522,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 atk = by_start.get(lt) or next((ev for st0, ev in by_start.items() if abs(st0 - lt) < 0.05), None)
                 if atk is not None:
                     self.links[x["event"]["start"]] = atk
+        try:   # v2.80: level-ups said this session (milestone), for the sheet note below
+            from .dnd_track import level_ups
+            segs = getattr(self, "segments", []) or []
+            dm_ids = {s.get("speaker_id") for s in segs if s.get("speaker_id") and self.ctx.role(s["speaker_id"]) == "DM"}
+            ups = [t for t, _v, _x in level_ups(segs, dm_ids)] if dm_ids else []
+        except Exception:
+            ups = []
         for x in out:
             if x["type"] != "roll":
                 continue
@@ -1535,6 +1545,19 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if res.get("type") or res.get("no_word"):   # v2.78: "13 lightning", "12 points on the sniper"
                 bits = [f"{res['type']} damage" if res.get("type") else "", "said without the word “damage”" if res.get("no_word") else ""]
                 x["odd"] = "; ".join(p for p in bits + [x["odd"]] if p)
+            up = next((t for t in reversed(ups) if t < float(x["start"])), None) if ups else None
+            if up is not None and x["key"] == x["key0"] and (x.get("info") or {}).get("options"):   # v2.80
+                x["flags"].append(f"the party levelled up at {self.fmt_time(up)[:8]}: if the sheet is from before, this "
+                                  "roll's bonus may be one level out (refresh the sheet on D&D Beyond)")
+            if e.get("turn_guess") and x["key"] == x["key0"]:   # v2.79
+                x["flags"].append("a number said on its own just after the DM gave this player the turn: taken as an "
+                                  "attack (set Asked for if it was something else)")
+            if e.get("npc") and x["kind"] == "roll":   # v2.79: a creature's save or check, rolled by the DM
+                x["npc"] = e["npc"]
+                x["odd"] = "; ".join(p for p in (f"the DM's roll for {'the ' + e['npc'] if e['npc'] != 'it' else 'a creature'}"
+                                                 " (not a player's)", x["odd"]) if p)
+                if x.get("side") and not x.get("vs") and e["npc"] != "it":
+                    x["vs_suggest"] = e["npc"].title()
             if heard:   # v2.78 (#14): flag only; the line's text is never changed
                 x["flags"].append("check the words: " + "; ".join(heard) + " (Whisper often mishears these)")
             if e.get("no_lead") and x["key"] == x["key0"]:
@@ -1649,7 +1672,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 continue
             rows.append({"kind": x["kind"], "key": x["key"], "start": x["start"], "check": check_label(x["check"]), "check_kind": x["check"][0],
                          "player": x["player"], "character": x["character"],
-                         "role": (self.ctx.role(x["sid"]) if x["sid"] else "") or ("DM" if (x["character"] or x["player"]) in self._dm_names() else ""),
+                         "role": ("DM" if x.get("npc") else "") or (self.ctx.role(x["sid"]) if x["sid"] else "") or
+                                 ("DM" if (x["character"] or x["player"]) in self._dm_names() else ""),
+                         "npc": x.get("npc", ""),   # v2.79: the creature the DM rolled for
                          "outcome": x["outcome"] if x["kind"] == "roll" else "", "outcome_source": "you" if x["manual"] else "guessed",
                          "nat": (r or {}).get("nat"), "nat_dice": (r or {}).get("nat_dice") or 1, "total": (r or {}).get("total"), "adv": x.get("adv", ""),
                          "damage": damage_total(r) if r else None, "note": x["odd"], "text": (r or {}).get("text") or e["ask_text"],
@@ -2276,6 +2301,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             shown = _html.escape(text) if text and text not in ("?", "—") else "<span style='color:#8b949e'>—</span>"
             parts.append(f"<b>{_html.escape(summary_label(COLS[c]))}:</b> {shown}")
         x = self.shown[i] if 0 <= i < len(getattr(self, "shown", [])) else {}
+        odds = self._odds(x)   # v2.80
+        if odds:
+            parts.append(f"<b>Chance of success:</b> {_html.escape(odds)}")
         for label, value in (("Flags", "; ".join(x.get("flags") or [])), ("Check this", x.get("odd") or ""),
                              ("Why not counted", x.get("reason") or "")):
             if value:
@@ -2287,6 +2315,94 @@ class RollFinderDialog(QDialog, _RowPlayback):
         except (TypeError, ValueError, KeyError):
             pass
         self.details.setText(f"<b>{_html.escape(when.strip())}</b><br>" + "<br>".join(parts))
+        self._detail_editors(i)
+
+    def _odds(self, x):
+        """v2.80: 'about 65% (DC 15, +5, advantage)' for a save or check whose DC was said ("DC 15") and whose bonus is
+        known (said, "12 plus 5", or the only one the sheet gives); '' otherwise. Shows a lucky pass or a sure one."""
+        import re as _re
+        from .dnd_track import chance
+        if not x or x.get("type") != "roll" or x.get("kind") != "roll" or (x.get("check") or [""])[0] not in ("save", "skill", "check"):
+            return ""
+        e, r = x.get("event") or {}, x.get("result") or {}
+        m = _re.search(r"\bDC\s*(?:of\s*|is\s*)?(\d{1,2})\b", " ".join(str(e.get(k) or "") for k in ("ask_text", "context")), _re.I)
+        if not m:
+            return ""
+        bonus = r.get("bonus")
+        if bonus is None:
+            opts = list(((x.get("info") or {}).get("options") or {}).keys())
+            bonus = opts[0] if len(opts) == 1 else None
+        if bonus is None:
+            return ""
+        adv = x.get("adv") or ""
+        p = chance(int(m.group(1)), int(bonus), adv)
+        if p is None:
+            return ""
+        how = {"adv": ", advantage", "dis": ", disadvantage"}.get(adv, "")
+        return f"about {round(p * 100)}% (DC {m.group(1)}, {_signed(int(bonus))}{how})"
+
+    def _detail_editors(self, i):
+        """v2.79: the selected row's Used, Target / by, Adv / Dis, Pass / fail and Result set in the details pane. Each
+        box copies the row's own list in the table and hands your choice to it, so it is kept exactly as a choice made
+        in the list (nothing is saved twice or differently)."""
+        if not hasattr(self, "_detail_holder"):
+            return
+        old = self._detail_edit
+        if old is not None:   # deleteLater: the box that sent a choice may still be inside its own signal
+            old.hide(); self._detail_holder.removeWidget(old); old.deleteLater()
+        self._detail_edit = None
+        if not (0 <= i < len(getattr(self, "shown", []))) or self.table.isRowHidden(i):
+            return
+        if i not in getattr(self, "_built", set()):
+            self._row_widgets(i, self.shown[i])
+        from PySide6.QtWidgets import QFormLayout, QWidget
+        holder = QWidget(); form = QFormLayout(holder); form.setContentsMargins(0, 4, 0, 0)
+        for c in (C_USED, C_TARGET, C_ADV, C_OUT, C_EFFECT):
+            src = self.table.cellWidget(i, c)
+            if src is not None and not isinstance(src, QComboBox):
+                kids = src.findChildren(QComboBox)
+                src = kids[0] if kids else None
+            if isinstance(src, QComboBox):
+                form.addRow(summary_label(COLS[c]) + ":", self._proxy_combo(src))
+        if form.rowCount():
+            self._detail_edit = holder
+            self._detail_holder.addWidget(holder)
+        else:
+            holder.deleteLater()
+
+    def _proxy_combo(self, src):
+        """v2.79: a copy of one of the table's lists that passes a choice on to it."""
+        box = QComboBox()
+        if src.isEditable():
+            box.setEditable(True); box.setInsertPolicy(QComboBox.NoInsert); box.setModel(src.model())
+            box.setCurrentIndex(-1); box.setEditText(src.currentText())
+            if src.lineEdit() is not None and src.lineEdit().placeholderText():
+                box.lineEdit().setPlaceholderText(src.lineEdit().placeholderText())
+
+            def send(_=None, b=box, s=src):
+                try:
+                    if b.currentText() == s.currentText() and not b.currentText():
+                        return
+                    s.setEditText(b.currentText())
+                    s.lineEdit().editingFinished.emit()   # the table's own save (repeats are ignored there)
+                except RuntimeError:   # the row was rebuilt meanwhile
+                    pass
+            box.activated.connect(send)
+            box.lineEdit().editingFinished.connect(send)
+        else:
+            for k in range(src.count()):
+                box.addItem(src.itemText(k), src.itemData(k))
+            box.setCurrentIndex(src.currentIndex())
+
+            def pick(k, s=src):
+                try:
+                    if s.currentIndex() != k:
+                        s.setCurrentIndex(k)
+                except RuntimeError:
+                    pass
+            box.currentIndexChanged.connect(pick)
+        box.setToolTip(src.toolTip()); box.setStyleSheet(src.styleSheet())
+        return box
 
     # ---- v2.67: Possible rolls ----
     def _possible_list(self):

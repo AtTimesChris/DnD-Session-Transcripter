@@ -100,3 +100,28 @@ def test_shortcut_script_uses_the_same_app_id():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     text = open(os.path.join(root, "make_shortcut.ps1"), encoding="utf-8").read()
     assert "$AppId = 'LocalSessionKeeper.App'" in text
+
+
+def test_history_is_counted_without_loading_and_indexed(tmp_path):
+    import json
+    from app.database import Database
+    db = Database(str(tmp_path / "t.sqlite3"))
+    names = {r[0] for r in db.conn.execute("select name from sqlite_master where type='index'")}
+    assert {"idx_edit_history_run", "idx_edit_events_run"} <= names
+    assert db.transcript_edit_history_count("nope") == 0
+    db.close()
+
+
+def test_stacked_lines_are_flagged_in_pairs():
+    from app.dedupe import stacked_ids
+    segs = [{"_edit_id": "a", "start": 10.0, "end": 12.0, "text": "That's how we see in the dark"},
+            {"_edit_id": "b", "start": 10.0, "end": 12.1, "text": "No more fumbling in the dark"},
+            {"_edit_id": "c", "start": 11.0, "end": 13.0, "text": "Real talk-over starts later"}]
+    assert stacked_ids(segs) == {"a", "b"}
+
+
+def test_dm_description_is_narration():
+    from app.talk_kind import guess_talk
+    assert guess_talk("The fog rolls in over the docks.", is_dm=True) == "narration"
+    assert guess_talk("I will not let you pass, traveller.", is_dm=True) == "npc"
+    assert guess_talk("Okay.", is_dm=True) == ""

@@ -508,12 +508,17 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.setItemData(self.speaker_filter.findData("loops"),
             "Lines that repeat the same words over and over, and (v2.75) lines that say the same words as a line up to "
             "20 seconds before them. Only shown: nothing is removed.", Qt.ToolTipRole)
+        self.speaker_filter.addItem("⧉ Lines on top of another line", "stacked")   # v2.80.3
+        self.speaker_filter.setItemData(self.speaker_filter.findData("stacked"),
+            "Pairs of lines with (almost) the same start and end time: often a line added or split for talk-over while "
+            "the line it came from stayed, e.g. Whisper's original beside your corrected copy. Real talk-over is fine: "
+            "delete only a leftover. Only shown: nothing is removed.", Qt.ToolTipRole)
         self.speaker_filter.addItem("⚠ Least sure lines (Whisper under 60% sure)", "doubt")
         self.speaker_filter.setItemData(self.speaker_filter.findData("doubt"),
             "Lines not yet Reviewed whose words Whisper was, on average, less than 60% sure of: where the text is most "
             "likely wrong (about 1 line in 10). Edited lines have lost Whisper's word list and are not shown. "
             "Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
-        for kind,label in (("character","🎭 Said in character"),("npc","🗨 The DM as an NPC"),("table","🎲 About the game"),
+        for kind,label in (("character","🎭 Said in character"),("npc","🗨 The DM as an NPC"),("narration","📜 The DM describing"),("table","🎲 About the game"),
                            ("chat","😂 Joking / off topic")):   # v2.77 (N23), v2.79 chat
             self.speaker_filter.addItem(label,f"talk:{kind}")
             self.speaker_filter.setItemData(self.speaker_filter.findData(f"talk:{kind}"),
@@ -1271,7 +1276,7 @@ class TranscriptEditor(QDialog):
         button.setText(ICON.get(kind,"·"))
         button.setStyleSheet("" if yours else "color:#8a8a8a;")
         button.setToolTip((("Set by you: " if yours else "Guess: ")+LABEL[kind]) if kind else
-                          "Not guessed (too short, or narration). Click to set: 🎭 → 🗨 → 🎲 → 😂 → back to the guess.")
+                          "Not guessed (too short, or narration). Click to set: 🎭 → 🗨 → 📜 → 🎲 → 😂 → back to the guess.")
 
     def _cycle_talk(self,button):
         from .talk_kind import chosen, next_kind, set_choice, LABEL
@@ -3308,6 +3313,9 @@ class TranscriptEditor(QDialog):
         mode=self.speaker_filter.currentData()
         flagged=self._duplicate_sets()[0] if mode=="dupes" else set()
         if mode=="split": flagged=self._split_sets()
+        if mode=="stacked":   # v2.80.3: lines lying on top of another line (a leftover original beside your corrected copy?)
+            from .dedupe import stacked_ids
+            flagged=stacked_ids([self._row_segment(r) for r in range(self.table.rowCount())])
         again=self._repeated_rows() if mode=="loops" else set()   # v2.75: a line said again word for word
         marks=self.bookmarks() if mode=="marks" else []
         words={x.get("_edit_id"):x.get("words") for x in self.segments} if mode=="doubt" else {}
@@ -3328,7 +3336,7 @@ class TranscriptEditor(QDialog):
             elif mode=="marks":
                 from .talk_time import is_marked
                 visible=is_marked(marks,self._row_segment(row).get("start",0))
-            elif mode=="split": visible=self._row_edit_id(row) in flagged
+            elif mode in ("split","stacked"): visible=self._row_edit_id(row) in flagged
             elif str(mode).startswith("talk:"):   # v2.77 (N23): Said as, yours or guessed
                 from .talk_kind import talk_of
                 visible=talk_of(self._row_segment(row),talk_choices,dm_ids)[0]==mode[5:]

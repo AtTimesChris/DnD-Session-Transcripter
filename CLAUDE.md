@@ -7,8 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Local SessionKeeper: an offline Windows desktop app (Python 3.11, PySide6, SQLite) that turns D&D session recordings into
 reviewed transcripts and campaign notes. Pipeline: FFmpeg (16 kHz mono WAV in `recordings/processed_audio/`) →
 faster-whisper large-v3 (CUDA) → pyannote speaker identification → transcript editor (review, names, rolls) → Obsidian
-Markdown export. Network use: D&D Beyond and the Hugging Face model download only. The folder name `v2.29` is
-historical; the version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
+Markdown export. Network use: D&D Beyond (characters, book list), the Hugging Face model download, Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the `v2.29` subfolder is the old copy (not used). the version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
 
 ## Commands
 

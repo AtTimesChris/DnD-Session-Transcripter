@@ -332,6 +332,9 @@ CREATE TABLE IF NOT EXISTS app_metadata (
 
 CREATE INDEX IF NOT EXISTS idx_recordings_campaign ON recordings(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_stage ON processing_jobs(stage);
+-- v2.80.2: every autosave looks up the run's last snapshot and edit events; without these each lookup read the whole table
+CREATE INDEX IF NOT EXISTS idx_edit_history_run ON transcript_edit_history(run_id);
+CREATE INDEX IF NOT EXISTS idx_edit_events_run ON transcript_edit_events(run_id);
 """
 
 # Campaign-specific review candidates come from real sessions, so they live in a local file
@@ -889,6 +892,10 @@ class Database:
 
     def transcript_edit_history(self, run_id):
         return self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=? ORDER BY edited_at DESC, rowid DESC", (run_id,)).fetchall()
+
+    def transcript_edit_history_count(self, run_id):
+        """v2.80.2: how many full-copy snapshots a run has, without reading them (each is a whole transcript)."""
+        return int(self.conn.execute("SELECT COUNT(*) FROM transcript_edit_history WHERE run_id=?", (run_id,)).fetchone()[0])
 
     # ------------------------------------------------------------- voiceprints
     # A voiceprint is the average voice embedding of a cluster the user's own review

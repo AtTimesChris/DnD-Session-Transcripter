@@ -19,7 +19,7 @@ def app():
 
 def test_joking_is_a_said_as_choice_and_counted_apart():
     assert "chat" in [k for k, _i, _l in KINDS]
-    assert next_kind("table") == "chat" and next_kind("chat") == ""
+    assert next_kind("npc") == "narration" and next_kind("table") == "chat" and next_kind("chat") == ""
     segs = [{"start": 0.0, "end": 60.0, "text": "Ha, my cat just knocked the dice off the table again."}]
     assert minutes_by_kind(segs, {"0.00": "chat"})["chat"] == 60.0
 
@@ -103,8 +103,8 @@ def test_said_as_click_sets_every_selected_line(app, tmp_path):
             sm.select(ed.table.model().index(r, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
         ed._cw(0, 6).click()   # first click: 🎭 on both selected lines
         assert ed._cw(0, 6).text() == "🎭" and ed._cw(1, 6).text() == "🎭"
-        for _ in range(3):
-            ed._cw(0, 6).click()   # 🗨, 🎲, 😂
+        for _ in range(4):
+            ed._cw(0, 6).click()   # 🗨, 📜, 🎲, 😂
         assert ed._cw(0, 6).text() == "😂" and ed._cw(1, 6).text() == "😂"
         assert "Set by you" in ed._cw(1, 6).toolTip() and "Set by you" not in ed._cw(2, 6).toolTip()
     finally:

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.80.1
+# Local SessionKeeper — v2.80.3
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.80.1 (current)
+## v2.80.3 (current)
+
+A filter for lines lying on top of another line (leftovers of a split or added line) and 📜 narration in Said as. v2.80.2 made the editor close faster and the database was thinned from 5.3 to 1.4 GB.
+
+## v2.80.2
+
+Speed fixes from a full check: the editor closes faster on long-edited transcripts. v2.80.1 fixed pinning to the taskbar (run MAKE_SHORTCUT.bat again) and added a d20 icon.
+
+## v2.80.1
 
 Pinning to the taskbar now works (run MAKE_SHORTCUT.bat again), and the app has a d20 icon. v2.80 added inspiration, level-ups and time in the game to the session note, a chance of success in the roll finder and a text size setting (View menu).
 

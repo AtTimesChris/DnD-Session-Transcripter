@@ -127,12 +127,12 @@ def test_said_as_guess_and_your_choice():
     assert guess_talk("Can you pass the pizza over here?") == "table"
     assert guess_talk("I roll a 14 plus 3.") == "table"
     assert guess_talk("I will not let you pass, traveller.", is_dm=True) == "npc"
-    assert guess_talk("You see a long corridor ahead.", is_dm=True) == ""   # narration is neither
+    assert guess_talk("You see a long corridor ahead.", is_dm=True) == "narration"   # v2.80.3
     assert guess_talk("Yeah okay.") == ""
     c = set_choice({}, 12.0, "npc")
     assert chosen(c, 12.03) == "npc" and chosen(c, 13.0) == ""
     assert set_choice(c, 12.0, "") == {}
-    assert [next_kind(k) for k in ("", "character", "npc", "table", "chat")] == ["character", "npc", "table", "chat", ""]   # v2.79
+    assert [next_kind(k) for k in ("", "character", "npc", "narration", "table", "chat")] == ["character", "npc", "narration", "table", "chat", ""]   # v2.79
     seg = {"start": 12.0, "end": 15.0, "text": "Can you pass the pizza?", "speaker_id": "S1"}
     assert talk_of(seg, c) == ("npc", True) and talk_of(seg, {}) == ("table", False)
     assert minutes_by_kind([seg], c)["npc"] == 3.0

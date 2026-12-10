@@ -136,3 +136,20 @@ def matches_removed(seg, removed, tolerance=2.0):
 
 __all__ = ["group_pairs", "line_up_by_words", "span_times", "plan_times", "fingerprint", "matches_removed",
            "OWN", "START", "END", "BOTH", "WORDS"]
+
+
+def stacked_ids(segments, start_gap=0.3, end_gap=0.6):
+    """v2.80.3: edit ids of lines lying on top of another line (start within start_gap s and end within end_gap s),
+    in pairs. Often a line added or split for talk-over while the line it came from stayed (the Whisper original
+    beside your corrected one). Flag only: you decide which to keep. -> set of edit ids."""
+    segs = sorted((s for s in segments if s.get("_edit_id")), key=lambda s: float(s.get("start") or 0))
+    out = set()
+    for i, a in enumerate(segs):
+        a0, a1 = float(a.get("start") or 0), float(a.get("end") or 0)
+        for b in segs[i + 1:]:
+            b0 = float(b.get("start") or 0)
+            if b0 - a0 > start_gap:
+                break
+            if abs(float(b.get("end") or 0) - a1) <= end_gap:
+                out.update((a["_edit_id"], b["_edit_id"]))
+    return out

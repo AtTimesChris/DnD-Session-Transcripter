@@ -1836,7 +1836,7 @@ class MainWindow(QMainWindow):
                        "metadata":metadata,"speaker_map":json.loads(row['speaker_map_json'] or "{}"),"segments":segments,
                        "raw_text":row['raw_text_content'] if 'raw_text_content' in row.keys() else text_content,
                        "raw_segments":json.loads(row['raw_segments_json'] or "[]") if 'raw_segments_json' in row.keys() else segments,
-                       "edit_history_count":len(self.db.transcript_edit_history(run_id))}
+                       "edit_history_count":self.db.transcript_edit_history_count(run_id)}   # v2.80.2: counted, not loaded (was up to 1.6 GB)
             Path(json_path).write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
 
     @staticmethod

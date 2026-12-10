@@ -95,11 +95,12 @@ def talk_split_line(segments, talk_choices, speaker_map):
     from .talk_kind import chosen, minutes_by_kind
     dm = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
     by = minutes_by_kind(segments, talk_choices or {}, dm)
-    if not any(by[k] for k in ("character", "npc", "table", "chat")):
+    if not any(by[k] for k in ("character", "npc", "narration", "table", "chat")):
         return ""
     mine = sum(1 for s in segments if chosen(talk_choices or {}, s.get("start", 0)))
     chat = f" · {minutes_text(by['chat'])} joking / off topic" if by["chat"] else ""   # v2.79: only set by you
-    return (f"- Talk: {minutes_text(by['character'])} in character · {minutes_text(by['npc'])} NPCs · "
+    narr = f"{minutes_text(by['narration'])} narration · " if by["narration"] else ""   # v2.80.3: the DM describing
+    return (f"- Talk: {minutes_text(by['character'])} in character · {minutes_text(by['npc'])} NPCs · {narr}"
             f"{minutes_text(by['table'])} about the game{chat} "
             f"({'guessed' if not mine else f'guessed, {mine} line(s) set by you'})")
 

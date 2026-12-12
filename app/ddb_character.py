@@ -363,18 +363,23 @@ def _text(v):
     return re.sub(r"\s+\n", "\n", str(v or "")).strip()
 
 
+def _count(it):
+    """v2.81.1: how many; 0 stays 0 (used up), only a missing count means one."""
+    return 1 if it.get("quantity") is None else int(it["quantity"])
+
+
 def _inventory(data):
     names = {it.get("id"): (it.get("definition") or {}).get("name") for it in data.get("inventory") or []}
     out = []
     for it in data.get("inventory") or []:
         d = it.get("definition") or {}
         holder = it.get("containerEntityId")
-        out.append({"name": str(d.get("name") or "?"), "quantity": int(it.get("quantity") or 1),
+        out.append({"name": str(d.get("name") or "?"), "quantity": _count(it),
                     "equipped": bool(it.get("equipped")), "attuned": bool(it.get("isAttuned")),
                     "magic": bool(d.get("magic")), "rarity": str(d.get("rarity") or ""),
                     "in": str(names.get(holder) or "") if holder != data.get("id") else ""})
     for it in data.get("customItems") or []:
-        out.append({"name": str(it.get("name") or "?"), "quantity": int(it.get("quantity") or 1), "equipped": False,
+        out.append({"name": str(it.get("name") or "?"), "quantity": _count(it), "equipped": False,
                     "attuned": False, "magic": False, "rarity": "", "in": "", "custom": True})
     return sorted(out, key=lambda x: (x["in"], x["name"].casefold()))
 
@@ -478,7 +483,7 @@ def backup_text(backup, section):
         lines.append("Inspiration: " + ("yes" if backup.get("inspiration") else "no"))
     elif section == "spells":
         slots = backup.get("slots") or []
-        lines.append("Spell slots used: " + ("  ".join(f"{'pact ' if s.get('pact') else ''}level {s['level']} {s['used']}/{s['available']}"
+        lines.append("Spell slots used: " + ("  ".join(f"{'pact ' if s.get('pact') else ''}level {s['level']}: {s['used']}" + (f" of {s['available']}" if s['available'] else "")
                                                        for s in slots) or "—"))
         lines.append("")
         level = None

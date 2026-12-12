@@ -66,6 +66,9 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   then one section per version). Old developer notes: `docs/HISTORY_ARCHIVE.md` (not normally read).
 - Large files here: CHANGELOG, Implementations, TESTING_CHECKLIST, HISTORY_ARCHIVE (read by section).
 - Every document's first lines name the current version; when `APP_VERSION` changes, update it in all of them.
+- `/check-testing` ticks off finished screen tests from the app's log (`tools/check_testing.py`, steps in `docs/testing_checks.json`, results in
+  `docs/TEST_RESULTS.json`). A new feature adds its line to that list as well as to TESTING_CHECKLIST, and logs its result with
+  `activity_log.result(...)` (never typed text); windows, buttons and menus are logged by themselves (`activity_watch`).
 - Releases follow the `release` skill. A release zip **never contains config.json, data/, recordings/, logs/ or book
   folders.**
 - `.gitignore` is an allow-list (a new file type must be added to it). The GitHub repository is private. App code,

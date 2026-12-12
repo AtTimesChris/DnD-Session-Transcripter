@@ -69,6 +69,8 @@ def bar_of(window):
 
 def notify(text, origin=None, ms=SHOW_MS):
     """Show text in every open window's bar (prefixed with the origin's name in the others)."""
+    from .activity_log import result
+    result("Note", _name(origin) if origin is not None else "", text)
     if origin is not None and bar_of(origin) is None: attach(origin)
     for window in list(_windows):
         bar = bar_of(window)

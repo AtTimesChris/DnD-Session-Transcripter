@@ -2325,11 +2325,13 @@ class MainWindow(QMainWindow):
                 set_value(f"editor_line/{run_id}", float(editor._row_segment(row)["start"]))
         except Exception:
             pass
+        import time
+        began=time.perf_counter()
         try:
             editor.flush_autosave()
             editor.mark_saved()
             self._write_run_exports(run_id)
-            self.logger.info("Transcript editor closed for run %s (result=%s)",run_id,result)
+            self.logger.info("Transcript editor closed for run %s (result=%s) | save_ms=%.0f",run_id,result,(time.perf_counter()-began)*1000)
         except Exception as exc:
             self.logger.exception("Could not finish transcript autosave/export for %s",run_id)
             QMessageBox.critical(self,"Transcript save issue",f"The editor closed, but the final save/export reported an error:\n{exc}")

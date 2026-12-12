@@ -133,6 +133,9 @@ class CharacterHistoryDialog(QDialog):
         for key, box in self.parts.items():
             box.setPlainText(backup_text(m.get("backup"), key))
         self.save_btn.setEnabled(bool(s.get("has_payload")))
+        from .activity_log import once
+        once("Character version shown", s["ddb_id"], _when(s["fetched_at"]), "full sheet" if m.get("backup") else "not recorded",
+             f"changes={len(diff)}")
         self.save_btn.setToolTip(self.save_btn.toolTip() if s.get("has_payload") else
                                  "This version was kept before v2.81, without the full data: refresh the character to keep it.")
         self._show_party(m.get("party"))
@@ -154,6 +157,8 @@ class CharacterHistoryDialog(QDialog):
         if not path:
             return
         Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        from .activity_log import result
+        result("Character file saved", s["ddb_id"])
         QMessageBox.information(self, "Save full character file", f"Saved:\n{path}")
 
     def _show_party(self, party):

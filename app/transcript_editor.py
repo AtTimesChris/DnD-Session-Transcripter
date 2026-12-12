@@ -785,6 +785,8 @@ class TranscriptEditor(QDialog):
             self.undo_btn.setEnabled(bool(getattr(self,"_undo_stack",None))); self.redo_btn.setEnabled(bool(getattr(self,"_redo_stack",None)))
 
     def _restore_state(self,state,label):
+        from .activity_log import result
+        result(label,f"lines={len(state)}")
         row=self.table.currentRow()
         self.segments=[dict(s) for s in state]; self._speaker_ids_cache=None
         self._render_segments(); self._highlighted_playback_row=-1
@@ -1078,7 +1080,10 @@ class TranscriptEditor(QDialog):
             self._deferred_history_events.extend(events)
         if self.logger and events:
             # The full audit is in SQLite. Avoid one synchronous log-file write per edit.
-            self.logger.debug("Transcript audit events persisted | run=%s | count=%s", self.run["id"], len(events))
+            # v2.81.1: one line per autosave with the kinds of change, never the words.
+            from collections import Counter
+            kinds=Counter(str(e.get("event_type") or "Edit") for e in events)
+            self.logger.info("Transcript autosaved | run=%s | %s", self.run["id"], ", ".join(f"{k}={n}" for k,n in sorted(kinds.items())))
         if not events and self.history.count() and "Draft autosaved" not in self.history.item(self.history.count()-1).text():
             self.history.addItem("Draft autosaved · no new audit events")
 
@@ -1298,6 +1303,8 @@ class TranscriptEditor(QDialog):
         for r in rows:
             b=button if r==row else self._cw(r,6)
             if b is not None and hasattr(b,"setText"): self._show_talk(b,self._row_segment(r))
+        from .activity_log import result
+        result("Said as",kind or "guess",f"lines={len(rows)}")
         n=f" ({len(rows)} lines)" if len(rows)>1 else ""
         self._notify((f"Said as: {LABEL[kind]}." if kind else "Said as: back to the guess.")+n)
 
@@ -3310,7 +3317,7 @@ class TranscriptEditor(QDialog):
 
     @_log_if_slow()
     def apply_speaker_filter(self):
-        mode=self.speaker_filter.currentData()
+        mode=self.speaker_filter.currentData(); shown=0
         flagged=self._duplicate_sets()[0] if mode=="dupes" else set()
         if mode=="split": flagged=self._split_sets()
         if mode=="stacked":   # v2.80.3: lines lying on top of another line (a leftover original beside your corrected copy?)
@@ -3351,7 +3358,9 @@ class TranscriptEditor(QDialog):
                 seg=self._row_segment(row)
                 visible=seg["speaker_confirmed"] and words_as_heard(seg,heard)
             else: visible=(sid==mode)
-            self.table.setRowHidden(row,not visible)
+            self.table.setRowHidden(row,not visible); shown+=bool(visible)
+        from .activity_log import once
+        once("Editor filter",mode,f"shown={shown}")
         self._schedule_visible_rows()
 
     def play_filtered_segments(self):

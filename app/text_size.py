@@ -27,8 +27,11 @@ def apply(app=None, pt=None):
     if app is None:
         return 0
     base = _system_pt(app)
+    starting = pt is None
     pt = current() if pt is None else int(pt)
     size = float(pt) if pt else base
+    from .activity_log import result
+    result("Text size at start" if starting else "Text size set", f"{size:g} pt", "yours" if pt else "Windows default")
     f = app.font(); f.setPointSizeF(size); app.setFont(f)   # Qt passes it on to every widget without a font of its own
     return size
 

@@ -54,7 +54,7 @@ def test_tab_texts():
     assert "120 gp" in inv and "In Backpack:" in inv and "20 × Arrows" in inv
     assert "Second Wind: 1 / 1, back on a short rest" in backup_text(b, "features")
     sp = backup_text(b, "spells")
-    assert "level 1 1/2" in sp and "Cantrips:" in sp and "Shield  (class, prepared)" in sp
+    assert "level 1: 1 of 2" in sp and "Cantrips:" in sp and "Shield  (class, prepared)" in sp
     assert "Lost at sea once." in backup_text(b, "description")
     assert "Not recorded in this version" in backup_text(None, "inventory")
 

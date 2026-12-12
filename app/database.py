@@ -5,6 +5,8 @@ from pathlib import Path
 from datetime import datetime, timezone
 import uuid
 
+from .activity_log import log_saves, result as log_result
+
 SCHEMA = """
 PRAGMA foreign_keys = ON;
 
@@ -368,6 +370,7 @@ def _unique_casefold(values):
     return result
 
 
+@log_saves
 class Database:
     def __init__(self, db_path: str, startup: bool = True):
         """Open the database.
@@ -1207,6 +1210,7 @@ class Database:
                                   (run_id, row_key, field, str(value)))
                 self.conn.execute("INSERT OR REPLACE INTO roll_override_times(run_id,row_key,field,changed_at) VALUES(?,?,?,?)",
                                   (run_id, row_key, field, now_iso()))
+        log_result("Roll choice", row_key, field, "set" if field == "added" and value else value if value not in (None, "") else "cleared")
 
     def copy_roll_override(self, run_id, old_key, new_key, field):
         """v2.52: the same choice also under the row's new key, with the time it was first set. Additive: the old row is

@@ -322,7 +322,12 @@ class CampaignDictionaryDialog(QDialog):
                         continue
                     problems.append(f"{who}: saved without the party inventory, which could not be read ({missed[url]})")
                 diff = changes(old[0]["summary"], summary) if old else []
-                self.db.save_character_snapshot(self.campaign_id, ddb_id, url, summary, payload)
+                new = self.db.save_character_snapshot(self.campaign_id, ddb_id, url, summary, payload)
+                from .activity_log import result
+                carried = {i["name"] for i in summary.get("backup", {}).get("inventory") or []}
+                result("Character refreshed", ddb_id, "new version" if new else "unchanged", "full data kept", f"changes={len(diff)}",
+                       "money=" + ("changed" if any(d.startswith("Money ") for d in diff) else "same"),
+                       "counts=" + ("changed" if any(" → " in d and d.split(" → ")[0].rpartition(" ")[0] in carried for d in diff) else "same"))
                 results.append((url, payload, summary, diff, old[0]["fetched_at"] if old else ""))
             except Exception as exc:
                 problems.append(f"{names.get(url, url)}: {exc}")

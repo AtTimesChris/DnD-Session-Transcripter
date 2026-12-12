@@ -2302,6 +2302,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             parts.append(f"<b>{_html.escape(summary_label(COLS[c]))}:</b> {shown}")
         x = self.shown[i] if 0 <= i < len(getattr(self, "shown", [])) else {}
         odds = self._odds(x)   # v2.80
+        from .activity_log import once
+        if odds:
+            once("Chance of success shown", x.get("key", ""), odds)
         if odds:
             parts.append(f"<b>Chance of success:</b> {_html.escape(odds)}")
         for label, value in (("Flags", "; ".join(x.get("flags") or [])), ("Check this", x.get("odd") or ""),

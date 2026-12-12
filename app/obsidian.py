@@ -157,6 +157,10 @@ def write_transcript_note(path: Path, content: str):
     return alt, "kept-edited"
 
 
+# v2.81.1: the optional parts named in the log, so a test can see which ones a note got
+NOTE_PARTS = ("Inspiration:", "Levelling up", "Time in the game:", "Hit points said aloud:", "Talk:", "joking / off topic", "narration")
+
+
 def export_session_notes(campaign, items, vault_path, root_folder, logger):
     """v2.72: a session note per recording in "Sessions" (session_note.py): who played, quotes, achievements, combat,
     rolls, luck and a link to the transcript note. items: iterable of dicts {recording_name, title, played_on,
@@ -174,6 +178,8 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
                                   recording_id=it.get("recording_id", ""), titles=it.get("titles"))
         path, status = write_session_note(folder / (safe_folder_name(title) + ".md"), title, campaign["name"], it.get("played_on") or "", sections)
         logger.info("Obsidian session note %s: %s", status, path)
+        text = str(sections)
+        logger.info("Obsidian session note parts | %s", ", ".join(p for p in NOTE_PARTS if p in text) or "none of the optional ones")
         results.append((it["recording_name"], path, status))
     return results
 

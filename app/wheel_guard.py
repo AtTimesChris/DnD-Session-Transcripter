@@ -7,6 +7,7 @@ list without moving it), and Enter or a click picks it. Pointing at a choice mov
 v2.60: with the pointer over the open list the wheel scrolls the list and the mark stays where it is (until the mouse
 moves); with the pointer off the open list the wheel moves the mark, as before."""
 from PySide6.QtCore import QObject, QEvent, Qt
+from .activity_watch import WATCHED, seen
 from PySide6.QtWidgets import QComboBox, QAbstractSpinBox, QAbstractScrollArea, QApplication, QAbstractItemView, QWidget
 
 # v2.50: the choice under the pointer or the arrow keys in an open list is clearly marked
@@ -39,6 +40,8 @@ class WheelGuard(QObject):
                     view.setCurrentIndex(index)
             return False
         if event.type() != QEvent.Wheel:
+            if event.type() in WATCHED:
+                seen(obj, event)   # v2.81.1: the activity log; never stops the event
             return False
         view = _open_list(obj)
         if view is None and isinstance(obj, QWidget):   # v2.50.1: the pointer need not be over the open list

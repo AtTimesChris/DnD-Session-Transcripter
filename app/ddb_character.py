@@ -344,6 +344,161 @@ def extra_damage(data):
     return out
 
 
+# ---- v2.81: everything else on the sheet, kept with each refresh (inventory, money, uses, slots, description) ----
+CONDITIONS = {1: "Blinded", 2: "Charmed", 3: "Deafened", 4: "Exhaustion", 5: "Frightened", 6: "Grappled",
+              7: "Incapacitated", 8: "Invisible", 9: "Paralyzed", 10: "Petrified", 11: "Poisoned", 12: "Prone",
+              13: "Restrained", 14: "Stunned", 15: "Unconscious"}
+RESETS = {1: "short rest", 2: "long rest", 3: "dawn", 4: "other"}
+ALIGNMENTS = {1: "Lawful Good", 2: "Neutral Good", 3: "Chaotic Good", 4: "Lawful Neutral", 5: "Neutral",
+              6: "Chaotic Neutral", 7: "Lawful Evil", 8: "Neutral Evil", 9: "Chaotic Evil"}
+TRAITS = (("personalityTraits", "Personality traits"), ("ideals", "Ideals"), ("bonds", "Bonds"), ("flaws", "Flaws"),
+          ("appearance", "Appearance"))
+NOTES = (("backstory", "Backstory"), ("allies", "Allies"), ("enemies", "Enemies"), ("organizations", "Organisations"),
+         ("personalPossessions", "Personal possessions"), ("otherHoldings", "Other holdings"), ("otherNotes", "Other notes"))
+LOOKS = (("gender", "Gender"), ("age", "Age"), ("height", "Height"), ("weight", "Weight"), ("hair", "Hair"),
+         ("eyes", "Eyes"), ("skin", "Skin"), ("faith", "Faith"))
+
+
+def _text(v):
+    return re.sub(r"\s+\n", "\n", str(v or "")).strip()
+
+
+def _inventory(data):
+    names = {it.get("id"): (it.get("definition") or {}).get("name") for it in data.get("inventory") or []}
+    out = []
+    for it in data.get("inventory") or []:
+        d = it.get("definition") or {}
+        holder = it.get("containerEntityId")
+        out.append({"name": str(d.get("name") or "?"), "quantity": int(it.get("quantity") or 1),
+                    "equipped": bool(it.get("equipped")), "attuned": bool(it.get("isAttuned")),
+                    "magic": bool(d.get("magic")), "rarity": str(d.get("rarity") or ""),
+                    "in": str(names.get(holder) or "") if holder != data.get("id") else ""})
+    for it in data.get("customItems") or []:
+        out.append({"name": str(it.get("name") or "?"), "quantity": int(it.get("quantity") or 1), "equipped": False,
+                    "attuned": False, "magic": False, "rarity": "", "in": "", "custom": True})
+    return sorted(out, key=lambda x: (x["in"], x["name"].casefold()))
+
+
+def _uses(data):
+    out = []
+    for group, acts in (data.get("actions") or {}).items():
+        for a in acts or []:
+            lu = a.get("limitedUse") or {}
+            if not lu:
+                continue
+            out.append({"name": str(a.get("name") or "?"), "from": str(group), "used": int(lu.get("numberUsed") or 0),
+                        "max": int(lu.get("maxUses") or 0), "reset": RESETS.get(lu.get("resetType"), "")})
+    return sorted(out, key=lambda x: x["name"].casefold())
+
+
+def _spell_list(data):
+    out = {}
+    def take(sp, source):
+        d = sp.get("definition") or {}
+        if d.get("name"):
+            out.setdefault(d["name"], {"name": d["name"], "level": int(d.get("level") or 0), "source": source,
+                                       "prepared": bool(sp.get("prepared") or sp.get("alwaysPrepared"))})
+    for c in data.get("classSpells") or []:
+        cls = next(((k.get("definition") or {}).get("name", "") for k in data.get("classes") or []
+                    if k.get("id") == c.get("characterClassId")), "class")
+        for sp in c.get("spells") or []:
+            take(sp, cls)
+    for source, spells in (data.get("spells") or {}).items():
+        for sp in spells or []:
+            take(sp, str(source))
+    return sorted(out.values(), key=lambda s: (s["level"], s["name"].casefold()))
+
+
+def backup_parts(payload):
+    """v2.81: the parts of the sheet the summary does not keep. Each part is read on its own, so one D&D Beyond
+    change cannot stop the rest from being kept."""
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+    data = data or {}
+    out = {}
+    def part(key, fn):
+        try: out[key] = fn()
+        except Exception: pass
+    part("inventory", lambda: _inventory(data))
+    part("currency", lambda: {k: int((data.get("currencies") or {}).get(k) or 0) for k in ("pp", "gp", "ep", "sp", "cp")})
+    part("uses", lambda: _uses(data))
+    part("spell_list", lambda: _spell_list(data))
+    part("slots", lambda: [{"level": int(s.get("level") or 0), "used": int(s.get("used") or 0),
+                            "available": int(s.get("available") or 0)} for s in data.get("spellSlots") or []
+                           if s.get("available") or s.get("used")]
+                          + [{"level": int(s.get("level") or 0), "used": int(s.get("used") or 0),
+                              "available": int(s.get("available") or 0), "pact": True} for s in data.get("pactMagic") or []
+                             if s.get("available") or s.get("used")])
+    part("death_saves", lambda: {"failed": int((data.get("deathSaves") or {}).get("failCount") or 0),
+                                 "passed": int((data.get("deathSaves") or {}).get("successCount") or 0),
+                                 "stable": bool((data.get("deathSaves") or {}).get("isStabilized"))})
+    part("conditions", lambda: [CONDITIONS.get(c.get("id"), f"condition {c.get('id')}") + (f" {c['level']}" if c.get("level") else "")
+                                for c in data.get("conditions") or []])
+    part("inspiration", lambda: bool(data.get("inspiration")))
+    part("racial_traits", lambda: sorted({str((t.get("definition") or {}).get("name")) for t in (data.get("race") or {}).get("racialTraits") or []
+                                          if (t.get("definition") or {}).get("name")}))
+    part("background", lambda: str(((data.get("background") or {}).get("definition") or {}).get("name") or ""))
+    part("alignment", lambda: ALIGNMENTS.get(data.get("alignmentId"), ""))
+    part("looks", lambda: {label: _text(data.get(k)) for k, label in LOOKS if _text(data.get(k))})
+    part("traits", lambda: {label: _text((data.get("traits") or {}).get(k)) for k, label in TRAITS if _text((data.get("traits") or {}).get(k))})
+    part("notes", lambda: {label: _text((data.get("notes") or {}).get(k)) for k, label in NOTES if _text((data.get("notes") or {}).get(k))})
+    return out
+
+
+def backup_text(backup, section):
+    """Readable text for one Character history tab. backup is None for refreshes made before v2.81."""
+    if backup is None:
+        return "Not recorded in this version: refresh the character in Campaign names to keep the full sheet."
+    lines = []
+    if section == "inventory":
+        cur = backup.get("currency") or {}
+        lines.append("Money: " + ("  ".join(f"{cur[k]} {k}" for k in ("pp", "gp", "ep", "sp", "cp") if cur.get(k)) or "none"))
+        lines.append("")
+        where = None
+        for it in backup.get("inventory") or []:
+            if it["in"] != where:
+                where = it["in"]
+                lines.append(f"In {where}:" if where else "Carried:")
+            marks = [m for m, on in (("equipped", it["equipped"]), ("attuned", it["attuned"]),
+                                     (it["rarity"].lower() or "magic", it["magic"]), ("custom", it.get("custom"))) if on]
+            lines.append(f"  {it['quantity']} × {it['name']}" + (f"   ({', '.join(marks)})" if marks else ""))
+    elif section == "features":
+        lines.append("Background: " + (backup.get("background") or "—"))
+        lines.append("Racial traits: " + (", ".join(backup.get("racial_traits") or []) or "—"))
+        lines.append("")
+        lines.append("Limited uses (used / most, when they come back):")
+        for u in backup.get("uses") or []:
+            most = str(u["max"]) if u["max"] else "?"
+            lines.append(f"  {u['name']}: {u['used']} / {most}" + (f", back on a {u['reset']}" if u["reset"] else ""))
+        if not backup.get("uses"):
+            lines.append("  —")
+        lines.append("")
+        ds = backup.get("death_saves") or {}
+        lines.append(f"Death saves: {ds.get('passed', 0)} passed, {ds.get('failed', 0)} failed" + (", stable" if ds.get("stable") else ""))
+        lines.append("Conditions: " + (", ".join(backup.get("conditions") or []) or "none"))
+        lines.append("Inspiration: " + ("yes" if backup.get("inspiration") else "no"))
+    elif section == "spells":
+        slots = backup.get("slots") or []
+        lines.append("Spell slots used: " + ("  ".join(f"{'pact ' if s.get('pact') else ''}level {s['level']} {s['used']}/{s['available']}"
+                                                       for s in slots) or "—"))
+        lines.append("")
+        level = None
+        for s in backup.get("spell_list") or []:
+            if s["level"] != level:
+                level = s["level"]
+                lines.append("Cantrips:" if level == 0 else f"Level {level}:")
+            lines.append(f"  {s['name']}  ({s['source']}{', prepared' if s['prepared'] and level else ''})")
+    elif section == "description":
+        top = [f"Alignment: {backup['alignment']}"] if backup.get("alignment") else []
+        top += [f"{k}: {v}" for k, v in (backup.get("looks") or {}).items()]
+        lines += top + ([""] if top else [])
+        for group in ("traits", "notes"):
+            for label, text in (backup.get(group) or {}).items():
+                lines += [label, text, ""]
+        if not lines:
+            lines.append("Nothing written on the sheet.")
+    return "\n".join(lines).rstrip()
+
+
 def summarize(payload):
     """The parts of a character worth keeping per refresh."""
     data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
@@ -367,7 +522,7 @@ def summarize(payload):
             "spells": sorted(r["name"] for r in rows if r["category"] == "Spell"),
             "items": sorted(r["name"] for r in rows if r["category"] in ("Item", GEAR)),
             "magic_items": sorted(r["name"] for r in rows if r["category"] == "Item"),
-            "feats": sorted(r["name"] for r in rows if r["category"] == "Feat")}
+            "feats": sorted(r["name"] for r in rows if r["category"] == "Feat"), "backup": backup_parts(payload)}
 
 
 def _signed(n):
@@ -415,6 +570,24 @@ def changes(old, new):
                 out.append(f"Now {label}: " + ", ".join(sorted(after - before)))
             if before - after:
                 out.append(f"No longer {label}: " + ", ".join(sorted(before - after)))
+    if "backup" in old and "backup" in new:   # v2.81: the rest of the sheet
+        ob, nb = old["backup"], new["backup"]
+        if ob.get("currency") != nb.get("currency") and "currency" in ob:
+            cur = lambda c: "  ".join(f"{(c or {}).get(k, 0)} {k}" for k in ("pp", "gp", "ep", "sp", "cp") if (c or {}).get(k)) or "none"
+            out.append(f"Money {cur(ob.get('currency'))} → {cur(nb.get('currency'))}")
+        count = lambda b: {it["name"]: it["quantity"] for it in b.get("inventory") or []}
+        if "inventory" in ob:
+            before, after = count(ob), count(nb)
+            for name in sorted(set(before) & set(after)):
+                if before[name] != after[name]:
+                    out.append(f"{name} {before[name]} → {after[name]}")
+        for group in ("traits", "notes", "looks"):
+            if group in ob:
+                for label in sorted(set(ob.get(group) or {}) | set(nb.get(group) or {})):
+                    if (ob.get(group) or {}).get(label) != (nb.get(group) or {}).get(label):
+                        out.append(f"{label} changed on the sheet")
+        if "racial_traits" in ob and ob.get("racial_traits") != nb.get("racial_traits"):
+            out.append("Racial traits changed")
     return out
 
 

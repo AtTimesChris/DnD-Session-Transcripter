@@ -434,6 +434,9 @@ class Database:
                                 ("also_known_as", "TEXT NOT NULL DEFAULT ''")):
             if col not in dict_cols:
                 self.conn.execute(f"ALTER TABLE campaign_dictionary ADD COLUMN {col} {definition}")
+        snap_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(character_snapshots)")}
+        if snap_cols and "payload_z" not in snap_cols:   # v2.81: the whole D&D Beyond character data, compressed
+            self.conn.execute("ALTER TABLE character_snapshots ADD COLUMN payload_z BLOB")
         self.conn.commit()
         # Preserve the original Phase 2 transcript as the first comparable run.
         old = self.conn.execute("SELECT t.* FROM transcripts t LEFT JOIN transcript_runs v ON v.recording_id=t.recording_id WHERE v.id IS NULL").fetchall()
@@ -1147,23 +1150,37 @@ class Database:
                 "INSERT OR REPLACE INTO campaign_mishearings(id,campaign_id,heard_text,intended_text,source_session,status,created_at) VALUES(?,?,?,?,?,?,?)",
                 (str(uuid.uuid4()), campaign_id, heard, intended, "name review", "Candidate" if accept else "Rejected", stamp))
 
-    def save_character_snapshot(self, campaign_id, ddb_id, url, summary):
-        """Store one refresh. An identical summary to the latest one is not stored twice (returns False)."""
+    def save_character_snapshot(self, campaign_id, ddb_id, url, summary, payload=None):
+        """Store one refresh. An identical summary to the latest one is not stored twice (returns False).
+        payload (v2.81): the whole character data as D&D Beyond sent it, kept compressed beside the summary; on an
+        unchanged refresh it replaces the latest row's copy, so the newest data is always kept."""
+        import zlib
+        blob = zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"), 9) if payload is not None else None
         latest = self.character_snapshots(campaign_id, ddb_id, limit=1)
         body = json.dumps(summary, ensure_ascii=False, sort_keys=True)
         if latest and json.dumps(latest[0]["summary"], ensure_ascii=False, sort_keys=True) == body:
             with self.conn:   # same sheet: keep when it was first seen, note when it was last checked
                 self.conn.execute("UPDATE character_snapshots SET last_checked=? WHERE id=?", (now_iso(), latest[0]["id"]))
+                if blob is not None:
+                    self.conn.execute("UPDATE character_snapshots SET payload_z=? WHERE id=?", (blob, latest[0]["id"]))
             return False
         with self.conn:
             stamp = now_iso()
-            self.conn.execute("INSERT INTO character_snapshots(id,campaign_id,ddb_id,character_name,url,fetched_at,last_checked,summary_json) VALUES(?,?,?,?,?,?,?,?)",
-                              (str(uuid.uuid4()), campaign_id, str(ddb_id), summary.get("name", ""), url or "", stamp, stamp, body))
+            self.conn.execute("INSERT INTO character_snapshots(id,campaign_id,ddb_id,character_name,url,fetched_at,last_checked,summary_json,payload_z) VALUES(?,?,?,?,?,?,?,?,?)",
+                              (str(uuid.uuid4()), campaign_id, str(ddb_id), summary.get("name", ""), url or "", stamp, stamp, body, blob))
         return True
+
+    def character_payload(self, snapshot_id):
+        """v2.81: the whole character data kept with one refresh, or None (refreshes before v2.81)."""
+        import zlib
+        row = self.conn.execute("SELECT payload_z FROM character_snapshots WHERE id=?", (snapshot_id,)).fetchone()
+        if not row or row[0] is None:
+            return None
+        return json.loads(zlib.decompress(row[0]).decode("utf-8"))
 
     def character_snapshots(self, campaign_id, ddb_id=None, limit=None):
         """Newest first: [{'id','ddb_id','character_name','url','fetched_at','summary'}]."""
-        sql = "SELECT * FROM character_snapshots WHERE campaign_id=?" + (" AND ddb_id=?" if ddb_id else "") + " ORDER BY fetched_at DESC, rowid DESC"
+        sql = "SELECT id,ddb_id,character_name,url,fetched_at,last_checked,summary_json,payload_z IS NOT NULL AS has_payload FROM character_snapshots WHERE campaign_id=?" + (" AND ddb_id=?" if ddb_id else "") + " ORDER BY fetched_at DESC, rowid DESC"
         args = (campaign_id, str(ddb_id)) if ddb_id else (campaign_id,)
         if limit: sql += f" LIMIT {int(limit)}"
         out = []
@@ -1171,7 +1188,8 @@ class Database:
             try: summary = json.loads(r["summary_json"])
             except Exception: summary = {}
             out.append({"id": r["id"], "ddb_id": r["ddb_id"], "character_name": r["character_name"], "url": r["url"],
-                        "fetched_at": r["fetched_at"], "last_checked": r["last_checked"] or r["fetched_at"], "summary": summary})
+                        "fetched_at": r["fetched_at"], "last_checked": r["last_checked"] or r["fetched_at"], "summary": summary,
+                        "has_payload": bool(r["has_payload"])})
         return out
 
     def roll_overrides(self, run_id):

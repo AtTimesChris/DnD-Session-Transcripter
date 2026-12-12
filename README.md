@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.80.3
+# Local SessionKeeper — v2.81
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.80.3 (current)
+## v2.81 (current)
+
+Every D&D Beyond refresh now keeps the whole character; Character history shows inventory and money, features and uses, spells and slots, and the description and notes for each kept version, and can save a character file.
+
+## v2.80.3
 
 A filter for lines lying on top of another line (leftovers of a split or added line) and 📜 narration in Said as. v2.80.2 made the editor close faster and the database was thinned from 5.3 to 1.4 GB.
 

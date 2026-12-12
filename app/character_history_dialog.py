@@ -4,7 +4,10 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListW
                                QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit, QDialogButtonBox, QSplitter,
                                QTabWidget, QTreeWidget, QTreeWidgetItem)
 
-from .ddb_character import changes, sheet_text
+from .ddb_character import changes, sheet_text, backup_text
+
+TABS = (("inventory", "Inventory && money"), ("features", "Features && uses"), ("spells", "Spells && slots"),
+        ("description", "Description && notes"))   # v2.81: the rest of the sheet kept with each refresh
 
 COLS = ["First seen", "Last checked", "Level", "HP", "AC ≈", "Spells", "Magic items"]
 
@@ -48,12 +51,23 @@ class CharacterHistoryDialog(QDialog):
         right.addWidget(self.table)
         self.detail = QPlainTextEdit(); self.detail.setReadOnly(True)
         self.party = QTreeWidget(); self.party.setHeaderHidden(True)   # v2.50.2: a folder per kind, for this character
-        tabs = QTabWidget(); tabs.addTab(self.detail, "Sheet"); tabs.addTab(self.party, "Party inventory")
+        tabs = QTabWidget(); tabs.addTab(self.detail, "Sheet")
+        self.parts = {}
+        for key, title in TABS:
+            box = QPlainTextEdit(); box.setReadOnly(True)
+            self.parts[key] = box; tabs.addTab(box, title)
+        tabs.addTab(self.party, "Party inventory")
         right.addWidget(tabs)
         right.setSizes([260, 300])
         split.addWidget(right); split.setSizes([260, 880])
         layout.addWidget(split, 1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject)
+        self.save_btn = buttons.addButton("Save full character file…", QDialogButtonBox.ActionRole)
+        self.save_btn.setToolTip("Save everything D&D Beyond sent for the selected version as a .json file. It stays readable "
+                                 "after the character is deleted from D&D Beyond, and “D&D Beyond spells & items” can read "
+                                 "it back. D&D Beyond itself cannot import it.")
+        self.save_btn.clicked.connect(self._save_payload); self.save_btn.setEnabled(False)
+        layout.addWidget(buttons)
         self._load()
 
     def _load(self):
@@ -116,7 +130,31 @@ class CharacterHistoryDialog(QDialog):
                   "Class features: " + (", ".join(m["features"]) if m.get("features") else
                                         ("—" if "features" in m else "not recorded in this version (refresh the character)"))]
         self.detail.setPlainText("\n".join(lines))
+        for key, box in self.parts.items():
+            box.setPlainText(backup_text(m.get("backup"), key))
+        self.save_btn.setEnabled(bool(s.get("has_payload")))
+        self.save_btn.setToolTip(self.save_btn.toolTip() if s.get("has_payload") else
+                                 "This version was kept before v2.81, without the full data: refresh the character to keep it.")
         self._show_party(m.get("party"))
+
+    def _save_payload(self):
+        import json
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        r = self.table.currentRow()
+        if not getattr(self, "snaps", None) or not (0 <= r < len(self.snaps)):
+            return
+        s = self.snaps[r]
+        payload = self.db.character_payload(s["id"])
+        if payload is None:
+            QMessageBox.information(self, "Save full character file", "This version has no full data kept."); return
+        name = "".join(ch for ch in self._label(s["ddb_id"], s) if ch.isalnum() or ch in " -_").strip() or s["ddb_id"]
+        default = str(Path.home() / f"{name} {s['fetched_at'][:10]}.json")
+        path, _ = QFileDialog.getSaveFileName(self, "Save full character file", default, "Character data (*.json)")
+        if not path:
+            return
+        Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        QMessageBox.information(self, "Save full character file", f"Saved:\n{path}")
 
     def _show_party(self, party):
         self.party.clear()

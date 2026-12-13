@@ -837,8 +837,9 @@ class Database:
         if not row:
             raise ValueError("Transcript run not found.")
         stamp = now_iso()
-        old_segments = json.loads(row["segments_json"] or "[]")
-        new_segments = json.loads(segments_json or "[]")
+        from .json_parts import loads_list   # v2.82: in pieces, so the editor's window is not held up by its own save
+        old_segments = loads_list(row["segments_json"])
+        new_segments = loads_list(segments_json)
         old_map = json.loads(row["speaker_map_json"] or "{}")
         new_map = json.loads(speaker_map_json or "{}")
         with self.conn:

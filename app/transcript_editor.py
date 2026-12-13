@@ -106,7 +106,9 @@ class TranscriptSaveWorker(QThread):
         try:
             self.draft_path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.draft_path.with_suffix(".json.tmp")
-            temp.write_text(json.dumps(self.payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            from .json_parts import draft_text, dumps_list
+            segments_json = dumps_list(self.payload["segments"])   # v2.82: once, and in pieces (the window stays free)
+            temp.write_text(draft_text(self.payload, segments_json), encoding="utf-8")
             temp.replace(self.draft_path)
             from .database import Database
             # startup=False: a worker connection must never run migrations or
@@ -115,7 +117,7 @@ class TranscriptSaveWorker(QThread):
             before_rowid = db.transcript_edit_event_cursor(self.run_id)
             db.update_transcript_run(
                 self.run_id, self.payload["text"],
-                json.dumps(self.payload["segments"], ensure_ascii=False),
+                segments_json,
                 json.dumps(self.payload["speaker_map"], ensure_ascii=False)
             )
             events = [dict(x) for x in db.transcript_edit_events_since(self.run_id, before_rowid)]
@@ -147,6 +149,7 @@ class TranscriptEditor(QDialog):
         self.run=run; self.audio_path=audio_path; self.backup_dir=Path(backup_dir); self.draft_path=self.backup_dir / "transcript_drafts" / f"{run['id']}.json"; self.vocabulary_terms=sorted(set(vocabulary_terms or []), key=str.casefold); self.vocabulary_aliases=dict(vocabulary_aliases or {}); self.edit_events=edit_events or []; self.autosave_callback=autosave_callback; self.database_path=database_path; self.logger=logger
         self.name_db=name_db; self.campaign_id=campaign_id
         self._save_worker=None; self._retired_workers=[]; self._pending_save_payload=None; self._save_error=""
+        self._rows_version=0; self._shared_rows=(0,None)   # v2.82: see _rows_shared
         self._final_autosave_flushed=False; self._deferred_history_events=[]
         self._dirty=False; self._discard_unsaved=False
         self._requested_seek_ms=None; self._seek_requested_at=0.0; self._filtered_playback_queue=[]
@@ -772,7 +775,7 @@ class TranscriptEditor(QDialog):
         timer=getattr(self,"_undo_timer",None)
         if timer is not None: timer.stop()
         if getattr(self,"_undo_key",None) is None: self._undo_reset(); return
-        try: cur=self._read_rows()
+        try: cur=self._read_rows(); self._shared_rows=(self._rows_version,cur)   # always a fresh read; the others may use it
         except Exception: return  # half-typed timestamp: capture on the next pause
         key=self._state_key(cur)
         if key==self._undo_key: return
@@ -914,6 +917,7 @@ class TranscriptEditor(QDialog):
             self.find_edit.setFocus()
 
     def _set_row_text(self,row,text):
+        self._rows_version+=1
         staged=self._staged_segment(row)
         if staged is not None:
             staged['text']=text; item=self.table.item(row,3)
@@ -989,8 +993,17 @@ class TranscriptEditor(QDialog):
         # or trigger a database write. Real edits call _schedule_draft_save.
         self._suggestion_timer.start()   # v2.67: also while hidden, for the count on the button
 
+    def _rows_shared(self):
+        """v2.82: every line as last read, when nothing was edited since: after a pause in typing the undo step, the
+        autosave, the Reviewed count and the duplicates count each read every line again (the 0.2 s hitch). Read only:
+        never change what it returns. Closing the editor and every tool still read the lines afresh."""
+        version,rows=self._shared_rows
+        if rows is None or version!=self._rows_version:
+            rows=self._read_rows(); self._shared_rows=(self._rows_version,rows)
+        return rows
+
     def _schedule_draft_save(self, *_):
-        self._dirty=True
+        self._dirty=True; self._rows_version+=1
         self._edit_version=getattr(self,"_edit_version",0)+1   # v2.45: the roll finder beside the editor looks again when this changes
         self._final_autosave_flushed=False
         timer = getattr(self, "_draft_timer", None)
@@ -1003,10 +1016,13 @@ class TranscriptEditor(QDialog):
     def _update_coverage(self):
         """Reviewed (locked) speech per speaker: shows how much evidence a re-check has to work with."""
         totals={}; reviewed_lines=0
-        for row in range(self.table.rowCount()):
-            try:
-                seg=self._row_segment(row)
-            except Exception: continue
+        try: rows=self._rows_shared()
+        except Exception:   # a half-typed time: count the lines that can be read
+            rows=[]
+            for row in range(self.table.rowCount()):
+                try: rows.append(self._row_segment(row))
+                except Exception: continue
+        for seg in rows:
             reviewed_lines+=bool(seg["speaker_confirmed"])
             sid=seg["speaker_id"]
             if not seg["speaker_confirmed"] or not sid: continue
@@ -1022,8 +1038,8 @@ class TranscriptEditor(QDialog):
         parts=[f"{self._speaker_label(sid)} {mmss(totals.get(sid,0.0))}{' ✓' if totals.get(sid,0.0)>=60 else ''}" for sid in ids]
         self.coverage_label.setText("Reviewed speech (aim ~1:00 each, then close the editor and run Identify / re-check speakers): "+"  ·  ".join(parts))
 
-    def _snapshot_payload(self):
-        text_content, segments, speaker_map = self._values_raw()
+    def _snapshot_payload(self, shared=False):
+        text_content, segments, speaker_map = self._values_raw(self._rows_shared() if shared else None)
         return {"run_id": self.run["id"], "saved_at": datetime.datetime.now().astimezone().isoformat(),
                 "text": text_content, "segments": segments, "speaker_map": speaker_map}
 
@@ -1031,7 +1047,7 @@ class TranscriptEditor(QDialog):
     def _write_draft(self):
         try:
             snapshot_started=time.perf_counter()
-            payload = self._snapshot_payload()
+            payload = self._snapshot_payload(shared=True)
             if self.logger:
                 self.logger.debug("Transcript autosave snapshot captured | run=%s | segments=%s | capture_ms=%.1f",
                     self.run["id"], len(payload["segments"]), (time.perf_counter()-snapshot_started)*1000)
@@ -1344,6 +1360,7 @@ class TranscriptEditor(QDialog):
                 else: w.setExtraSelections([])
 
     def _render_segments(self):
+        self._rows_version+=1
         # Suppress repeated layout/paint work while rebuilding the widget-heavy table.
         self.table.setUpdatesEnabled(False)
         try:
@@ -1600,7 +1617,7 @@ class TranscriptEditor(QDialog):
             self.tool_gaps_btn.setText("Suggested ranges · "+(f"{gp[1]} gaps checked" if gp[0] is not None and gp[1]!="no gaps"
                                                                else ("no gaps" if gp[1]=="no gaps" else "not opened")))
             from .run_import import duplicate_pairs
-            n=len(duplicate_pairs(self._read_rows()))
+            n=len(duplicate_pairs(self._rows_shared()))
             self.tool_dupes_btn.setText(f"Review duplicates · {n}")
             if db and hasattr(db,"quotes") and self.run.get("recording_id"):
                 self.tool_quotes_btn.setText(f"❝ Quotes · {len(db.quotes(self.run['recording_id']))}")
@@ -3695,11 +3712,11 @@ class TranscriptEditor(QDialog):
         text,segments,mapping=self._values_raw()
         return text,json.dumps(segments,ensure_ascii=False),json.dumps(mapping,ensure_ascii=False)
 
-    def _values_raw(self):
+    def _values_raw(self, segments=None):
         """(text, segments, speaker map) as Python objects. The autosave uses these directly: turning them
         into JSON and straight back on the window's thread was wasted work on every autosave (v2.31.3);
         the background save does the JSON once."""
-        segments=self._read_rows(); mapping={}
+        segments=self._read_rows() if segments is None else segments; mapping={}
         for r in range(self.mapping_table.rowCount()):
             sid=self.mapping_table.item(r,0).text(); role=self.mapping_table.cellWidget(r,1); include=self.mapping_table.cellWidget(r,5)
             mapping[sid]={"role":role.currentText() if role else "Unknown","player":self.mapping_table.item(r,2).text().strip() if self.mapping_table.item(r,2) else "",

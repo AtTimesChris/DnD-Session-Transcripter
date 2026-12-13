@@ -105,6 +105,17 @@ def talk_split_line(segments, talk_choices, speaker_map):
             f"({'guessed' if not mine else f'guessed, {mine} line(s) set by you'})")
 
 
+def fights_line(roll_rows):
+    """'- Fights: 2, 24 min in all (0:41:00–0:55:10, 2:10:00–2:20:00)' from the roll finder's rows; '' when none."""
+    from .stats_more import fights
+    found = fights(list(roll_rows or ()))
+    if not found:
+        return ""
+    total = sum(f["end"] - f["start"] for f in found)
+    spans = ", ".join(f"{clock(f['start'])[:7]}–{clock(f['end'])[:7]}" for f in found)
+    return f"- Fights: {len(found)}, {minutes_text(total)} in all ({spans})"
+
+
 def character_of(speaker_map, characters=None):
     """speaker id -> the character name used in notes ('' for the DM)."""
     chars = {str(p).casefold(): c for p, c in (characters or {}).items() if c}
@@ -133,6 +144,9 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
     if segments and party:
         length = max((float(s.get("end") or 0) for s in segments), default=0.0)
         party.append(f"- Recording: {minutes_text(length)}")
+        fight_line = fights_line(roll_rows)   # v2.82 (N99): minutes in fights
+        if fight_line:
+            party.append(fight_line)
         split = talk_split_line(segments, talk_choices, speaker_map)   # v2.77 (N99)
         if split:
             party.append(split)

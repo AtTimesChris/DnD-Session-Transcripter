@@ -46,3 +46,13 @@ def test_the_export_carries_it_into_the_next_note(tmp_path):
     first, second = (open(p, encoding="utf-8").read() for _n, p, _s in done)
     assert "## From last time" in second and "last said 9 in Session 1" in second and "(given in Session 1)" in second
     assert "Nothing said aloud" in first
+
+
+def test_fights_in_the_party_part():
+    from app.session_note import build_sections, fights_line
+    rows = [{"kind": "roll", "check_kind": "attack", "start": s, "role": "Player", "character": "Mira"} for s in (2460, 2700, 7800, 8000)]
+    line = fights_line(rows)
+    assert line.startswith("- Fights: 2, ") and "0:40:55–0:45:05" in line
+    assert fights_line([]) == ""
+    party = build_sections("S", SMAP, roll_rows=rows, segments=ONE)["party"]
+    assert "- Fights: 2" in party

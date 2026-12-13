@@ -1,0 +1,39 @@
+"""v2.82 (N39): what an item or a feature does is not a roll; a real result is still read. Made-up lines only."""
+import pytest
+
+from app.roll_finder import find_rolls, read_results
+
+
+@pytest.mark.parametrize("text", [
+    "It's either a 1 or a nat 20.", "It can be a nat 1 or a nat 20.", "I've got my coin that flips to a natural 20.",
+    "It's a ring that turns a roll into a nat 20.", "It can change the roll to a natural 1.",
+    "If you roll a nat 1 it breaks.", "Whenever I roll a natural 20 I get one back.", "It counts as a natural 20."])
+def test_a_description_is_not_a_roll(text):
+    assert read_results(text) == []
+
+
+@pytest.mark.parametrize("text,nat", [
+    ("Nat 20!", 20), ("That's a natural 1.", 1), ("I rolled a nat 20.", 20), ("It flipped to a nat 20.", 20),
+    ("That makes it a nat 20.", 20), ("I got a nat 20 when I hit him.", 20), ("Can I use my coin? Nat 20.", 20)])
+def test_a_real_result_is_still_read(text, nat):
+    assert [r["nat"] for r in read_results(text)] == [nat]
+
+
+def test_a_number_on_the_same_line_is_kept():
+    got = read_results("If I roll a nat 20 it doubles, but that's a 14.")
+    assert [(r["total"] or r["die"]) for r in got] == [14] and not got[0]["nat"]
+
+
+def test_a_description_with_no_ask_makes_no_row():
+    segs = [{"_edit_id": i, "start": i * 3.0, "end": i * 3.0 + 2, "speaker_id": s, "text": t} for i, (s, t) in enumerate([
+        ("p", "I've got my coin that flips."), ("p", "It's either a 1 or a nat 20."), ("d", "Nice.")])]
+    assert find_rolls(segs, dm={"d"}) == []
+
+
+def test_no_row_in_the_roll_finder():
+    segs = [{"_edit_id": i, "start": i * 3.0, "end": i * 3.0 + 2, "speaker_id": s, "text": t} for i, (s, t) in enumerate([
+        ("d", "Make a Perception check."), ("p", "I've got my coin that flips."), ("p", "It's either a 1 or a nat 20."),
+        ("p", "But I'll just roll."), ("p", "That's a 14.")])]
+    ev = find_rolls(segs, dm={"d"})
+    numbers = [r.get("nat") or r.get("total") or r.get("die") for e in ev for r in e["results"]]
+    assert 14 in numbers and 20 not in numbers and 1 not in numbers

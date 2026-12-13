@@ -252,6 +252,23 @@ def counting(text):
 _STAT_BLOCK = re.compile(r"\b(?:an |the )?average of\s+\w+\s+(?:\w+\s)?damage\b|\b(?:does|deals|do|deal) an average\b", re.I)
 
 
+# v2.82 (N39): what a feature or an item does, not a roll: "either a 1 or a nat 20", "my coin that flips to a natural 20",
+# "if you roll a nat 1", "counts as a nat 20". Only wording that cannot be a result is listed: "it flipped to a nat 20" and
+# "that makes it a nat 20" are still read. The phrase alone is left out, so a real number on the same line is kept.
+_A_NAT = r"(?:an?\s+)?(?:nat(?:ural)?\s+|not\s+)?(?:20|twenty|1|one)"
+_DESCRIBES = re.compile(
+    rf"\b(?:either\s+{_A_NAT}\s+or\s+{_A_NAT}|an?\s+(?:nat(?:ural)?\s+)?(?:1|one)\s+or\s+an?\s+nat(?:ural)?\s+(?:20|twenty)"
+    rf"|an?\s+nat(?:ural)?\s+(?:20|twenty)\s+or\s+an?\s+(?:nat(?:ural)?\s+)?(?:1|one)"
+    rf"|(?:\w+\s+(?:that|which)|can|could|lets?\s+(?:me|you))\s+(?:flips?|turns?|changes?)\s+(?:(?:it|that|any|a|an|the|my|your|one)\s+)?(?:roll\s+|dice?\s+)?"
+    rf"(?:in)?to\s+(?:be\s+)?an?\s+nat(?:ural)?\s+(?:20|twenty|1|one)"
+    rf"|(?:if|when|whenever|every\s+time|any\s*time)\s+(?:you|i|we|he|she|they|someone|anyone)\s+(?:rolls?|gets?)\s+an?\s+nat(?:ural)?\s+(?:20|twenty|1|one)"
+    rf"|(?:counts?|counted|treat(?:s|ed)?\s+(?:it|that|them)?)\s*as\s+an?\s+nat(?:ural)?\s+(?:20|twenty|1|one))\b", re.I)
+
+
+def _nat_said(text):
+    return _NAT.search(_DESCRIBES.sub(" … ", text or ""))
+
+
 def read_results(text):
     """Numbers someone says about a d20 roll: [{'kind':'d20','die','bonus','total','nat','said'}] (missing parts None),
     a 'DC 13' a player states ({'kind':'dc','total':13}), and damage rolls (see read_damage)."""
@@ -261,6 +278,7 @@ def read_results(text):
         return []   # v2.46: counting squares of movement, not a roll
     if _STAT_BLOCK.search(text):
         return []   # v2.74: a stat block read out ("an average of 6 damage a hit, two attacks, +5 to hit")
+    text = _DESCRIBES.sub(" … ", text or "")   # v2.82
     out, used = [], []
     for m in _DC.finditer(text or ""):
         out.append({"kind": "dc", "die": None, "bonus": None, "total": number(m.group("n")), "nat": None, "said": m.group(0)})
@@ -602,7 +620,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             # in a contest, when the DM says it); other talk is passed over and the check stays open
             if _strong_results(read_results(text)) and (speaker not in dm or current.get("opposed")):
                 in_window = long_only = True
-            elif not unasked_roll(text) and not _NAT.search(text) and _heal_line(ordered, i, t) is None:
+            elif not unasked_roll(text) and not _nat_said(text) and _heal_line(ordered, i, t) is None:
                 continue
         if (in_window and current["check"][0] == "dm_attack" and speaker in dm and _DM_ATTACK.search(text)
                 and not _AC_ASKED_ONLY.search(text)
@@ -652,7 +670,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 check, unasked = None, False   # v2.61: "You deserve that two bludgeoning damage": the DM's damage said again
         elif not check and current["check"][0] in ("damage", "dc") and unasked_roll(text) == ("unknown", None):
             check = ("unknown", None); unasked = True   # "17 plus 6" just after someone talked about damage is a new d20 roll
-        if not check and _NAT.search(text) and not in_window and not _WOULD_HAVE.search(text):
+        if not check and _nat_said(text) and not in_window and not _WOULD_HAVE.search(text):
             check = ("unknown", None); unasked = True   # a natural 20 / 1 said on its own is worth a row
         if check and check[0] != "dm_attack" and not unasked and read_results(text) and not _ASKED.search(text):
             unasked = True   # the line gives its own result ("Ten points of damage"): said, not asked for

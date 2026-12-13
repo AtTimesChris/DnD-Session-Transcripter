@@ -20,7 +20,7 @@ from .roll_finder import combat_log, session_stats
 from .death_saves import death_saves, line as death_line
 from .talk_time import by_person, minutes_text, share_text, to_remember
 
-SECTIONS = [("party", "Party"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
+SECTIONS = [("party", "Party"), ("carried", "From last time"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
             ("achievements", "Achievements"), ("combat", "Combat"), ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
 _BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
 _STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
@@ -105,8 +105,22 @@ def talk_split_line(segments, talk_choices, speaker_map):
             f"({'guessed' if not mine else f'guessed, {mine} line(s) set by you'})")
 
 
+def character_of(speaker_map, characters=None):
+    """speaker id -> the character name used in notes ('' for the DM)."""
+    chars = {str(p).casefold(): c for p, c in (characters or {}).items() if c}
+
+    def who(sid):
+        m = (speaker_map or {}).get(sid)
+        m = m if isinstance(m, dict) else {}
+        if (m.get("role") or "") == "DM":
+            return ""
+        player = (m.get("player") or "").strip()
+        return (m.get("character") or "").strip() or chars.get(player.casefold(), "") or player
+    return who
+
+
 def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
-                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None):
+                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None, carried=None):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
     from .events import events_markdown, quests_markdown
     rows = list(roll_rows or ())
@@ -123,6 +137,9 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         if split:
             party.append(split)
     out["party"] = "\n".join(party) if party else "_Map the speakers to players in the transcript editor to list who played._"
+    # v2.82 (N166): from the sessions before (worked out by the export, which goes through them in order)
+    out["carried"] = ("\n".join(carried) + "\n\n_From what was said aloud; check against the D&D Beyond sheets._" if carried else
+                      "_Nothing said aloud about hit points or inspiration carries over to this session._")
     out["quotes"] = "\n".join(quotes_markdown(list(quotes or ()), characters=characters).split("\n")[2:]).strip() or "_No quotes kept yet._"
     def _name(sid):
         m = (speaker_map or {}).get(sid)
@@ -151,14 +168,7 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
             combat.append(f"- {clock(f['start'])} {death_line(f, clock)}")
     if segments:   # v2.78 (N56): hit points said aloud, one line per character
         from .hp_said import hp_lines, hp_readings
-        chars = {str(p).casefold(): c for p, c in (characters or {}).items() if c}
-        def _who(sid):
-            m = (speaker_map or {}).get(sid)
-            m = m if isinstance(m, dict) else {}
-            if (m.get("role") or "") == "DM":
-                return ""
-            player = (m.get("player") or "").strip()
-            return (m.get("character") or "").strip() or chars.get(player.casefold(), "") or player
+        _who = character_of(speaker_map, characters)
         said = hp_lines(hp_readings(segments, _who), clock)
         if said:
             combat += ["", "Hit points said aloud:"] + said

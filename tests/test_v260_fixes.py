@@ -22,9 +22,6 @@ def test_enter_in_target_box_saves_when_the_focus_is_on_the_list_box(app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from app.roll_finder_dialog import C_TARGET
-    for w in app.topLevelWidgets():   # windows left open by earlier tests took the focus after the first letter now and then
-        w.hide()
-    QTest.qWait(50)
     overrides = {}
     d = _dialog(overrides)
     d.show(); d.activateWindow(); app.processEvents()

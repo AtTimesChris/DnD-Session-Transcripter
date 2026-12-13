@@ -158,7 +158,7 @@ def write_transcript_note(path: Path, content: str):
 
 
 # v2.81.1: the optional parts named in the log, so a test can see which ones a note got
-NOTE_PARTS = ("Inspiration:", "Levelling up", "Time in the game:", "Hit points said aloud:", "Talk:", "joking / off topic", "narration")
+NOTE_PARTS = ("Inspiration given and not yet used", "Inspiration:", "Levelling up", "Time in the game:", "Hit points said aloud:", "Talk:", "joking / off topic", "narration")
 
 
 def export_session_notes(campaign, items, vault_path, root_folder, logger):
@@ -166,13 +166,19 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
     rolls, luck and a link to the transcript note. items: iterable of dicts {recording_name, title, played_on,
     speaker_map, quotes, roll_rows}. Only the generated parts between their markers are replaced on a later export;
     what you write in the note stays. -> [(recording_name, path, status)]."""
-    from .session_note import build_sections, write_session_note
+    from .carry_over import carried_lines, next_state
+    from .session_note import build_sections, character_of, clock, write_session_note
+    state = {}   # v2.82 (N166): carried from each session to the next, in the list's order
     folder = campaign_folder(vault_path, root_folder, campaign) / "Sessions"
     results = []
     for it in items:
         title = it.get("title") or Path(it["recording_name"]).stem
         transcript = it.get("transcript_name") or (safe_folder_name(Path(it["recording_name"]).stem) + " - transcript")
-        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript,
+        who = character_of(it.get("speaker_map"), it.get("characters"))
+        dm = {sid for sid, m in (it.get("speaker_map") or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+        carried = carried_lines(state, it.get("segments") or (), who, clock)
+        state = next_state(state, it.get("segments") or (), who, dm, title)
+        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript, carried=carried,
                                   characters=it.get("characters"), segments=it.get("segments"),
                                   talk_choices=it.get("talk_choices"), events=it.get("events"), quests=it.get("quests"),
                                   recording_id=it.get("recording_id", ""), titles=it.get("titles"))

@@ -64,6 +64,10 @@ class MainWindow(QMainWindow):
         self._queue_active_task_id = None
         self._queue_active_task_failed = False
         self._queue_running = False
+        from .run_checks import KeepAwake   # v2.82 (N155)
+        self._awake = KeepAwake()
+        self._awake_timer = QTimer(self); self._awake_timer.setInterval(20000)
+        self._awake_timer.timeout.connect(self._keep_awake_while_busy)   # runs only while something is processing
         self._queue_paused = False
         self._open_editors = []
         self.setWindowTitle(f"Local SessionKeeper – v{APP_VERSION}")
@@ -312,6 +316,26 @@ class MainWindow(QMainWindow):
             return "✓ Transcribed → ✓ Speakers → ✓ All reviewed", "Every line is ticked Reviewed."
         pct = f"{reviewed/total*100:.0f}%" if total else "0%"
         return f"✓ Transcribed → ✓ Speakers → {pct} reviewed", "Next: review the speakers in the editor (Ctrl+Enter ticks a line and moves on)."
+
+    def _keep_awake_while_busy(self):
+        """v2.82 (N155): looked at every 20 seconds; between two queued tasks the PC stays awake too."""
+        busy = self._audio_worker_running() or (self._queue_running and not getattr(self, "_queue_paused", False))
+        if self._awake.update(busy):
+            self.logger.info("Windows kept awake while processing" if self._awake.on else "Windows may sleep again")
+        if not busy:
+            self._awake_timer.stop()   # an idle window has no timer running (one ticking on every window crashed Python at exit)
+
+    def _run_starting(self):
+        """v2.82: a transcription, speaker identification or the queue starts: keep Windows awake, check the disk."""
+        self._awake_timer.start(); QTimer.singleShot(0, self._keep_awake_while_busy)
+        self._note_disk_space()
+
+    def _note_disk_space(self):
+        """v2.82 (N152): only a note; the run goes on."""
+        from .run_checks import space_note
+        note = space_note([self.config.get("recordings_dir", "recordings"), self.config.get("data_dir", "data")])
+        if note:
+            self.logger.warning(note); self._notify_main(note)
 
     def _audio_worker_running(self):
         return bool((self.transcription_thread and self.transcription_thread.isRunning()) or
@@ -1292,6 +1316,7 @@ class MainWindow(QMainWindow):
         dialog = getattr(self, "diarization_progress", None)
         if dialog is not None:
             dialog.blockSignals(True)   # closing a progress window counts as Stop; this close is the app's own
+            dialog.reset()   # v2.82: as in background.py: without it Qt's own timer can open the window after the work ended
             dialog.close()
             self.diarization_progress = None
 
@@ -1341,7 +1366,7 @@ class MainWindow(QMainWindow):
             self._notify("The processing queue is already running."); return
         if self._audio_worker_running():
             QMessageBox.information(self,"Busy","Wait for the current manual processing task to finish before starting the queue."); return
-        self._queue_running=True; self._queue_paused=False; self.pause_queue_btn.setText("Pause queue"); self.start_queue_btn.setEnabled(False); self._start_next_processing_task()
+        self._queue_running=True; self._queue_paused=False; self._awake_timer.start(); self.pause_queue_btn.setText("Pause queue"); self.start_queue_btn.setEnabled(False); self._start_next_processing_task()
 
     def _select_recording_row(self, rid):
         for r in range(self.recording_table.rowCount()):
@@ -1668,6 +1693,7 @@ class MainWindow(QMainWindow):
         self.pause_transcription_btn.setEnabled(True)
         self.pause_transcription_btn.setText("Pause")
         self.stop_transcription_btn.setEnabled(True)
+        self._run_starting()
         self.transcription_thread = QThread(self)
         self.transcription_worker = TranscriptionWorker(
             rid, rec["original_path"], model_size, device, compute, context,
@@ -2496,6 +2522,7 @@ class MainWindow(QMainWindow):
         self._diarization_last_error = False
         self._diarization_status_text = "Speaker identification started…"
         self._diarizing_run_id = run['id']
+        self._run_starting()
         self.diarization_thread = QThread(self)
         # Diarization is a separate stage; the user-selected device is used only after transcription has finished.
         device = self.config.get('diarization_device', 'cpu')

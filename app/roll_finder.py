@@ -335,8 +335,11 @@ def read_results(text):
     if not out and not damage:   # a line that is only a number ("Seventeen.", "12")
         words = re.findall(r"[a-z0-9]+", clean.lower())
         # v2.82: "Um, it's... 13.", "Six with advantage." (two skill checks missed in Sessions 6 and 8)
+        kept = words
         while len(words) > 1 and words[0] in ("um", "umm", "uh", "so", "okay", "ok", "it", "s", "its"):
             words = words[1:]
+        if words[:1] in (["a"], ["an"]) and words is not kept:
+            words = kept   # "It's a …": not the number 1
         if len(words) == 3 and words[1] == "with" and words[2] in ("advantage", "disadvantage"):
             words = words[:1]
         if len(words) >= 2 and words[0] == "number" and (number(" ".join(words[1:])) or 0) >= 8:

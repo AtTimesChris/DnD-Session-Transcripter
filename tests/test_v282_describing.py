@@ -46,3 +46,14 @@ def test_counting_movement_in_words_is_not_a_roll():
     assert read_results("five, ten, fifteen, twenty, and I stop.") == []
     assert not counting("I rolled a fifteen and a twenty.") and not counting("one, two, three")
     assert [r["total"] for r in read_results("That is fifteen.")] == [15]
+
+
+@pytest.mark.parametrize("text,n", [("Um, it's... 13.", 13), ("Uh, 12.", 12), ("So 15.", 15), ("Six with advantage.", 6),
+                                    ("13 with disadvantage", 13)])
+def test_a_number_with_a_filler_word_is_read(text, n):
+    assert [r["total"] for r in read_results(text)] == [n]
+
+
+@pytest.mark.parametrize("text", ["okay", "It's a joke.", "So, um, two goblins.", "Uh, five feet."])
+def test_fillers_alone_are_not_numbers(text):
+    assert read_results(text) == []

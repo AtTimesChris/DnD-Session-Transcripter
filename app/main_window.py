@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         self._queue_active_task_id = None
         self._queue_active_task_failed = False
         self._queue_running = False
+        QTimer.singleShot(3000, self._check_database)   # v2.82 (N148), once the window is up
         from .run_checks import KeepAwake   # v2.82 (N155)
         self._awake = KeepAwake()
         self._awake_timer = QTimer(self); self._awake_timer.setInterval(20000)
@@ -324,6 +325,36 @@ class MainWindow(QMainWindow):
             self.logger.info("Windows kept awake while processing" if self._awake.on else "Windows may sleep again")
         if not busy:
             self._awake_timer.stop()   # an idle window has no timer running (one ticking on every window crashed Python at exit)
+
+    def _check_database(self):
+        """v2.82 (N148): SQLite's quick check in the background at start; a note only when something is wrong."""
+        path = getattr(self.db, "path", None)
+        if not path or not Path(path).is_file():
+            return
+        import threading
+        answer = []
+
+        def check():   # a plain thread: nothing of Qt in it, so a window closed meanwhile cannot crash the program
+            from .run_checks import quick_check
+            try:
+                answer.append(quick_check(path))
+            except Exception as exc:
+                answer.append(f"could not be checked: {exc}")
+        threading.Thread(target=check, daemon=True, name="database check").start()
+        poll = QTimer(self); poll.setInterval(500)
+
+        def look():
+            if answer:
+                poll.stop(); poll.deleteLater(); self._database_checked(answer[0])
+        poll.timeout.connect(look); poll.start()
+
+    def _database_checked(self, answer):
+        if answer == "ok":
+            self.logger.info("Database quick check: ok")
+            return
+        self.logger.error("Database quick check: %s", answer)
+        self._notify_main("The database check found a problem: " + answer[:300] + ". Keep a copy of the data folder before "
+                          "changing anything, and see the log.")
 
     def _run_starting(self):
         """v2.82: a transcription, speaker identification or the queue starts: keep Windows awake, check the disk."""

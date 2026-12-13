@@ -51,3 +51,16 @@ def space_note(folders, usage=shutil.disk_usage, low=LOW_SPACE):
         if free < low:
             out.append(f"{p.anchor} has {free / 1024 ** 3:.1f} GB free")
     return ("Little disk space left: " + ", ".join(out) + ". A run may stop part-way. Queue → Free disk space… can help.") if out else ""
+
+
+def quick_check(db_path):
+    """v2.82 (N148): SQLite's own quick check, on a read-only connection of its own (nothing is written).
+    -> 'ok', or what SQLite reports (first 5 lines)."""
+    import sqlite3
+    uri = "file:" + Path(db_path).absolute().as_posix() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=30)
+    try:
+        rows = [str(r[0]) for r in conn.execute("PRAGMA quick_check").fetchmany(5)]
+    finally:
+        conn.close()
+    return "ok" if rows == ["ok"] else "; ".join(rows) or "no answer"

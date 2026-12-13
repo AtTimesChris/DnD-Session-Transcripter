@@ -43,3 +43,39 @@ def test_the_main_window_follows_the_queue(window):
     assert not w._awake_timer.isActive()   # idle: no timer running
     w._queue_paused = False; w._run_starting(); assert w._awake_timer.isActive()
     w._queue_running = False; w._keep_awake_while_busy(); assert not w._awake_timer.isActive()
+
+
+def test_quick_check_reads_only(tmp_path):
+    import sqlite3
+    from app.run_checks import quick_check
+    p = tmp_path / "probe.sqlite3"
+    c = sqlite3.connect(p); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit(); c.close()
+    before = p.stat().st_mtime_ns
+    assert quick_check(p) == "ok" and p.stat().st_mtime_ns == before
+    p.write_bytes(b"SQLite format 3\0" + b"\xff" * 4000)
+    try:
+        answer = quick_check(p)
+    except sqlite3.DatabaseError:
+        answer = "error"
+    assert answer != "ok"
+
+
+def test_a_problem_is_noted(window, monkeypatch):
+    w, _db, _tmp = window
+    said = []
+    monkeypatch.setattr(w, "_notify_main", said.append)
+    w._database_checked("ok"); assert said == []
+    w._database_checked("row 7 missing from index"); assert "row 7 missing" in said[0]
+
+
+def test_the_check_runs_at_start_and_reports(window, app):
+    from PySide6.QtTest import QTest
+    w, _db, _tmp = window
+    seen = []
+    w._database_checked = seen.append
+    w._check_database()
+    for _ in range(40):
+        if seen:
+            break
+        QTest.qWait(100)
+    assert seen == ["ok"]

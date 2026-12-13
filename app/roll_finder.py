@@ -181,7 +181,8 @@ _TYPED_DMG = re.compile(rf"\b(?P<n>{_NUM})\s+(?:points?\s+(?:of\s+)?)?(?:acid|bl
 # v2.61: a die with its count in words or digits ("three D6", "2d8"): taken out whole, so "that's three D6" is no total of 3
 _COUNTED_DIE = re.compile(rf"(?:\b(?:{_NUM}|a)\s*)?\bd\s?\d{{1,3}}\b|\b\d+\s*d\s?\d{{1,3}}\b", re.I)
 _SUM_DMG = re.compile(rf"\b(?P<a>{_NUM})\s*(?:plus|\+|and)\s*(?P<b>{_NUM})\s*(?:points? of\s*)?(?:\w+\s)?damage\b", re.I)
-_COUNT_NUM = re.compile(r"\b(\d{1,3})\b")
+_COUNT_NUM = re.compile(rf"\b(\d{{1,3}}|thirty|forty|fifty|sixty|{_NUM})\b", re.I)   # v2.82: "five, ten, fifteen" too
+_TENS = {"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60}
 
 
 _FACE = re.compile(rf"\b{_NUM}\b", re.I)
@@ -243,7 +244,7 @@ def misheard_words(text):
 def counting(text):
     """v2.46: a line counting out movement ("5, 10, 15, 20, 25": squares of 5 ft), not a roll: three or more numbers,
     all multiples of 5, never going down, reaching 15 or more."""
-    nums = [int(n) for n in _COUNT_NUM.findall(text or "")]
+    nums = [n for n in (_TENS.get(w.lower()) or number(w) for w in _COUNT_NUM.findall(text or "")) if n is not None]
     if len(nums) < 3:
         return False
     return all(n % 5 == 0 for n in nums) and all(b >= a for a, b in zip(nums, nums[1:])) and nums[-1] >= 15

@@ -37,3 +37,12 @@ def test_no_row_in_the_roll_finder():
     ev = find_rolls(segs, dm={"d"})
     numbers = [r.get("nat") or r.get("total") or r.get("die") for e in ev for r in e["results"]]
     assert 14 in numbers and 20 not in numbers and 1 not in numbers
+
+
+def test_counting_movement_in_words_is_not_a_roll():
+    # v2.82 (from a No roll reason): the movement rule read digits only
+    from app.roll_finder import counting
+    assert counting("Yep, five, ten, fifteen, twenty-five, thirty, and then I'm off.") and counting("five ten fifteen")
+    assert read_results("five, ten, fifteen, twenty, and I stop.") == []
+    assert not counting("I rolled a fifteen and a twenty.") and not counting("one, two, three")
+    assert [r["total"] for r in read_results("That is fifteen.")] == [15]

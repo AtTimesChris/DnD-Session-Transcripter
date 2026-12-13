@@ -16,7 +16,7 @@ Speaker identification also needs a free Hugging Face account: accept the terms 
 
 ## v2.82 (current)
 
-The editor no longer pauses after you stop typing on a long session. The party's level can be set per session, so older sessions use the right character sheet.
+The editor no longer pauses after you stop typing on a long session. The party's level can be set per session, so older sessions use the right character sheet. Audio settings can be kept per campaign.
 
 ## v2.81.2
 

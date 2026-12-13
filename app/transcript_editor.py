@@ -2343,7 +2343,8 @@ class TranscriptEditor(QDialog):
         from .config import load_config
         from .range_dialogs import RangeSetupDialog
         from .range_merge import selection_range
-        cfg=load_config()
+        from .campaign_settings import settings_for
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id)   # v2.82 (N170)
         rows=sorted({i.row() for i in self.table.selectionModel().selectedRows()}) or ([self.table.currentRow()] if self.table.currentRow()>=0 else [])
         segs=[]
         for r in rows:
@@ -2393,7 +2394,8 @@ class TranscriptEditor(QDialog):
         from .config import load_config
         from .range_merge import selection_range
         from .range_transcribe import RangeTranscriptionWorker,ALTERNATIVES
-        cfg=load_config()
+        from .campaign_settings import settings_for
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id)   # v2.82 (N170)
         if isinstance(preset,tuple): start,end=preset
         else:
             rows=sorted({i.row() for i in self.table.selectionModel().selectedRows()}) or ([self.table.currentRow()] if self.table.currentRow()>=0 else [])

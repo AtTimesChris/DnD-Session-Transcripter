@@ -1580,9 +1580,15 @@ class MainWindow(QMainWindow):
         BookManagerDialog(self.db, self.current_campaign_id, self, self.logger, config=self.config).exec()
 
     def audio_settings(self):
-        dlg = AudioSettingsDialog(self.config, self)
+        from .campaign_settings import own_settings, save_settings   # v2.82 (N170)
+        cid = self.current_campaign_id
+        campaign = self.db.get_campaign(cid) if cid else None
+        dlg = AudioSettingsDialog(self.config, self, campaign["name"] if campaign else "", own_settings(self.db, cid))
         if dlg.exec():
-            self.config.update(dlg.values())
+            own = bool(campaign) and dlg.campaign_only.isChecked()
+            save_settings(self.config, self.db, cid, dlg.values(), own)
+            from .activity_log import result
+            result("Audio settings saved", "for this campaign only" if own else "shared")
             from .config import save_config
             save_config(self.config)
             self.logger.info("Audio settings updated: %s / %s / %s", self.config['whisper_model'], self.config['whisper_device'], self.config['whisper_compute_type'])
@@ -1638,7 +1644,9 @@ class MainWindow(QMainWindow):
                 return
             if answer == QMessageBox.Yes:
                 self._keep_reviewed[rid] = old_run["id"]
-        use_context = self.config.get("use_campaign_context", False)
+        from .campaign_settings import settings_for
+        cfg = settings_for(self.config, self.db, rec["campaign_id"])   # v2.82 (N170): the recording's campaign may have its own
+        use_context = cfg.get("use_campaign_context", False)
         context = self.db.campaign_prompt_context(rec["campaign_id"]) if use_context else ""
         if not use_context and not getattr(self, "_context_reminded", False):   # v2.74: said once per start of the app
             try:
@@ -1648,7 +1656,7 @@ class MainWindow(QMainWindow):
                                       "transcription (Audio settings → campaign context). Said once; the run goes on.")
             except Exception:
                 pass
-        hotwords = self.db.campaign_hotwords(rec["campaign_id"]) if (use_context and self.config.get("whisper_use_hotwords", False)) else ""
+        hotwords = self.db.campaign_hotwords(rec["campaign_id"]) if (use_context and cfg.get("whisper_use_hotwords", False)) else ""
         jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid]
         if jobs:
             self.db.set_job_stage(jobs[0]["id"], "Running")
@@ -1664,9 +1672,9 @@ class MainWindow(QMainWindow):
         self.transcription_worker = TranscriptionWorker(
             rid, rec["original_path"], model_size, device, compute, context,
             self.config.get("recordings_dir", "recordings"), hotwords,
-            float(self.config.get("whisper_vad_threshold", 0.4) or 0.0),
-            bool(self.config.get("whisper_style_hint", True)),
-            self.config.get("whisper_language", "en")
+            float(cfg.get("whisper_vad_threshold", 0.4) or 0.0),
+            bool(cfg.get("whisper_style_hint", True)),
+            cfg.get("whisper_language", "en")
         )
         self.transcription_worker.moveToThread(self.transcription_thread)
         self.transcription_thread.started.connect(self.transcription_worker.run)
@@ -2491,16 +2499,18 @@ class MainWindow(QMainWindow):
         self.diarization_thread = QThread(self)
         # Diarization is a separate stage; the user-selected device is used only after transcription has finished.
         device = self.config.get('diarization_device', 'cpu')
+        from .campaign_settings import settings_for
+        cfg = settings_for(self.config, self.db, rec['campaign_id'])   # v2.82 (N170)
         self.diarization_worker = DiarizationWorker(
             run['id'], rid, rec['original_path'], run['segments_json'], token.strip(), device,
             self.config.get('recordings_dir','recordings'),
-            min_speakers=int(self.config.get('diarization_min_speakers', 0) or 0),
-            num_speakers=int(self.config.get('diarization_num_speakers', 0) or 0),
-            max_speakers=int(self.config.get('diarization_max_speakers', 0) or 0),
+            min_speakers=int(cfg.get('diarization_min_speakers', 0) or 0),
+            num_speakers=int(cfg.get('diarization_num_speakers', 0) or 0),
+            max_speakers=int(cfg.get('diarization_max_speakers', 0) or 0),
             speaker_map_json=run['speaker_map_json'] or "{}",
-            stored_prints_json=json.dumps(self.db.voiceprints(rec['campaign_id'], exclude_run_id=run['id'], share_across=bool(self.config.get('voiceprints_share_across_campaigns', True)))),
-            match_threshold=float(self.config.get('diarization_match_threshold', 0.60) or 0.60),
-            short_unknown_seconds=float(self.config.get('diarization_short_unknown_seconds', 0) or 0),   # v2.77 (N20)
+            stored_prints_json=json.dumps(self.db.voiceprints(rec['campaign_id'], exclude_run_id=run['id'], share_across=bool(cfg.get('voiceprints_share_across_campaigns', True)))),
+            match_threshold=float(cfg.get('diarization_match_threshold', 0.60) or 0.60),
+            short_unknown_seconds=float(cfg.get('diarization_short_unknown_seconds', 0) or 0),   # v2.77 (N20)
             timing_path=str(Path(self.config.get('data_dir', 'data')) / "diarization_timing.json"))   # v2.57.1
         self.diarization_worker.moveToThread(self.diarization_thread)
         self.diarization_thread.started.connect(self.diarization_worker.run)

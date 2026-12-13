@@ -2,8 +2,10 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox, QCh
                                QDialogButtonBox, QLabel, QSpinBox, QDoubleSpinBox)
 
 class AudioSettingsDialog(QDialog):
-    def __init__(self, config, parent=None):
+    def __init__(self, config, parent=None, campaign="", own=None):
+        """config: the shared settings; campaign: the open campaign's name; own: what it keeps for itself (v2.82)."""
         super().__init__(parent)
+        self.shared = dict(config); config = {**config, **(own or {})}
         self.setWindowTitle("Audio processing settings")
         self.setMinimumWidth(430); self.setMaximumWidth(760)
         self.config = dict(config)
@@ -11,6 +13,14 @@ class AudioSettingsDialog(QDialog):
         info = QLabel("Choose a Whisper model and processing device. GPU mode requires a compatible CUDA/CTranslate2 setup.")
         info.setWordWrap(True)
         layout.addWidget(info)
+        # v2.82 (N170): the table, the language and how Whisper is guided can differ per campaign
+        self.campaign_only = QCheckBox(f"Keep the settings marked ◆ for “{campaign}” only".replace("&", "&&"))
+        self.campaign_only.setToolTip("Ticked: the ◆ settings are used for this campaign's sessions only, and the other campaigns keep "
+                                      "theirs. Unticked: this campaign uses the shared settings, which are shown here again.\n"
+                                      "The model, the devices and levelling are always shared.")
+        self.campaign_only.setChecked(bool(own)); self.campaign_only.setVisible(bool(campaign))
+        self.campaign_only.toggled.connect(lambda on: None if on else self._show_settings(self.shared))
+        layout.addWidget(self.campaign_only)
         form = QFormLayout()
         self.model = QComboBox(); self.model.addItems(["small", "medium", "large-v3"])
         self.model.setCurrentText(config.get("whisper_model", "large-v3"))
@@ -63,19 +73,19 @@ class AudioSettingsDialog(QDialog):
         self.language.setCurrentIndex(1 if str(config.get("whisper_language", "en")).lower() in ("detect", "auto") else 0)
         self.language.setToolTip("English: Whisper is told the sessions are in English (recommended). Detect: Whisper guesses "
                                  "the language from the audio; a short re-transcribed clip could then come back in German.")
-        form.addRow("Language", self.language)
+        form.addRow("◆ Language", self.language)
         form.addRow("Whisper model", self.model)
         form.addRow("Device", self.device)
         form.addRow("Compute type", self.compute)
         form.addRow("Speaker identification device", self.diarization_device)
-        form.addRow("Minimum speakers", self.min_speakers)
-        form.addRow("Campaign context", self.use_context)
+        form.addRow("◆ Minimum speakers", self.min_speakers)
+        form.addRow("◆ Campaign context", self.use_context)
         form.addRow("Audio levelling", self.level_audio)
-        form.addRow("Punctuation", self.style_hint)
-        form.addRow("Hotwords", self.hotwords)
-        form.addRow("Learned voices", self.share_voices)
-        form.addRow("Short lines", self.short_unknown)
-        form.addRow("Speech detection threshold", self.vad)
+        form.addRow("◆ Punctuation", self.style_hint)
+        form.addRow("◆ Hotwords", self.hotwords)
+        form.addRow("◆ Learned voices", self.share_voices)
+        form.addRow("◆ Short lines", self.short_unknown)
+        form.addRow("◆ Speech detection threshold", self.vad)
         layout.addLayout(form)
         # v2.67: what is set now, so the advice below can be compared with it
         self.current_note = QLabel(); self.current_note.setWordWrap(True); layout.addWidget(self.current_note)
@@ -89,6 +99,17 @@ class AudioSettingsDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _show_settings(self, config):
+        """The ◆ settings as these values say (the window's own fields only; nothing is saved)."""
+        self.language.setCurrentIndex(1 if str(config.get("whisper_language", "en")).lower() in ("detect", "auto") else 0)
+        self.min_speakers.setValue(int(config.get("diarization_min_speakers", 5)))
+        self.use_context.setChecked(bool(config.get("use_campaign_context", False)))
+        self.style_hint.setChecked(bool(config.get("whisper_style_hint", True)))
+        self.hotwords.setChecked(bool(config.get("whisper_use_hotwords", False)))
+        self.share_voices.setChecked(bool(config.get("voiceprints_share_across_campaigns", True)))
+        self.short_unknown.setChecked(float(config.get("diarization_short_unknown_seconds", 0) or 0) > 0)
+        self.vad.setValue(float(config.get("whisper_vad_threshold", 0.4)))
 
     def _update_current_note(self, *_):
         model, device, compute = self.model.currentText(), self.device.currentText(), self.compute.currentText()

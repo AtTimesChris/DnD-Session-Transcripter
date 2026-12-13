@@ -2794,7 +2794,11 @@ class TranscriptEditor(QDialog):
         try: self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
         rec=self.name_db.get_recording(self.run['recording_id']) if hasattr(self.name_db,"get_recording") else None
-        when=str(rec["file_modified"] or rec["imported_at"] or "") if rec else ""
+        # v2.82: the day it was played, when you set it (the file's date can be a later copy); the level set by hand
+        when=str((rec["played_on"] if "played_on" in rec.keys() else "") or rec["file_modified"] or rec["imported_at"] or "") if rec else ""
+        from .session_level import levels_of, sheets_at, stale_note
+        try: session_level=levels_of(self.name_db,self.campaign_id).get(self.run['recording_id'],(None,None))[0]
+        except Exception: session_level=None
         entries=self.name_db.campaign_dictionary_entries(self.campaign_id)
         def ddb_id_for(character):
             key=character.casefold()
@@ -2809,11 +2813,14 @@ class TranscriptEditor(QDialog):
             if not did: return (None,"no D&D Beyond link for this character in Campaign names")
             snaps=self.name_db.character_snapshots(self.campaign_id,did)
             # prefer versions that recorded the most (party inventory from v2.50.2, weapons from v2.38, skills from v2.35)
+            snaps=sheets_at(snaps,session_level)   # v2.82: a sheet of the level this session was played at, when one was kept
             snap,note=snapshot_for([x for x in snaps if "party" in x["summary"]] or [x for x in snaps if "weapons" in x["summary"]] or [x for x in snaps if "skills" in x["summary"]] or snaps,when)
             if snap and "skills" not in snap["summary"]:
                 note="this snapshot was saved before skills and saves were recorded: refresh the character in Campaign names"
             elif snap and "weapons" not in snap["summary"]:
                 note+="; weapons and damage not recorded yet: refresh the character in Campaign names"
+            stale=stale_note(snap["summary"].get("level"),session_level) if snap else ""
+            if stale: note+="; ⚠ "+stale
             return (snap["summary"] if snap else None,note)
         def role(sid):
             return ((self.speaker_map.get(sid,{}) or {}).get("role") or "").strip()
@@ -2932,7 +2939,7 @@ class TranscriptEditor(QDialog):
             path.parent.mkdir(parents=True,exist_ok=True)
             tmp=path.with_suffix(".tmp")
             tmp.write_text(json.dumps(answers,ensure_ascii=False,indent=1),encoding="utf-8"); tmp.replace(path)
-        ctx=RollContext(data=data,who=self._who,save_answers=save_answers,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
+        ctx=RollContext(data=data,session_level=session_level,who=self._who,save_answers=save_answers,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
                         speakers=lambda: [(sid,self._who(sid)) for sid in self._speaker_ids()],
                         spells=lambda: spells_from_books(self.name_db.reference_texts(self.campaign_id)) if hasattr(self.name_db,"reference_texts") else {},
                         overrides=lambda: self.name_db.roll_overrides(run_id),

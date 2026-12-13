@@ -128,7 +128,8 @@ class RollContext:
     apply_texts({edit_id: text}, speakers={edit_id: sid}) -> int; speakers() -> [(sid, label)];
     play(start, end); pause() -> bool; go_to(edit_id); edit_players() -> bool;
     save_answers(answers) (optional, v2.54: the rows ticked ✓ Checked as an answers file; run_id names the version);
-    save_progress(pct, done, rows) (optional, v2.66: the "% checked" figure, kept for the main window when it closes)."""
+    save_progress(pct, done, rows) (optional, v2.66: the "% checked" figure, kept for the main window when it closes);
+    session_level (optional, v2.82: the level set by hand for the start of this session)."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -1526,7 +1527,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             from .dnd_track import level_ups
             segs = getattr(self, "segments", []) or []
             dm_ids = {s.get("speaker_id") for s in segs if s.get("speaker_id") and self.ctx.role(s["speaker_id"]) == "DM"}
-            ups = [t for t, _v, _x in level_ups(segs, dm_ids)] if dm_ids else []
+            ups = [(t, v) for t, v, _x in level_ups(segs, dm_ids)] if dm_ids else []
         except Exception:
             ups = []
         for x in out:
@@ -1545,8 +1546,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if res.get("type") or res.get("no_word"):   # v2.78: "13 lightning", "12 points on the sniper"
                 bits = [f"{res['type']} damage" if res.get("type") else "", "said without the word “damage”" if res.get("no_word") else ""]
                 x["odd"] = "; ".join(p for p in bits + [x["odd"]] if p)
-            up = next((t for t in reversed(ups) if t < float(x["start"])), None) if ups else None
-            if up is not None and x["key"] == x["key0"] and (x.get("info") or {}).get("options"):   # v2.80
+            up, said = next(((t, v) for t, v in reversed(ups) if t < float(x["start"])), (None, None)) if ups else (None, None)
+            from .session_level import level_up_matters   # v2.82: not when the sheet is of the new level already
+            if (up is not None and x["key"] == x["key0"] and (x.get("info") or {}).get("options")
+                    and level_up_matters((x.get("summary") or {}).get("level"), getattr(self.ctx, "session_level", None), said)):   # v2.80
                 x["flags"].append(f"the party levelled up at {self.fmt_time(up)[:8]}: if the sheet is from before, this "
                                   "roll's bonus may be one level out (refresh the sheet on D&D Beyond)")
             if e.get("turn_guess") and x["key"] == x["key0"]:   # v2.79

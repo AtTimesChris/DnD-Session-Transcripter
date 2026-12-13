@@ -168,6 +168,9 @@ class MainWindow(QMainWindow):
         add(m, "Rename session…", self.rename_selected_session, tip="Give the selected session a title of its own (the file name "
             "stays as it is). Leave the title empty to make it from the file name again.")
         add(m, "Set played-on date…", self.set_selected_played_on, tip="The day the selected session was played at the table.")
+        add(m, "Set level at the start…", self.set_selected_level, tip="The level the characters were when the selected session "
+            "started. It holds for the sessions after it until you set another. The roll finder then uses the D&D Beyond sheet "
+            "kept at that level, or says when the sheet is of another level.")
         m.addSeparator()
         add(m, "🎙 Transcribe", lambda: self.process_selected("transcribe"), self.queue_transcribe_btn)
         add(m, "🗣 Identify / re-check speakers (newest version)", lambda: self.process_selected("diarize"), self.queue_diarize_btn)
@@ -970,7 +973,12 @@ class MainWindow(QMainWindow):
         else:
             self.session_played_label.setText("Played on: not set"); tone(self.session_played_label, "dim")
         self.played_accept_btn.setVisible(bool(suggested))
-        self.session_played_label.setToolTip("Right-click the session → Set played-on date… to change it.")
+        from .session_level import levels_of   # v2.82
+        level, set_on = levels_of(self.db, self.current_campaign_id).get(rid, (None, None))
+        if level:
+            self.session_played_label.setText(self.session_played_label.text() + f"  ·  level {level}" + ("" if set_on == rid else " (carried on)"))
+        self.session_played_label.setToolTip("Right-click the session → Set played-on date… or Set level at the start… to change it."
+                                             + ("\nCarried on: the level was set on an earlier session." if level and set_on != rid else ""))
         self.session_file_label.setText(f"File: {rec['filename']}"); self.session_file_label.setToolTip(rec["original_path"])
         runs = getattr(self, "_run_stats", {}).get(rid, [])
         if runs:
@@ -1065,6 +1073,25 @@ class MainWindow(QMainWindow):
         self.db.set_recording_played_on(rid, day)
         self.refresh_recordings()
         self._notify(f"Played on {format_day(day)}." if day else "Played-on date cleared.")
+
+    def set_selected_level(self):
+        """v2.82: the level at the start of the selected session(s), by hand: level-ups are not always said."""
+        ids = self._selected_recording_ids() or [i for i in (self.selected_recording_id(),) if i]
+        if not ids:
+            self._notify("Select a session first."); return
+        from .activity_log import result
+        from .session_level import LEVEL_KEY, levels_of
+        now = levels_of(self.db, self.current_campaign_id).get(ids[0], (None, None))[0]
+        level, ok = QInputDialog.getInt(self, "Level at the start", "The characters' level when "
+                                        + ("this session" if len(ids) == 1 else f"these {len(ids)} sessions") + " started.\n"
+                                        "It holds for the sessions after it, until you set another.\n0 = not set here.", now or 0, 0, 20)
+        if not ok:
+            return
+        for rid in ids:
+            self.db.meta_set(LEVEL_KEY.format(rid), level or "")
+        result("Session level", f"sessions={len(ids)}", f"level={level}" if level else "cleared")
+        self.refresh_recordings()
+        self._notify(f"Level at the start: {level}. It holds for the sessions after it until you set another." if level else "Level cleared.")
 
     # ---- v2.66: the processing queue folds to one line while nothing is queued or running ----
     def _set_queue_folded(self, folded):

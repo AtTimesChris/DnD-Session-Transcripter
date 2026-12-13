@@ -445,6 +445,31 @@ def worse_than(saved, now):
     return total(now) < total(saved)
 
 
+def history(folder):
+    """v2.82 (N125): the saved counts side by side, oldest first (by file time): [(name, answers, found, not a roll, wrong who,
+    wrong kind)]. Reads only."""
+    import glob, json, os
+    out = []
+    for path in sorted(glob.glob(os.path.join(folder, "*.json")), key=os.path.getmtime):
+        try:
+            t = (json.load(open(path, encoding="utf-8")) or {}).get("TOTAL") or {}
+        except (OSError, ValueError):
+            continue
+        out.append((os.path.splitext(os.path.basename(path))[0], int(t.get("answers", 0)), int(t.get("found", 0)),
+                    int(t.get("not a roll", 0)), int(t.get("wrong who", 0)), int(t.get("wrong kind", 0))))
+    return out
+
+
+def history_text(rows):
+    if not rows:
+        return "No saved counts yet: run with --save NAME."
+    lines = [f"{'saved as':14} {'found':>9} {'not a roll':>11} {'wrong who':>10} {'wrong kind':>11}"]
+    for name, answers, found, notroll, who, kind in rows:
+        share = f"{found}/{answers}"
+        lines.append(f"{name[:14]:14} {share:>9} {notroll:>11} {who:>10} {kind:>11}")
+    return "\n".join(lines)
+
+
 def _main(argv=None):
     """python -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--db PATH] [--answers DIR]
     --save keeps the counts in data/roll_answers/scores/NAME.json; --compare shows what changed since a saved NAME."""
@@ -452,11 +477,15 @@ def _main(argv=None):
     p = argparse.ArgumentParser(prog="python -m app.roll_eval", description="Score the roll finder against the answer files.")
     p.add_argument("--items", action="store_true", help="list every answer missed and every row that is wrong")
     p.add_argument("--save", help="save the counts under this name")
+    p.add_argument("--history", action="store_true", help="the saved counts side by side, oldest first (no scoring)")
     p.add_argument("--compare", help="compare with counts saved under this name")
     p.add_argument("--check", help="like --compare, and exit with 1 when fewer rolls are found than in the saved counts (RUN_TESTS.bat)")
     p.add_argument("--db", default="data/localsessionkeeper.sqlite3")
     p.add_argument("--answers", default="data/roll_answers")
     a = p.parse_args(argv)
+    if a.history:   # v2.82 (N125)
+        print(history_text(history(os.path.join(a.answers, "scores"))))
+        return
     res = score_all(".", a.db, a.answers, items=a.items)
     folder = os.path.join(a.answers, "scores")
     worse = False

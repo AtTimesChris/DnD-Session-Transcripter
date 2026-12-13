@@ -17,7 +17,7 @@ The user runs `INSTALL.bat`, `RUN.bat` (log in `logs\LocalSessionKeeper.log`) an
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests                  # whole suite
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_levels   # one area
 .venv/Scripts/python.exe -m py_compile app/*.py                                        # quick syntax check
-.venv/Scripts/python.exe -m app.roll_eval [--items] [--save NAME] [--compare NAME]      # score the roll finder (copies the DB)
+.venv/Scripts/python.exe -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--history]      # score the roll finder (copies the DB)
 ```
 
 Qt must be offscreen (GUI tests build real widgets). If pytest is missing from the venv, install it to a scratch folder

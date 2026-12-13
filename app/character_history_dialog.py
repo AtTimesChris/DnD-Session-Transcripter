@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListW
                                QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit, QDialogButtonBox, QSplitter,
                                QTabWidget, QTreeWidget, QTreeWidgetItem)
 
-from .ddb_character import changes, sheet_text, backup_text
+from .ddb_character import backup_parts, backup_text, changes, sheet_text
 
 TABS = (("inventory", "Inventory && money"), ("features", "Features && uses"), ("spells", "Spells && slots"),
         ("description", "Description && notes"))   # v2.81: the rest of the sheet kept with each refresh
@@ -130,8 +130,12 @@ class CharacterHistoryDialog(QDialog):
                   "Class features: " + (", ".join(m["features"]) if m.get("features") else
                                         ("—" if "features" in m else "not recorded in this version (refresh the character)"))]
         self.detail.setPlainText("\n".join(lines))
+        backup = m.get("backup")
+        if s.get("has_payload"):   # v2.81.2: read from the full data, so a better reading also helps versions already kept
+            try: backup = backup_parts(self.db.character_payload(s["id"]))
+            except Exception: pass
         for key, box in self.parts.items():
-            box.setPlainText(backup_text(m.get("backup"), key))
+            box.setPlainText(backup_text(backup, key))
         self.save_btn.setEnabled(bool(s.get("has_payload")))
         from .activity_log import once
         once("Character version shown", s["ddb_id"], _when(s["fetched_at"]), "full sheet" if m.get("backup") else "not recorded",

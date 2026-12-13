@@ -22,6 +22,8 @@ def hp_in(text):
         return None   # an enemy's hit points ("It had 10 health left"): not a character's
     if re.search(r"\bheal(?:s|ed|ing)?\s+(?:me|you|him|her|them)\b", text, re.I):
         return None   # asking for healing, not saying where they are
+    if re.search(r"\b(?:had|was|were)\s+(?:(?:at|on)\s+)?full\b", text, re.I):
+        return None   # v2.81.2: "I had full health, but now I don't": not where they are now
     if _FULL.search(text):
         return "full"
     for i, rx in enumerate(_READ):

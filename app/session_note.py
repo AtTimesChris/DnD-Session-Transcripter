@@ -165,6 +165,8 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         from .dnd_track import tracking_lines   # v2.80: inspiration, experience / levels, time in the game
         dm_ids = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
         combat += tracking_lines(segments, _who, dm_ids, clock)
+    if log["damage_by_target"] and combat:   # v2.81.2: a heading, or these read as part of the list before them
+        combat += ["", "Damage dealt (totals said):"]
     for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
         combat.append(f"- {who} dealt {n} damage to {'a target not set' if target == '(target not set)' else target}")
     out["combat"] = "\n".join(combat) if combat else "_No kills, falls or damage totals recorded._"

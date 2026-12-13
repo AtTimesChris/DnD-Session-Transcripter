@@ -12,6 +12,7 @@ higher of N and the worked-out AC), which is how Pip's sheet shows 16, not 20.
 Armour Class is still labelled an estimate and lists each step, because homebrew can do things this does
 not know. Snapshots are stored per refresh, so session notes can use the sheet as it was then.
 """
+import html
 import re
 
 from .ddb_spells_items import parse_character, GEAR
@@ -384,6 +385,64 @@ def _inventory(data):
     return sorted(out, key=lambda x: (x["in"], x["name"].casefold()))
 
 
+def _plain(v):
+    """D&D Beyond's formatted text as plain lines."""
+    v = re.sub(r"<(?:br|/p|/li|/h\d)[^>]*>", "\n", str(v or ""))
+    v = html.unescape(re.sub(r"<[^>]+>", "", v)).replace("\xa0", " ")
+    return "\n".join(" ".join(line.split()) for line in v.split("\n") if line.strip())
+
+
+def _most_uses(lu, data):
+    """v2.81.2: how often it can be used. D&D Beyond sends a number, or a rule: add (1) or multiply by (2) the
+    proficiency bonus and / or an ability modifier. 0 when neither is there."""
+    most = int(lu.get("maxUses") or 0)
+    stat = STATS.get(lu.get("statModifierUsesId"))
+    if stat:
+        mod = _mod(ability_scores(data, active_modifiers(data))[stat])
+        most = max(1, most * mod if lu.get("operator") == 2 else most + mod)
+    if lu.get("useProficiencyBonus"):
+        bonus = proficiency_bonus(sum(int(c.get("level") or 0) for c in data.get("classes") or []))
+        most = most * bonus if lu.get("proficiencyBonusOperator") == 2 else most + bonus
+    return most
+
+
+def _charges(data):
+    """v2.81.2: items with charges (a wand, a chime), not one-use things such as potions."""
+    out = []
+    for it in data.get("inventory") or []:
+        lu = it.get("limitedUse") or {}
+        most, back = int(lu.get("maxUses") or 0), str(lu.get("resetType") or "")
+        if most > 1 or (most and back and back != "Consumable"):
+            out.append({"name": str((it.get("definition") or {}).get("name") or "?"), "used": int(lu.get("numberUsed") or 0),
+                        "max": most, "reset": "" if back == "Consumable" else back.lower()})
+    return sorted(out, key=lambda x: x["name"].casefold())
+
+
+def _background(data):
+    """v2.81.2: (name, text) of the background; a custom one keeps its name in another place."""
+    b = data.get("background") or {}
+    own, book = b.get("customBackground") or {}, b.get("definition") or {}
+    d = own if b.get("hasCustomBackground") or not book.get("name") else book
+    return str(d.get("name") or ""), _plain(d.get("shortDescription") or d.get("description"))
+
+
+def _other_actions(data):
+    """v2.81.2: the actions without a number of uses; the many "Circle Spell: …" ones as one entry."""
+    names = {str(a.get("name")) for acts in (data.get("actions") or {}).values() for a in acts or []
+             if a.get("name") and not a.get("limitedUse")}
+    circle = {n for n in names if n.startswith("Circle Spell: ")}
+    return sorted(names - circle | ({f"Circle Spell options ({len(circle)})"} if circle else set()), key=str.casefold)
+
+
+def _feat_names(data):
+    out = set()
+    for f in data.get("feats") or []:
+        d = f.get("definition") or {}
+        if d.get("name") and not any(t.get("tagName") == "__INITIAL_ASI" for t in d.get("categories") or []):
+            out.add(str(d["name"]))
+    return sorted(out, key=str.casefold)
+
+
 def _uses(data):
     out = []
     for group, acts in (data.get("actions") or {}).items():
@@ -392,7 +451,7 @@ def _uses(data):
             if not lu:
                 continue
             out.append({"name": str(a.get("name") or "?"), "from": str(group), "used": int(lu.get("numberUsed") or 0),
-                        "max": int(lu.get("maxUses") or 0), "reset": RESETS.get(lu.get("resetType"), "")})
+                        "max": _most_uses(lu, data), "reset": RESETS.get(lu.get("resetType"), "")})
     return sorted(out, key=lambda x: x["name"].casefold())
 
 
@@ -441,7 +500,12 @@ def backup_parts(payload):
     part("inspiration", lambda: bool(data.get("inspiration")))
     part("racial_traits", lambda: sorted({str((t.get("definition") or {}).get("name")) for t in (data.get("race") or {}).get("racialTraits") or []
                                           if (t.get("definition") or {}).get("name")}))
-    part("background", lambda: str(((data.get("background") or {}).get("definition") or {}).get("name") or ""))
+    part("background", lambda: _background(data)[0])
+    part("background_text", lambda: _background(data)[1])
+    part("charges", lambda: _charges(data))
+    part("class_features", lambda: class_features(data))
+    part("feats", lambda: _feat_names(data))
+    part("actions", lambda: _other_actions(data))
     part("alignment", lambda: ALIGNMENTS.get(data.get("alignmentId"), ""))
     part("looks", lambda: {label: _text(data.get(k)) for k, label in LOOKS if _text(data.get(k))})
     part("traits", lambda: {label: _text((data.get("traits") or {}).get(k)) for k, label in TRAITS if _text((data.get("traits") or {}).get(k))})
@@ -469,6 +533,9 @@ def backup_text(backup, section):
     elif section == "features":
         lines.append("Background: " + (backup.get("background") or "—"))
         lines.append("Racial traits: " + (", ".join(backup.get("racial_traits") or []) or "—"))
+        for key, label in (("class_features", "Class features"), ("feats", "Feats"), ("actions", "Other actions")):   # v2.81.2
+            if key in backup:
+                lines.append(f"{label}: " + (", ".join(backup[key]) or "—"))
         lines.append("")
         lines.append("Limited uses (used / most, when they come back):")
         for u in backup.get("uses") or []:
@@ -476,6 +543,9 @@ def backup_text(backup, section):
             lines.append(f"  {u['name']}: {u['used']} / {most}" + (f", back on a {u['reset']}" if u["reset"] else ""))
         if not backup.get("uses"):
             lines.append("  —")
+        if backup.get("charges"):
+            lines += ["", "Item charges (used / most, when they come back):"]
+            lines += [f"  {u['name']}: {u['used']} / {u['max']}" + (f", back at {u['reset']}" if u["reset"] else "") for u in backup["charges"]]
         lines.append("")
         ds = backup.get("death_saves") or {}
         lines.append(f"Death saves: {ds.get('passed', 0)} passed, {ds.get('failed', 0)} failed" + (", stable" if ds.get("stable") else ""))
@@ -500,7 +570,9 @@ def backup_text(backup, section):
             for label, text in (backup.get(group) or {}).items():
                 lines += [label, text, ""]
         if not lines:
-            lines.append("Nothing written on the sheet.")
+            lines += ["Nothing written on the sheet (no appearance, personality, backstory or notes).", ""]
+        if backup.get("background_text"):   # v2.81.2: the background's own text, as on the sheet
+            lines += [f"Background: {backup.get('background')}", backup["background_text"]]
     return "\n".join(lines).rstrip()
 
 

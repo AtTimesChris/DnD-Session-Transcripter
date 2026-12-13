@@ -18,6 +18,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests           
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_levels   # one area
 .venv/Scripts/python.exe -m py_compile app/*.py                                        # quick syntax check
 .venv/Scripts/python.exe -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--history]      # score the roll finder (copies the DB)
+.venv/Scripts/python.exe tools/screen_test.py [--setup] [--only ID ...] [--record]   # Claude's own tests in real windows off screen, on a copy
 ```
 
 Qt must be offscreen (GUI tests build real widgets). If pytest is missing from the venv, install it to a scratch folder

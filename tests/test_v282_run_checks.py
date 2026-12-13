@@ -79,3 +79,30 @@ def test_the_check_runs_at_start_and_reports(window, app):
             break
         QTest.qWait(100)
     assert seen == ["ok"]
+
+
+def test_a_copy_before_a_new_version(tmp_path):
+    import sqlite3
+    from app.run_checks import copy_before_new_version
+    db = tmp_path / "data" / "db.sqlite3"; db.parent.mkdir()
+    c = sqlite3.connect(db); c.execute("pragma journal_mode=wal"); c.execute("create table t(x)"); c.execute("insert into t values (7)"); c.commit()
+    marker, backups = tmp_path / "data" / "last_version.txt", tmp_path / "backups"
+    kept, note = copy_before_new_version(db, backups, "9.9", marker)   # the row is still in the WAL: the copy has it
+    c.close()
+    assert kept.name == "localsessionkeeper_before_v9.9.sqlite3" and "kept" in note
+    k = sqlite3.connect(kept); assert k.execute("select x from t").fetchone() == (7,); k.close()
+    assert copy_before_new_version(db, backups, "9.9", marker) == (None, "")   # once per version
+    assert len(list(backups.iterdir())) == 1
+
+
+def test_no_room_means_no_copy_and_a_note(tmp_path):
+    from app.run_checks import copy_before_new_version
+    db = tmp_path / "db.sqlite3"; db.write_bytes(b"x" * 100)
+    kept, note = copy_before_new_version(db, tmp_path / "b", "9.9", tmp_path / "m.txt", usage=lambda p: SimpleNamespace(free=10))
+    assert kept is None and "not enough disk space" in note and not (tmp_path / "m.txt").exists()   # tried again next start
+
+
+def test_a_new_install_makes_no_copy(tmp_path):
+    from app.run_checks import copy_before_new_version
+    assert copy_before_new_version(tmp_path / "none.sqlite3", tmp_path / "b", "9.9", tmp_path / "m.txt") == (None, "")
+    assert (tmp_path / "m.txt").read_text() == "9.9"

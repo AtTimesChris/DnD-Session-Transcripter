@@ -34,9 +34,25 @@ def main():
     configure_window_state(f"{config['data_dir']}/window_state.ini")   # v2.46.1: windows open where you left them
     from . import text_size
     text_size.apply(app)   # v2.80: View → Text size
-    db = Database(f"{config['data_dir']}/localsessionkeeper.sqlite3")
+    db_path = f"{config['data_dir']}/localsessionkeeper.sqlite3"
+    note = ""
+    try:   # v2.82 (N153): before this version can change any table
+        from .run_checks import copy_before_new_version
+        kept, note = copy_before_new_version(db_path, config.get("backups_dir", "backups"), APP_VERSION,
+                                             f"{config['data_dir']}/last_version.txt")
+        if kept:
+            logger.info("Database copy kept before v%s: %s", APP_VERSION, kept)
+        elif note:
+            logger.warning(note)
+    except Exception:
+        logger.exception("Database copy before the new version failed")
+        note = "The database copy before this version could not be made: see the log."
+    db = Database(db_path)
     window = MainWindow(db, config, logger)
     window.show()
+    if note:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(1500, lambda: window._notify_main(note))
 
     def shutdown():
         try:

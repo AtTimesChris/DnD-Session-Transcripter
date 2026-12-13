@@ -41,6 +41,7 @@ def test_the_main_window_follows_the_queue(window):
     w._queue_running = True; w._keep_awake_while_busy(); assert w._awake.on
     w._queue_paused = True; w._keep_awake_while_busy(); assert not w._awake.on   # paused: the PC may sleep
     assert not w._awake_timer.isActive()   # idle: no timer running
+    w.config["backups_dir"] = str(_tmp / "backups")   # never the real backups folder
     w._queue_paused = False; w._run_starting(); assert w._awake_timer.isActive()
     w._queue_running = False; w._keep_awake_while_busy(); assert not w._awake_timer.isActive()
 
@@ -106,3 +107,20 @@ def test_a_new_install_makes_no_copy(tmp_path):
     from app.run_checks import copy_before_new_version
     assert copy_before_new_version(tmp_path / "none.sqlite3", tmp_path / "b", "9.9", tmp_path / "m.txt") == (None, "")
     assert (tmp_path / "m.txt").read_text() == "9.9"
+
+
+def test_a_copy_before_a_run_keeps_the_newest_three(tmp_path):
+    import os
+    import sqlite3
+    from app.run_checks import copy_before_run
+    db = tmp_path / "db.sqlite3"; c = sqlite3.connect(db); c.execute("create table t(x)"); c.commit(); c.close()
+    b = tmp_path / "backups"; b.mkdir(); (b / "mine.zip").write_text("x"); (b / "localsessionkeeper_before_v9.sqlite3").write_text("x")
+    t0 = 1_800_000_000
+    made = []
+    for day in range(5):
+        out, removed = copy_before_run(db, b, now=t0 + day * 86400)
+        made.append(out)
+    left = sorted(p.name for p in b.iterdir())
+    assert [p.name for p in made[-3:]] == [n for n in left if n.startswith("localsessionkeeper_auto_")]
+    assert "mine.zip" in left and "localsessionkeeper_before_v9.sqlite3" in left   # nothing else is touched
+    assert copy_before_run(db, b, now=t0 + 4 * 86400 + 3600) == (None, [])   # within 12 hours: no second copy

@@ -89,8 +89,16 @@ def copy_before_new_version(db_path, backups_dir, version, marker_path, usage=sh
                       "Free some space; the copy is tried again at the next start.")
     if out.exists():
         out = out.with_name(out.stem + "_2" + out.suffix)
-    tmp = out.with_suffix(".part")
-    src = sqlite3.connect("file:" + db_path.absolute().as_posix() + "?mode=ro", uri=True, timeout=30)
+    copy_db(db_path, out)
+    marker.write_text(version, encoding="utf-8")
+    return out, f"A copy of the database from before v{version} was kept: {out.name} in the backups folder (delete it when happy)."
+
+
+def copy_db(db_path, out):
+    """A consistent copy (SQLite's backup from a read-only connection, the WAL included) as one file."""
+    import sqlite3
+    out = Path(out); tmp = out.with_suffix(".part")
+    src = sqlite3.connect("file:" + Path(db_path).absolute().as_posix() + "?mode=ro", uri=True, timeout=30)
     dst = sqlite3.connect(tmp)
     try:
         src.backup(dst)
@@ -98,5 +106,32 @@ def copy_before_new_version(db_path, backups_dir, version, marker_path, usage=sh
     finally:
         dst.close(); src.close()
     tmp.replace(out)
-    marker.write_text(version, encoding="utf-8")
-    return out, f"A copy of the database from before v{version} was kept: {out.name} in the backups folder (delete it when happy)."
+    return out
+
+
+AUTO_PREFIX, AUTO_KEEP, AUTO_HOURS = "localsessionkeeper_auto_", 3, 12
+
+
+def copy_before_run(db_path, backups_dir, now=None, usage=shutil.disk_usage):
+    """v2.82 (N146): a copy before a transcription or speaker run, at most one per 12 hours; the newest 3 of these
+    automatic copies are kept and older ones of THIS kind removed (the user's rule, 2026-12-13). Other files in the
+    backups folder are never touched. -> (copy path or None, [removed])."""
+    import time
+    now = now or time.time()
+    folder = Path(backups_dir); folder.mkdir(parents=True, exist_ok=True)
+    def made(p):   # the time in the name (the file's own time can change when it is copied elsewhere)
+        try:
+            return time.mktime(time.strptime(p.stem[len(AUTO_PREFIX):], "%Y-%m-%d_%H%M"))
+        except ValueError:
+            return p.stat().st_mtime
+    autos = sorted(folder.glob(AUTO_PREFIX + "*.sqlite3"), key=made)
+    if autos and now - made(autos[-1]) < AUTO_HOURS * 3600:
+        return None, []
+    if not Path(db_path).is_file() or usage(str(folder)).free < 2 * Path(db_path).stat().st_size + LOW_SPACE:
+        return None, []
+    out = copy_db(db_path, folder / (AUTO_PREFIX + time.strftime("%Y-%m-%d_%H%M", time.localtime(now)) + ".sqlite3"))
+    autos = sorted(folder.glob(AUTO_PREFIX + "*.sqlite3"), key=made)
+    removed = []
+    for old in autos[:-AUTO_KEEP]:
+        old.unlink(); removed.append(old)
+    return out, removed

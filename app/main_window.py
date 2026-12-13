@@ -360,6 +360,28 @@ class MainWindow(QMainWindow):
         """v2.82: a transcription, speaker identification or the queue starts: keep Windows awake, check the disk."""
         self._awake_timer.start(); QTimer.singleShot(0, self._keep_awake_while_busy)
         self._note_disk_space()
+        self._copy_before_run()
+
+    def _copy_before_run(self):
+        """v2.82 (N146): a database copy in the background, at most one per 12 hours, the newest 3 kept."""
+        path = getattr(self.db, "path", None)
+        if not path or getattr(self, "_copying", False):
+            return
+        import threading
+        logger, backups = self.logger, self.config.get("backups_dir", "backups")
+
+        def work():
+            from .run_checks import copy_before_run
+            try:
+                out, removed = copy_before_run(path, backups)
+                if out:
+                    logger.info("Database copy before the run: %s (older ones removed: %d)", out, len(removed))
+            except Exception:
+                logger.exception("Database copy before the run failed")
+            finally:
+                self._copying = False
+        self._copying = True
+        threading.Thread(target=work, daemon=True, name="database copy").start()
 
     def _note_disk_space(self):
         """v2.82 (N152): only a note; the run goes on."""

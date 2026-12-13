@@ -190,6 +190,19 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
     return results
 
 
+def export_names_note(campaign, entries, items, vault_path, root_folder, logger):
+    """v2.82 (N172): "People and places" in the campaign folder, from Campaign names and the session notes' items."""
+    from .name_index import mentions, names_markdown, write_names_note
+    folder = campaign_folder(vault_path, root_folder, campaign)
+    sessions = [(it.get("title") or Path(it["recording_name"]).stem, it.get("segments") or ()) for it in items]
+    found = mentions(entries, sessions)
+    body = names_markdown(entries, found, lambda t: f"[[{safe_folder_name(t)}|{t}]]" if safe_folder_name(t) != t else f"[[{t}]]")
+    path = folder / "People and places.md"
+    status = write_names_note(path, campaign["name"], body)
+    logger.info("Obsidian names note %s: %s | names=%d said=%d", status, path, len(entries), len(found))
+    return path, status
+
+
 def transcript_note_names(recording_name, title=""):
     """v2.73: (new name, old name) of a recording's transcript note: named after the session title from the main list
     when there is one ("Witchlight 7 - transcript.md"), and the old file-name-based name it had before."""

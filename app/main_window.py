@@ -2812,6 +2812,14 @@ class MainWindow(QMainWindow):
                     tally[status] = tally.get(status, 0) + 1
                 message += (f"\n\nSession notes (folder Sessions): {tally.get('created', 0)} new, {tally.get('updated', 0)} brought up to date, "
                             f"{tally.get('unchanged', 0)} unchanged. Only the generated parts are replaced; what you wrote in a note stays.")
+                try:   # v2.82 (N172): one note of the campaign's people and places with the sessions each came up in
+                    from .obsidian import export_names_note
+                    _p, how = export_names_note(campaign, self.db.campaign_dictionary_entries(self.current_campaign_id), notes, vault,
+                                                self.config.get("obsidian_folder", "SessionKeeper"), self.logger)
+                    message += ("\n\nPeople and places: " + {"created": "new note", "updated": "brought up to date",
+                                                              "kept": "left as it is (its markers were removed)"}.get(how, how) + ".")
+                except Exception:
+                    self.logger.exception("People and places note not written")
             QMessageBox.information(self, "Obsidian export", message)
         except Exception as exc:
             self.logger.exception("Obsidian export failed")

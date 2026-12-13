@@ -125,9 +125,16 @@ def detect_check(text):
             return ("attack", None)
         if m.group("dmg"):
             return ("damage", None)
+    m = _ABIL_ONLY.search(text)
+    if m:   # v2.82: "Roll a Constitution." (the DM in Session 8; both answers were missed)
+        return ("check", ABILITIES[m.group("abil").lower()])
     if _DC.search(text):
         return ("dc", None)
     return None
+
+
+_ABIL_ONLY = re.compile(r"\b(?:roll|give me|make)\s+(?:me\s+)?(?:an?\s+)?(?P<abil>strength|dexterity|constitution|intelligence|wisdom"
+                        r"|charisma|dex)\b(?!\s*(?:score|modifier|mod|is|of|bonus|saving|save|check))\W*(?:for me\W*|then\W*|please\W*)?$", re.I)
 
 
 def read_damage(text):

@@ -57,3 +57,17 @@ def test_a_number_with_a_filler_word_is_read(text, n):
 @pytest.mark.parametrize("text", ["okay", "It's a joke.", "So, um, two goblins.", "Uh, five feet."])
 def test_fillers_alone_are_not_numbers(text):
     assert read_results(text) == []
+
+
+@pytest.mark.parametrize("text,want", [("Roll a Constitution.", ("check", "CON")), ("Can you give me a strength?", ("check", "STR")),
+                                       ("Do you want to roll Charisma then?", ("check", "CHA")), ("Roll a constitution save.", ("save", "CON"))])
+def test_an_ability_named_alone_is_an_ask(text, want):
+    from app.roll_finder import detect_check
+    assert detect_check(text) == want
+
+
+@pytest.mark.parametrize("text", ["I'll do Dex", "I have a good Constitution.", "I make a Constitution score of 14",
+                                  "You roll dexterity and then hide.", "Your Constitution is fine."])
+def test_an_ability_in_talk_is_not_an_ask(text):
+    from app.roll_finder import detect_check
+    assert detect_check(text) is None

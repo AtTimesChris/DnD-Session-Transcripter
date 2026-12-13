@@ -103,6 +103,10 @@ def detect_check(text):
     ('attack', None) / ('spell_attack', None) / ('damage', None) / ('dc', None), or None."""
     text = skill_text(text)
     m = _CHECK.search(text)
+    if m and m.group("dmg") and _TAKEN.search(text):
+        later = _CHECK.search(text, m.end())   # v2.82: "you take five fire damage, give me an acrobatics": the ask comes after
+        if later and not later.group("dmg"):
+            m = later
     if m and m.group("dmg") and _DAMAGE_TYPE_Q.search(text):
         m = None   # v2.59: a question about the damage type ("which type of damage is it?") is not an ask for a roll
     if m and _ASK.search(text):

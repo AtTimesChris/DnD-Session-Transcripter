@@ -71,3 +71,10 @@ def test_an_ability_named_alone_is_an_ask(text, want):
 def test_an_ability_in_talk_is_not_an_ask(text):
     from app.roll_finder import detect_check
     assert detect_check(text) is None
+
+
+def test_the_ask_after_damage_taken_wins():
+    from app.roll_finder import detect_check
+    assert detect_check("You take five points of fire damage, I need you to give me an acrobatics.") == ("skill", "Acrobatics")
+    assert detect_check("You take 4 damage, roll damage for your hit") == ("damage", None)
+    assert detect_check("Roll damage.") == ("damage", None)

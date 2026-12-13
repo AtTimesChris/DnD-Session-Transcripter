@@ -5145,7 +5145,8 @@ class YourChangesDialog(QDialog):
                 value = labels.get(value.strip("-"), "Normal")
             elif it["field"] == "added":
                 try:
-                    a = json.loads(value); value = f"{a.get('check')} {a.get('total') or ''} {a.get('who') or ''}".strip()
+                    from .manual_roll import fields_text   # v2.82 (N74): every field you filled
+                    value = fields_text(json.loads(value))
                 except Exception:
                     pass
             when = str(it["when"] or "")[:19].replace("T", " ")

@@ -456,3 +456,28 @@ def unkept_fields(a, before):
     if lines.get("damage") and list(lines["damage"]) != list(was.get("damage") or []):
         out.append(_PLAIN["damage_line"])
     return out
+
+
+def fields_text(added):
+    """v2.82 (N74): every field you filled in an added roll, for Your changes ("save · 14 (die 12) · Who: Mira · …").
+    Times, line ids and the tick are left out: they are not choices about the roll."""
+    a = added if isinstance(added, dict) else {}
+
+    def short(v):
+        if isinstance(v, dict):
+            return ", ".join(f"{k} {short(x)}" for k, x in v.items() if x not in (None, "", [], {}))
+        if isinstance(v, (list, tuple)):
+            return ", ".join(short(x) for x in v if x not in (None, "", [], {}))
+        return " ".join(str(v).split())
+    parts = [str(a.get("check") or "roll")]
+    if a.get("total") not in (None, ""):
+        parts[0] += f" {a['total']}" + (f" (die {a['die']})" if a.get("die") not in (None, "") else "")
+    elif a.get("die") not in (None, ""):
+        parts[0] += f" die {a['die']}"
+    for key, label in (("nat", "natural"), ("who", "Who:"), ("target", "Target:"), ("used", "Used:"), ("adv", "Adv / Dis:"),
+                       ("outcome", "Pass / fail:"), ("damage", "Damage:"), ("shield", "Shield:"), ("found", "Found:"),
+                       ("estimated", "estimated:"), ("note", "Note:")):
+        v = a.get(key)
+        if v not in (None, "", [], {}, False):
+            parts.append(label.rstrip(":") if v is True else f"{label} {short(v)}"[:120])
+    return " · ".join(parts)

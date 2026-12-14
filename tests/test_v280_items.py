@@ -125,3 +125,19 @@ def test_dm_description_is_narration():
     assert guess_talk("The fog rolls in over the docks.", is_dm=True) == "narration"
     assert guess_talk("I will not let you pass, traveller.", is_dm=True) == "npc"
     assert guess_talk("Okay.", is_dm=True) == ""
+
+
+def test_text_size_reaches_windows_already_open(app, tmp_path):
+    # v2.82: with a style sheet in the window (as the main window's splitter has), the widgets kept the old size until
+    # the next start
+    from PySide6.QtWidgets import QPushButton, QSplitter, QVBoxLayout, QWidget
+    from app import text_size, window_state
+    window_state.configure(str(tmp_path / "ws.ini"))
+    base = app.font().pointSizeF()
+    w = QWidget(); lay = QVBoxLayout(w); split = QSplitter(); split.setStyleSheet("QSplitter::handle { background: palette(mid); }")
+    button = QPushButton("Probe"); split.addWidget(button); lay.addWidget(split); w.show(); app.processEvents()
+    try:
+        size = text_size.step(2); app.processEvents()
+        assert button.font().pointSizeF() == size != base
+    finally:
+        text_size.step(0); f = app.font(); f.setPointSizeF(base); app.setFont(f); w.close()

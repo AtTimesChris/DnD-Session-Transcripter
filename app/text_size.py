@@ -32,7 +32,11 @@ def apply(app=None, pt=None):
     size = float(pt) if pt else base
     from .activity_log import result
     result("Text size at start" if starting else "Text size set", f"{size:g} pt", "yours" if pt else "Windows default")
-    f = app.font(); f.setPointSizeF(size); app.setFont(f)   # Qt passes it on to every widget without a font of its own
+    f = app.font(); f.setPointSizeF(size); app.setFont(f)
+    if not starting:   # v2.82: windows already open. With style sheets, Qt does not pass the new font to widgets already
+        from PySide6.QtCore import QCoreApplication, QEvent   # built (all stayed at the old size until the next start):
+        for w in app.allWidgets():                           # tell each one, so it takes the application font again
+            QCoreApplication.sendEvent(w, QEvent(QEvent.ApplicationFontChange))
     return size
 
 

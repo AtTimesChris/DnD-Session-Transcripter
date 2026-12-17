@@ -300,6 +300,65 @@ class UnknownSpeakersDialog(QDialog):
         return self.review_box.isChecked()
 
 
+class VoiceMatchDialog(QDialog):
+    """v2.82 (B1): the lines whose voice says someone else than their speaker now. choose(sure) -> line_voice.changes() for
+    that score. changes() -> {edit_id: (speaker id now, new speaker id)} of the ticked lines shown."""
+
+    LEVELS = [("90% sure or more (recommended)", 0.90), ("80% sure or more", 0.80), ("60% sure or more", 0.60)]
+
+    def __init__(self, choose, summary, label, fmt_time, play=None, parent=None):
+        super().__init__(parent)
+        self.choose, self.label, self.fmt, self.play = choose, label, fmt_time, play
+        self.setWindowTitle("Match voices"); self.resize(1000, 640)
+        lay = QVBoxLayout(self)
+        tip = QLabel(summary + " Below are the lines that would get another speaker. Untick a line to leave it as it is; Space or a "
+                     "double-click plays it. Reviewed lines are never changed, the lines are not ticked Reviewed, and one Ctrl+Z "
+                     "undoes it all. Nothing changes until you press Apply.")
+        tip.setWordWrap(True); lay.addWidget(tip)
+        top = QHBoxLayout(); top.addWidget(QLabel("Change lines the voice is"))
+        self.level = QComboBox()
+        for text, value in self.LEVELS:
+            self.level.addItem(text, value)
+        self.level.setToolTip("How sure the voice match must be. On a Reviewed session the lines changed at 90% were right about 9 times in "
+                              "10. The lower the score, the more lines are changed and the more of them are wrong.")
+        self.level.currentIndexChanged.connect(self._fill)
+        self.count = QLabel(); top.addWidget(self.level); top.addWidget(self.count); top.addStretch(); lay.addLayout(top)
+        self.table = QTableWidget(0, 5); self.table.setHorizontalHeaderLabels(["Time", "Speaker now", "By voice", "Sure", "Line"])
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        h = self.table.horizontalHeader()
+        for c, width in ((0, 100), (1, 190), (2, 130), (3, 60)):   # fixed start widths: measuring thousands of rows is slow
+            h.resizeSection(c, width)
+        h.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.cellDoubleClicked.connect(lambda r, _c: self._play(r)); lay.addWidget(self.table, 1)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence("Space"), self.table, activated=lambda: self._play(self.table.currentRow()))
+        b = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.apply_btn = b.addButton("Apply to the ticked lines", QDialogButtonBox.AcceptRole)
+        self.apply_btn.clicked.connect(self.accept); b.rejected.connect(self.reject); lay.addWidget(b)
+        self.rows = []
+        self._fill()
+        _finish(self)
+
+    def _fill(self, *_):
+        self.rows = self.choose(self.level.currentData())
+        self.table.setRowCount(len(self.rows))
+        for r, c in enumerate(self.rows):
+            tick = QTableWidgetItem(self.fmt(c["start"])[:8])
+            tick.setFlags(tick.flags() | Qt.ItemIsUserCheckable); tick.setCheckState(Qt.Checked)
+            self.table.setItem(r, 0, tick)
+            for k, v in enumerate((self.label(c["was"]) if c["was"] else "no speaker", c["person"], f"{int(100 * c['score'])}%", c["text"]), 1):
+                self.table.setItem(r, k, QTableWidgetItem(v))
+        self.count.setText(f"{len(self.rows)} line(s)")
+        self.apply_btn.setEnabled(bool(self.rows))
+
+    def _play(self, r):
+        if self.play is not None and 0 <= r < len(self.rows):
+            self.play(self.rows[r]["start"], self.rows[r]["end"])
+
+    def changes(self):
+        return {c["edit_id"]: (c["was"], c["to"]) for r, c in enumerate(self.rows) if self.table.item(r, 0).checkState() == Qt.Checked}
+
+
 class SessionTimeline(QWidget):
     """The roll finder's strip across the session: fights (red band), stretches checked with no rolls (green band),
     rolls (grey ticks; green when ticked ✓, orange with a flag). Click to jump: clicked(time)."""

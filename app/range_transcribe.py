@@ -140,10 +140,14 @@ class RangeTranscriptionWorker(QObject):
 
     def __init__(self, recording_id, audio_path, output_root, start, end, model_size="large-v3",
                  device="cuda", compute_type="int8_float16", vad_threshold=0.4, beam_size=5, style_hint=True, clips=None,
-                 variants=None, names_prompt="", language="en"):
+                 variants=None, names_prompt="", language="en", options=None, followup=None, what="Transcribing the range"):
         """clips (v2.31.3): several (start, end) stretches to run with one model load; otherwise start/end.
         variants (v2.45): run the first clip once per variant (ALTERNATIVES) instead; names_prompt is the
-        campaign's names for a variant that asks for them."""
+        campaign's names for a variant that asks for them.
+        v2.82: options change the Whisper options of the clips. followup(per_clip) -> (more clips, options or None): run
+        after the first clips with the same loaded model; its results are "clips2" in the payload. It runs on this
+        worker's thread, so it may only use its own copies of the data."""
+        self.options, self.followup, self.what = dict(options or {}), followup, str(what)
         self.variants, self.names_prompt = variants, names_prompt or ""
         self.language = run_language(language)   # v2.66
         super().__init__()
@@ -228,11 +232,7 @@ class RangeTranscriptionWorker(QObject):
             import inspect
             wav = str(Path(self.output_root) / "processed_audio" / f"{self.recording_id}.wav")
             wav = normalise_audio(self.audio_path, wav, self.progress.emit)
-            clips = []
-            for a, b in self.clips:
-                samples, offset = read_clip(wav, a, b)
-                if len(samples) >= SAMPLE_RATE // 2:
-                    clips.append((samples, offset, a, b))
+            clips = self._read_clips(wav, self.clips)
             if not clips:
                 raise RuntimeError("The chosen range is shorter than half a second.")
             self.progress.emit(f"Loading Whisper {self.model_size} ({self.device}, {self.compute_type})…")
@@ -244,27 +244,20 @@ class RangeTranscriptionWorker(QObject):
                 self._run_variants(model, clips[0], supports, started)
                 return
             options = whisper_options(self.vad_threshold, self.beam_size, self.style_hint, supports, self.language)
-            all_segments, per_clip = [], []
-            for n, (samples, offset, a, b) in enumerate(clips, 1):
-                label = "Transcribing the range" + (f" {n} of {len(clips)}" if len(clips) > 1 else "")
-                self.progress.emit(label + "…")
-                segments, info = model.transcribe(samples, **options)
-                raw = []
-                for seg in segments:
-                    if self._stop.is_set():
-                        raise RuntimeError("Stopped.")
-                    raw.append({"start": seg.start, "end": seg.end, "text": seg.text,
-                                "words": [{"start": w.start, "end": w.end, "word": w.word, "probability": w.probability}
-                                          for w in (seg.words or [])]})
-                    self.progress.emit(f"{label}… {self._clock(offset + seg.end)}")
-                shifted = shift_segments(raw, offset)
-                per_clip.append({"clip_start": a, "clip_end": b, "segments": shifted})
-                all_segments.extend(shifted)
+            per_clip = self._run_clips(model, clips, {**options, **self.options}, self.what)
+            all_segments = [s for c in per_clip for s in c["segments"]]
+            second = []
+            if self.followup is not None:   # v2.82
+                more, changed = self.followup(per_clip)
+                second = self._run_clips(model, self._read_clips(wav, more), {**options, **(changed or {})}, "Second listen")
             settings = {"model_name": self.model_size, "device": self.device, "compute_type": self.compute_type,
                         "vad_threshold": self.vad_threshold or 0.5, "beam_size": self.beam_size,
                         "style_hint_used": "hotwords" in options, "language": self.language, "range_start": self.start, "range_end": self.end,
                         "seconds": round(time.monotonic() - started, 1)}
-            self.finished.emit(json.dumps({"segments": all_segments, "clips": per_clip, "settings": settings}, ensure_ascii=False))
+            result = {"segments": all_segments, "clips": per_clip, "settings": settings}
+            if self.followup is not None:
+                result["clips2"] = second
+            self.finished.emit(json.dumps(result, ensure_ascii=False))
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
         finally:
@@ -276,6 +269,36 @@ class RangeTranscriptionWorker(QObject):
                     torch.cuda.empty_cache()
             except Exception:
                 pass
+
+    @staticmethod
+    def _read_clips(wav, ranges):
+        clips = []
+        for a, b in ranges:
+            samples, offset = read_clip(wav, a, b)
+            if len(samples) >= SAMPLE_RATE // 2:
+                clips.append((samples, offset, a, b))
+        return clips
+
+    def _run_clips(self, model, clips, options, what):
+        """Each clip on its own -> [{"clip_start", "clip_end", "segments" in recording time}]."""
+        options = {k: v for k, v in options.items() if v is not None}
+        out = []
+        for n, (samples, offset, a, b) in enumerate(clips, 1):
+            if self._stop.is_set():
+                raise RuntimeError("Stopped.")
+            label = what + (f" {n} of {len(clips)}" if len(clips) > 1 else "")
+            self.progress.emit(label + "…")
+            segments, _info = model.transcribe(samples, **options)
+            raw = []
+            for seg in segments:
+                if self._stop.is_set():
+                    raise RuntimeError("Stopped.")
+                raw.append({"start": seg.start, "end": seg.end, "text": seg.text,
+                            "words": [{"start": w.start, "end": w.end, "word": w.word, "probability": w.probability}
+                                      for w in (seg.words or [])]})
+                self.progress.emit(f"{label}… {self._clock(offset + seg.end)}")
+            out.append({"clip_start": a, "clip_end": b, "segments": shift_segments(raw, offset)})
+        return out
 
     @staticmethod
     def _clock(seconds):

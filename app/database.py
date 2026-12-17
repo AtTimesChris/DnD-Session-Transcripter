@@ -239,6 +239,16 @@ CREATE TABLE IF NOT EXISTS diarization_voices (
     created_at TEXT NOT NULL
 );
 
+-- v2.82: the voice fingerprint of a line (line_voice), by its place in the recording in milliseconds, so it is made once and
+-- serves every version of the transcript. Only sound is in it, never who it is.
+CREATE TABLE IF NOT EXISTS line_voices (
+    recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    PRIMARY KEY(recording_id, start_ms, end_ms)
+);
+
 -- v2.34: a dated summary of a D&D Beyond character per refresh (level, HP, AC estimate, spells, items),
 -- so session notes can use the sheet as it was and changes between refreshes can be shown.
 CREATE TABLE IF NOT EXISTS character_snapshots (
@@ -1112,6 +1122,36 @@ class Database:
     def term_approvals(self, source_id):
         """{term: ticked} of one book (v2.46: kept when its names are found again)."""
         return {r[0]: bool(r[1]) for r in self.conn.execute("SELECT term, approved_for_whisper FROM reference_terms WHERE source_id=?", (source_id,))}
+
+    def line_voices(self, recording_ids):
+        """v2.82: {(recording id, (start ms, end ms)): fingerprint bytes} kept for these recordings."""
+        out = {}
+        for rec in recording_ids:
+            for r in self.conn.execute("SELECT start_ms, end_ms, vector FROM line_voices WHERE recording_id=?", (rec,)):
+                out[(rec, (r[0], r[1]))] = r[2]
+        return out
+
+    def save_line_voices(self, voices):
+        with self.conn:
+            self.conn.executemany("INSERT OR REPLACE INTO line_voices(recording_id,start_ms,end_ms,vector) VALUES(?,?,?,?)",
+                                  [(rec, a, b, blob) for (rec, (a, b)), blob in voices.items()])
+
+    def reviewed_versions(self, campaign_id, exclude_run_id="", every_campaign=False):
+        """v2.82: per recording the version with the most Reviewed lines (at least 5), other than exclude_run_id:
+        [(recording id, segments, speaker map)]."""
+        best = {}
+        for r in self.conn.execute("SELECT t.id, t.recording_id, t.reviewed_count FROM transcript_runs t JOIN recordings x ON x.id=t.recording_id "
+                                   "WHERE t.id<>? AND t.reviewed_count>=5 AND (x.campaign_id=? OR ?) ORDER BY t.reviewed_count",
+                                   (exclude_run_id, campaign_id, 1 if every_campaign else 0)):
+            best[r[1]] = r[0]
+        out = []
+        for rec, run_id in best.items():
+            row = self.conn.execute("SELECT segments_json, speaker_map_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            try:
+                out.append((rec, json.loads(row[0] or "[]"), json.loads(row[1] or "{}")))
+            except ValueError:
+                continue
+        return out
 
     def save_diarization_turns(self, run_id, turns):
         """Keep the speaker turns of the latest speaker identification for this transcript (v2.31)."""

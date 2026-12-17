@@ -18,6 +18,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests           
 QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_levels   # one area
 .venv/Scripts/python.exe -m py_compile app/*.py                                        # quick syntax check
 .venv/Scripts/python.exe -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--history]      # score the roll finder (copies the DB)
+.venv/Scripts/python.exe -m app.transcript_eval [--people] [--common N] [--save NAME]   # word error rate against the Reviewed text (read only)
 .venv/Scripts/python.exe tools/screen_test.py [--setup] [--only ID ...] [--record]   # Claude's own tests in real windows off screen, on a copy
 ```
 
@@ -44,7 +45,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
   `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
   `manual_roll`, `coverage`, `roll_eval`, `dedupe`, `transcript_search`, `death_saves`, `talk_time`, `doubt`, `talk_kind`,
-  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `dnd_track`). `icon` holds the d20 icon and the
+  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`). `icon` holds the d20 icon and the
   Windows AppUserModelID shared with `make_shortcut.ps1`. Put new logic in these. Review windows (duplicates, Unknown speakers) are in
   `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
 - Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);

@@ -16,7 +16,7 @@ Speaker identification also needs a free Hugging Face account: accept the terms 
 
 ## v2.82 (current)
 
-The editor no longer pauses after you stop typing on a long session. The party's level can be set per session, so older sessions use the right character sheet. Audio settings can be kept per campaign. The roll finder finds more rolls (76 of 88 known ones, was 71) and no longer reads item descriptions or counted movement as rolls. Session notes get "From last time" and the length of fights, and the export adds a People and places note. Safety: a database copy before each new version and before runs (newest 3 kept), a database check at start, Windows kept awake during long runs and a note when disk space is low. Details in CHANGELOG.md.
+The editor no longer pauses after you stop typing on a long session. The party's level can be set per session, so older sessions use the right character sheet. Audio settings can be kept per campaign. The roll finder finds more rolls (76 of 88 known ones, was 71) and no longer reads item descriptions or counted movement as rolls. Match voices (editor, Speakers) names each line's speaker from its own sound, learnt from your Reviewed lines, and shows the changes before making them. Possible rolls can listen again for numbers Whisper never wrote, and `python -m app.transcript_eval` scores each transcription against your Reviewed text. Session notes get "From last time" and the length of fights, and the export adds a People and places note. Safety: a database copy before each new version and before runs (newest 3 kept), a database check at start, Windows kept awake during long runs and a note when disk space is low. Details in CHANGELOG.md.
 
 ## v2.81.2
 

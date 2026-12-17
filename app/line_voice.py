@@ -1,0 +1,132 @@
+"""v2.82 (idea B1): who says each line, from the line's own sound. Qt-free.
+
+Identify speakers puts the recording in voice groups and gives a line the person of the group it lies in; short lines often
+lie in mixed groups. Here every line gets a voice fingerprint of its own (made by voice_match_worker) and is compared with
+the lines you marked Reviewed, in this session and in the others. Measured 17 Dec 2026 on five sessions with nothing of the
+session itself Reviewed: 81 to 88% of lines right, against 43 to 61% for the groups with a tenth Reviewed; of the lines it is
+90% sure of (about two thirds) 94 to 98% (DESIGN_NOTES "Accuracy trials").
+
+Nothing is changed here: the editor shows the lines that would change, and you apply them. Reviewed lines are never changed.
+A voice it has never heard (a new guest) is taken for someone it knows, usually with a low score: mark a few of the guest's
+lines Reviewed first.
+"""
+import numpy as np
+
+SURE = 0.90          # offered from this score up, unless you choose another
+LEAST_LINES = 5      # Reviewed lines a person needs before anyone can be recognised as them
+LEAST_PEOPLE = 2
+OWN_WEIGHT = 3.0     # a Reviewed line of this session counts as three from another one (same room, same microphone)
+SHORTEST = 0.05      # seconds: shorter lines have no sound to speak of
+
+
+def line_key(seg):
+    """A line's place in its recording in milliseconds: its fingerprint is kept under this, for every version."""
+    return int(round(float(seg.get("start") or 0) * 1000)), int(round(float(seg.get("end") or 0) * 1000))
+
+
+def has_sound(seg):
+    a, b = line_key(seg)
+    return b - a > SHORTEST * 1000
+
+
+def person(speaker_map, sid):
+    """The player's name behind a speaker id ("" when none is set)."""
+    entry = (speaker_map or {}).get(sid)
+    return str(entry.get("player") or "").strip() if isinstance(entry, dict) and not str(sid).startswith("_") else ""
+
+
+def reviewed_lines(segments, speaker_map):
+    """[(key, person)] of the Reviewed lines whose speaker has a player set."""
+    out = []
+    for s in segments:
+        who = person(speaker_map, s.get("speaker_id")) if s.get("speaker_confirmed") and s.get("speaker_id") else ""
+        if who and has_sound(s):
+            out.append((line_key(s), who))
+    return out
+
+
+def fingerprint(exact, wide):
+    """One vector from a line's two fingerprints (its own sound, and with a quarter second more each side)."""
+    parts = []
+    for v in (exact, wide):
+        v = np.asarray(v, dtype=np.float32)
+        n = float(np.linalg.norm(v))
+        if not np.isfinite(n) or n == 0:
+            return None
+        parts.append(v / n)
+    return np.concatenate(parts) / np.sqrt(2.0)
+
+
+def pack(vector):
+    return np.asarray(vector, dtype="<f2").tobytes()
+
+
+def unpack(blob):
+    return np.frombuffer(blob, dtype="<f2").astype(np.float32)
+
+
+def recognise(vectors, own, others, lines):
+    """vectors: {(recording, key): vector}. own / others: [((recording, key), person)], the Reviewed lines of this session
+    and of other versions. lines: {edit_id: (recording, key)} to name. -> {edit_id: (person, score 0 to 1)}, {} when there
+    is not enough to learn from."""
+    rows = [(vectors[k], who.casefold(), w) for group, w in ((own, OWN_WEIGHT), (others, 1.0)) for k, who in group if k in vectors]
+    count, spelled = {}, {}
+    for _k, who in list(others) + list(own):   # this session's spelling of a name wins
+        spelled[who.casefold()] = who
+    for _v, who, _w in rows:
+        count[who] = count.get(who, 0) + 1
+    rows = [r for r in rows if count[r[1]] >= LEAST_LINES]
+    todo = [(eid, vectors[k]) for eid, k in lines.items() if k in vectors]
+    if len({r[1] for r in rows}) < LEAST_PEOPLE or not todo:
+        return {}
+    from sklearn.linear_model import LogisticRegression   # comes with pyannote
+    model = LogisticRegression(C=20, max_iter=2000)
+    model.fit(np.array([r[0] for r in rows]), [r[1] for r in rows], sample_weight=[r[2] for r in rows])
+    p = model.predict_proba(np.array([v for _e, v in todo]))
+    best = p.argmax(axis=1)
+    return {eid: (spelled[str(model.classes_[b])], float(row[b])) for (eid, _v), b, row in zip(todo, best, p)}
+
+
+def speaker_for(people, segments, speaker_map, roles=None):
+    """The speaker id each person has in this transcript: {person casefolded: id}, and new entries for people with none
+    ({id: speaker map entry}). Someone in the mapping twice: the id with Reviewed lines, then the one with more lines."""
+    weight = {}
+    for s in segments:
+        sid = s.get("speaker_id") or ""
+        a, b = weight.get(sid, (0, 0))
+        weight[sid] = (a + bool(s.get("speaker_confirmed")), b + 1)
+    ids, new = {}, {}
+    for sid in sorted((k for k in speaker_map if person(speaker_map, k)), key=lambda k: weight.get(k, (0, 0)), reverse=True):
+        ids.setdefault(person(speaker_map, sid).casefold(), sid)
+    taken, n = set(speaker_map) | set(weight), 0
+    for who in sorted(people, key=str.casefold):
+        if who.casefold() in ids:
+            continue
+        while f"SPEAKER_{n:02d}" in taken:
+            n += 1
+        sid = f"SPEAKER_{n:02d}"
+        taken.add(sid)
+        role = (roles or {}).get(who.casefold(), "Player")
+        new[sid] = {"role": role, "player": who, "player_nicknames": "", "character": "", "include_in_notes": role in ("Player", "DM")}
+        ids[who.casefold()] = sid
+    return ids, new
+
+
+def changes(segments, found, ids, sure=SURE):
+    """The lines not Reviewed whose voice says someone else, at least `sure`: [{"edit_id", "was", "to", "person", "score",
+    "start", "end", "text"}] in time order."""
+    out = []
+    for s in segments:
+        who, score = found.get(s.get("_edit_id"), ("", 0.0))
+        sid = ids.get(str(who).casefold())
+        if s.get("speaker_confirmed") or not sid or score < sure or sid == (s.get("speaker_id") or ""):
+            continue
+        out.append({"edit_id": s["_edit_id"], "was": s.get("speaker_id") or "", "to": sid, "person": who, "score": score,
+                    "start": float(s["start"]), "end": float(s["end"]), "text": str(s.get("text") or "")})
+    return sorted(out, key=lambda c: c["start"])
+
+
+def is_unsure(seg, found, sure=SURE):
+    """A line not Reviewed whose voice was listened to and fits nobody well."""
+    hit = found.get(seg.get("_edit_id"))
+    return bool(hit and not seg.get("speaker_confirmed") and float(hit[1]) < sure)

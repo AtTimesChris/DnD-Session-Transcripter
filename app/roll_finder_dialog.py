@@ -129,7 +129,9 @@ class RollContext:
     play(start, end); pause() -> bool; go_to(edit_id); edit_players() -> bool;
     save_answers(answers) (optional, v2.54: the rows ticked ✓ Checked as an answers file; run_id names the version);
     save_progress(pct, done, rows) (optional, v2.66: the "% checked" figure, kept for the main window when it closes);
-    session_level (optional, v2.82: the level set by hand for the start of this session)."""
+    session_level (optional, v2.82: the level set by hand for the start of this session);
+    listen_numbers(done), heard_numbers() (optional, v2.82: listen again for numbers Whisper did not write, and what the
+    last listen found)."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -2449,7 +2451,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
             except Exception:
                 pass
             extra.append(c)
-        return extra + [c for c in out if c["key"] not in {e["key"] for e in extra}]
+        rest = [c for c in out if c["key"] not in {e["key"] for e in extra}]
+        # v2.82 (C1): numbers heard by Listen again for numbers: the ones heard twice first, the others at the end
+        heard = []
+        if callable(getattr(self.ctx, "heard_numbers", None)):
+            from .number_check import candidates
+            rolls = [(x["start"], (x.get("result") or {}).get("total")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
+            heard = candidates(self.ctx.heard_numbers(), getattr(self, "segments", []), dismissed, rolls)
+        return extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
 
     def _possible_rolls(self):
         open_one = getattr(self, "_possible_win", None)
@@ -3944,7 +3953,14 @@ class PossibleRollsDialog(QDialog):
         self.dismiss_btn = QPushButton("Dismiss (D)"); self.dismiss_btn.clicked.connect(self.dismiss_current)
         play = QPushButton("▶ Play (Space)"); play.clicked.connect(self.play_current)
         self.count = QLabel()
-        for w in (self.add_btn, self.dismiss_btn, play, self.count):
+        # v2.82 (C1): numbers Whisper never wrote cannot be found in the text: listen to the roll talk again for them
+        self.listen_btn = QPushButton("🎧 Listen again for numbers…"); self.listen_btn.clicked.connect(self.listen_again)
+        self.listen_btn.setToolTip("Whisper listens again to the short stretches around roll talk and lists the numbers it did not write "
+                                   "the first time (“Nat 20” written as “Not plenty”). Their line shows what was written there. "
+                                   "Those heard twice are right more often than not; those heard once usually are not. "
+                                   "The transcript is not changed.")
+        self.listen_btn.setVisible(callable(getattr(finder.ctx, "listen_numbers", None)))
+        for w in (self.add_btn, self.dismiss_btn, play, self.listen_btn, self.count):
             row.addWidget(w)
         row.addStretch(); lay.addLayout(row)
         for key, fn in (("A", self.accept_current), ("D", self.dismiss_current), ("Space", self.play_current)):
@@ -3974,6 +3990,9 @@ class PossibleRollsDialog(QDialog):
         if self.items:
             self.table.selectRow(min(max(keep, 0), len(self.items) - 1))
         self.count.setText(f"{len(self.items)} possible roll(s)")
+
+    def listen_again(self):
+        self.finder.ctx.listen_numbers(self.refill)
 
     def _current(self):
         r = self.table.currentRow()

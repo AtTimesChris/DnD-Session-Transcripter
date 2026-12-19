@@ -24,15 +24,16 @@ def duration(text):
 
 def channels(text):
     """[{"rms", "peak", "clipped"}] per channel from FFmpeg's astats ("Overall" left out)."""
-    out = []
+    out, m = [], re.search(r"Number of samples:\s*(\d+)", text or "")   # only said once, under "Overall"
+    total = float(m.group(1)) if m else 0.0
     for block in re.split(r"Channel: \d+", text or "")[1:]:
         block = block.split("Overall")[0]
         def value(name):
             m = re.search(rf"{name}:\s*(-?inf|-?\d+(?:\.\d+)?)", block)
             return None if not m else (-120.0 if "inf" in m.group(1) else float(m.group(1)))
-        rms, peak, at_top, total = value("RMS level dB"), value("Peak level dB"), value("Peak count") or 0.0, value("Number of samples") or 0.0
+        rms, peak, at_top = value("RMS level dB"), value("Peak level dB"), value("Peak count") or 0.0
         if rms is not None:
-            out.append({"rms": rms, "peak": peak if peak is not None else rms, "clipped": at_top / total if total and (peak or -99) > -0.1 else 0.0})
+            out.append({"rms": rms, "peak": peak if peak is not None else rms, "clipped": at_top / total if total and peak is not None and peak > -0.1 else 0.0})
     return out
 
 
@@ -44,7 +45,7 @@ def measure(path, exe, run=_run):
     for i in range(SAMPLES if length > SAMPLES * SECONDS else (1 if length else 0)):
         at = length * (i + 0.5) / SAMPLES if length > SAMPLES * SECONDS else 0.0
         code, text = run([exe, "-hide_banner", "-nostats", "-ss", f"{at:.1f}", "-t", f"{SECONDS:g}", "-i", str(path), "-vn",
-                          "-af", "astats=measure_overall=none", "-f", "null", "-"])
+                          "-af", "astats", "-f", "null", "-"])
         samples.append(channels(text) if code == 0 and channels(text) else None)
     return {"seconds": length, "samples": samples}
 

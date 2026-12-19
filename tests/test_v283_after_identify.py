@@ -202,6 +202,15 @@ def test_every_session_at_once_from_the_kept_voices(window, app, ear, monkeypatc
     db.save_line_voices({(rec, lv.line_key(s)): lv.pack(voice(int(s["start"]) % 2) + rng.normal(0, .02, 8).astype("float32")) for s in segs})
     before = read(); w.match_voices_everywhere()
     assert "3 line(s)" in asked[-1] and read() == before   # No: nothing changed
+    # edits that were not saved yet: left alone; and a version that changed while the question was there too
+    w.config["backups_dir"] = str(tmp / "bk"); draft = tmp / "bk" / "transcript_drafts" / f"{run_id}.json"; draft.parent.mkdir(parents=True); draft.write_text("{}")
+    w.match_voices_everywhere(); assert "not saved" in asked[-1] and draft.exists(); draft.unlink()
+
+    def meanwhile(_p, _t, text, *_a, **_k):
+        db.conn.execute("UPDATE transcript_runs SET segments_json=segments_json||' ' WHERE id=?", (run_id,)); return QMessageBox.Yes
+    with monkeypatch.context() as m:
+        m.setattr(QMessageBox, "question", meanwhile); w.match_voices_everywhere()
+    assert read() == before
     answer[0] = QMessageBox.Yes; w.match_voices_everywhere(); now = read()
     assert [now[k] for k in "abcd"] == ["S0", "S1", "S0", "S0"] and db.transcript_edit_history_count(run_id) >= 1
     w.match_voices_everywhere(); assert "No line would change" in asked[-1]

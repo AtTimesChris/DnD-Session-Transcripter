@@ -2118,7 +2118,7 @@ class MainWindow(QMainWindow):
             lines, at = load(path)
             self.logger.info("Transcription goes on from %.0f s (%d lines) | %s", at, len(lines), path.name)
             self._notify(f"The last transcription of this recording was cut off: going on from {int(at) // 3600}:{int(at) % 3600 // 60:02d}:{int(at) % 60:02d} "
-                         f"({len(lines)} lines kept).")
+                         f"({len(lines)} lines kept). To do it from the beginning instead: Stop, then Transcribe again.")
         return str(path or ""), sign
 
     def recover_transcription_checkpoint(self):
@@ -2955,6 +2955,9 @@ class MainWindow(QMainWindow):
             run = max(runs, key=lambda r: (reviewed.get(r["id"], 0), r["created_at"] or ""))
             if any(e.run["id"] == run["id"] for e in self._open_editors):
                 left.append(f"{title} (open in the editor)"); continue
+            if (Path(self.config.get("backups_dir", "backups")) / "transcript_drafts" / f"{run['id']}.json").exists():
+                left.append(f"{title} (has edits that were not saved: open it once)"); continue
+            as_read = run["segments_json"]
             segments, mapping = json.loads(run["segments_json"] or "[]"), json.loads(run["speaker_map_json"] or "{}")
             lv.give_ids(segments)
             own, others, roles, recs = lv.learning_lines(rec["id"], segments, mapping, self.db.reviewed_versions(camp, run["id"], share))
@@ -2964,7 +2967,7 @@ class MainWindow(QMainWindow):
             if lines and (have < 0.8 * len(lines) or not lv.enough(own, others)):
                 left.append(f"{title} (use Match voices in its editor once)"); continue
             if lines:
-                work.append((title, run["id"], segments, mapping, roles, known, own, others, lines))
+                work.append((title, run["id"], segments, mapping, roles, known, own, others, lines, as_read))
         found = run_blocking_in_thread(lambda: [lv.recognise(w[5], w[6], w[7], w[8]) for w in work], parent=self, label="Comparing the voices…") if work else []
         todo, counts = [], []
         for w, f in zip(work, found):
@@ -2980,10 +2983,16 @@ class MainWindow(QMainWindow):
                                 "its edit history. To look at the lines first, use Match voices in a session's editor." + note,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        total = sum(self._save_voices(w[1], w[2], w[3], f, w[4])[0] for w, f in todo)
-        log_result("Match voices in every session", f"{len(todo)} sessions", f"{total} lines")
+        total, meanwhile = 0, 0
+        for w, f in todo:   # the queue may have written to a version, or an editor been opened, while the question was there
+            now = self.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (w[1],)).fetchone()
+            if now is None or now[0] != w[9] or self._diarizing_run_id == w[1] or any(e.run["id"] == w[1] for e in self._open_editors):
+                meanwhile += 1; continue
+            total += self._save_voices(w[1], w[2], w[3], f, w[4])[0]
+        log_result("Match voices in every session", f"{len(todo) - meanwhile} sessions", f"{total} lines")
         self.refresh_recordings()
-        self._notify(f"{total} line(s) in {len(todo)} session(s) given the person their voice fits.")
+        self._notify(f"{total} line(s) in {len(todo) - meanwhile} session(s) given the person their voice fits."
+                     + (f" {meanwhile} session(s) changed meanwhile and were left alone." if meanwhile else ""))
 
     def _follow_failed(self, message):
         self._close_diarization_progress()

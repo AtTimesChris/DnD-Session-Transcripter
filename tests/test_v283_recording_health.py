@@ -30,6 +30,7 @@ def test_fit_silent_quiet_and_one_sided(tmp_path):
     look = lambda *a, **k: rh.faults(rh.measure(sound(tmp_path / "a.wav", *a, **k), EXE))
     assert look(.2) == [] and look(.2, .1) == []
     assert "no sound" in look(0.0)[0] and "very quiet" in look(.005)[0]
+    assert "cut off at the top" in " ".join(rh.faults({"seconds": 999, "samples": rh.measure(sound(tmp_path / "loud.wav", 3.0), EXE)["samples"] * 4}))
     assert look(.2, 0.0) == ["its right channel is silent: only one side was recorded (it can be transcribed)"]
 
 

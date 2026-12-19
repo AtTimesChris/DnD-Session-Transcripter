@@ -332,3 +332,31 @@ def test_points_that_can_be_a_quest():
               point(5, "Did", "Brom", "Brom sits down."), point(6, "Plan", "Brom", "Brom: we should go", source="transcript"), point(7, "Plan", "Lyra", "Lyra plans a feast.", state="dismissed")]
     assert [(h["start"], h["name"]) for h in quest_points(points)] == [(9, "Old Marrow"), (3, "Lyra")]   # asked for, then plans
     assert [h["start"] for h in quest_points(points, ["0:00:09: Old Marrow asks the party to find his cat."])] == [3]
+
+
+def test_the_keys_work_through_the_list(window, db, app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QComboBox
+    played = []
+    window.play = lambda a, b: played.append(a)
+    window.find_points(); window.show(); window.activateWindow(); app.processEvents()
+    ids = [p["id"] for p in window.rows]; assert len(ids) >= 3
+    window.table.setFocus(); window.table.setCurrentCell(0, 3); app.processEvents()
+    QTest.keyClick(window.table, Qt.Key_Space); assert played == [window.rows[0]["start"]]
+    QTest.keyClick(window.table, Qt.Key_K); assert window.table.currentRow() == 1
+    QTest.keyClick(window.table, Qt.Key_D); QTest.keyClick(window.table, Qt.Key_K); app.processEvents()
+    state = {p["id"]: p["state"] for p in db.session_points("r1")}
+    assert [state[i] for i in ids[:3]] == ["kept", "dismissed", "kept"]
+    # Who: a double-click opens a list; choosing a name sets it and the name in the words
+    row = next(r for r, p in enumerate(window.rows) if p["who"] == "Brom Oakhand"); pid = window.rows[row]["id"]
+    window.table.editItem(window.table.item(row, 2)); app.processEvents()
+    box = window.table.findChild(QComboBox); assert box is not None and box.currentText() == "Brom Oakhand"
+    box.setCurrentIndex(box.findText("Lyra")); box.activated.emit(box.currentIndex()); app.processEvents(); app.processEvents()
+    p = next(p for p in db.session_points("r1") if p["id"] == pid)
+    assert p["who"] == "Lyra" and "Brom" not in p["text"]
+    # typing a name that is not in the list, then Enter
+    row = next(r for r, p in enumerate(window.rows) if p["id"] == pid)
+    window.table.editItem(window.table.item(row, 2)); app.processEvents()
+    box = [b for b in window.table.findChildren(QComboBox) if b.isVisible()][-1]; box.setEditText("Old Marrow"); QTest.keyClick(box, Qt.Key_Return); app.processEvents(); app.processEvents()
+    assert next(p for p in db.session_points("r1") if p["id"] == pid)["who"] == "Old Marrow"

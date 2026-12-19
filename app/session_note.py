@@ -205,11 +205,28 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         out["rolls"] = "\n".join([head, rule] + body) + "\n\n_Every row the roll finder counts (your Pass / fail and Who corrections included)._"
     else:
         out["rolls"] = "_No rolls saved yet: open this session's roll finder once._"
-    out["cards"] = character_cards(stats, characters) or "_No rolls saved yet: open this session's roll finder once._"
+    out["cards"] = with_moments(character_cards(stats, characters), points) or "_No rolls saved yet: open this session's roll finder once._"
     luck = luck_table(rows, checked_only=checked_only) if has_ticks else []
     out["luck"] = "\n".join(f"- {luck_line(e)}" for e in luck) if luck else "_No d20 faces on ticked rows yet._"
     out["links"] = f"Full transcript: {_link(transcript_note)}" if transcript_note else "_The transcript note is exported beside this one._"
     return out
+
+
+def with_moments(cards, points, most=6):
+    """v2.83: under each character's card what they did, from the kept points (the most telling kinds first, shown in time
+    order). cards: character_cards() text."""
+    first = lambda name: str(name or "").casefold().split(" ")[0]
+    rank = {"Down": 0, "Met": 1, "Item": 1, "Learned": 1, "Plan": 2, "Magic": 2, "Did": 2, "Fight": 3, "Roll": 4}
+    did = {}
+    for p in points or ():
+        if p["state"] == "kept" and p["who"] and p["who"] not in ("Party", "DM") and "," not in p["who"]:
+            did.setdefault(first(p["who"]), []).append(p)
+    out = []
+    for card in (cards.split("\n\n") if cards else []):
+        head = re.match(r"> \[!abstract\] (.+)", card)
+        best = sorted(sorted(did.get(first(head.group(1)), []) if head else [], key=lambda p: (rank.get(p["kind"], 3), p["start"]))[:most], key=lambda p: p["start"])
+        out.append(card + "".join(f"\n> - {p['text']}" for p in best))
+    return "\n\n".join(out)
 
 
 def new_note(title, campaign_name, played_on, sections):

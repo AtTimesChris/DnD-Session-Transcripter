@@ -360,3 +360,12 @@ def test_the_keys_work_through_the_list(window, db, app):
     window.table.editItem(window.table.item(row, 2)); app.processEvents()
     box = [b for b in window.table.findChildren(QComboBox) if b.isVisible()][-1]; box.setEditText("Old Marrow"); QTest.keyClick(box, Qt.Key_Return); app.processEvents(); app.processEvents()
     assert next(p for p in db.session_points("r1") if p["id"] == pid)["who"] == "Old Marrow"
+
+
+def test_what_each_character_did_goes_under_their_card():
+    from app.session_note import with_moments
+    point = lambda start, kind, who, text, state="kept": {"start": start, "kind": kind, "who": who, "text": text, "state": state}
+    points = [point(5, "Roll", "Lyra", "Lyra rolls 12."), point(1, "Item", "Lyra Vale", "Lyra finds a key."), point(2, "Did", "Brom", "Brom waits.", "suggested"), point(3, "Did", "Party", "All rest.")]
+    cards = "> [!abstract] Lyra (Jo)\n> 3 rolls\n\n> [!abstract] Brom\n> 1 roll"
+    assert with_moments(cards, points) == "> [!abstract] Lyra (Jo)\n> 3 rolls\n> - Lyra finds a key.\n> - Lyra rolls 12.\n\n> [!abstract] Brom\n> 1 roll"
+    assert with_moments(cards, points, most=1).count("> - ") == 1 and "key" in with_moments(cards, points, most=1) and with_moments("", points) == ""

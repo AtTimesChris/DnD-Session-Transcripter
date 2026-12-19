@@ -131,7 +131,8 @@ class RollContext:
     save_progress(pct, done, rows) (optional, v2.66: the "% checked" figure, kept for the main window when it closes);
     session_level (optional, v2.82: the level set by hand for the start of this session);
     listen_numbers(done), heard_numbers() (optional, v2.82: listen again for numbers Whisper did not write, and what the
-    last listen found)."""
+    last listen found);
+    points() (optional, v2.83: the session's points of What happened: a roll told there is looked for in Possible rolls)."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -2428,7 +2429,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             used_ids |= {r.get("edit_id") for r in e.get("results", []) if r.get("edit_id")}
         by_id = {s.get("_edit_id"): s for s in getattr(self, "segments", [])}
         taken += [float(by_id[i]["start"]) for i in used_ids if i in by_id]
-        out = possible_rolls(getattr(self, "segments", []), taken, dm, dismissed)
+        points = self.ctx.points() if callable(getattr(self.ctx, "points", None)) else ()   # v2.83: What happened tells of rolls too
+        out = possible_rolls(getattr(self, "segments", []), taken, dm, dismissed, points=points)
         # v2.73: healing whose amount was never said (an item eaten, its die rolled silently), with an estimate
         from .possible_rolls import key_of
         from .unsaid_healing import unsaid_healing

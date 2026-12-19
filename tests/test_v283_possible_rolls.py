@@ -1,0 +1,30 @@
+"""v2.83: Possible rolls: numbers the DM says back, and rolls the points of What happened tell of. Made-up lines."""
+from app.possible_rolls import possible_rolls, told_kind
+
+
+def line(i, start, sid, text):
+    return {"_edit_id": f"e{i}", "start": float(start), "end": float(start) + 1, "speaker_id": sid, "text": text, "speaker_confirmed": True}
+
+
+def test_a_number_the_dm_says_back_needs_no_ask():
+    lines = [line(1, 100, "P", "Nineteen."), line(2, 102, "D", "Okay, 19. Nice."), line(3, 200, "P", "Twelve."), line(4, 202, "D", "The barn is dark."),
+             line(5, 300, "P", "Sixteen."), line(6, 302, "D", "16 feet, yes."), line(7, 400, "P", "Eleven."), line(8, 410, "D", "Eleven.")]
+    got = possible_rolls(lines, (), {"D"})
+    assert [(c["number"], c["why"]) for c in got] == [(19, "the DM says it back")]   # not a distance, not ten seconds later
+    assert possible_rolls(lines, (100.0,), {"D"}) == []   # the roll finder has that line already
+
+
+def test_a_roll_told_in_the_points_comes_first():
+    point = lambda start, text, **kw: dict({"start": start, "text": text, "state": "suggested", "source": "ai"}, **kw)
+    lines = [line(1, 90, "D", "Make a Stealth check."), line(2, 95, "P", "Fourteen."), line(3, 500, "P", "It is a 17, I think."), line(4, 700, "P", "Seven of us went.")]
+    points = [point(520, "Lyra rolls 17 on Persuasion and the miller agrees."), point(710, "The seven walk home.")]
+    got = possible_rolls(lines, (), {"D"}, points=points)
+    assert [c["number"] for c in got] == [17, 14] and got[0]["probably"] == "Persuasion check" and got[0]["why"].startswith("What happened: Lyra")
+    for gone in (point(520, points[0]["text"], state="dismissed"), point(520, points[0]["text"], source="transcript"), point(900, points[0]["text"])):
+        assert [c["number"] for c in possible_rolls(lines, (), {"D"}, points=[gone])] == [14]
+
+
+def test_what_kind_a_point_tells_of():
+    assert told_kind("Brom hits the wolf with 18 for 9 damage.", 9) == "Damage" and told_kind("Brom hits the wolf with 18 for 9 damage.", 18) == "Attack roll"
+    assert told_kind("Lyra rolls 14 on Sleight of Hand and 20 on Stealth.", 20) == "Stealth check" and told_kind("Lyra rolls 14 on Sleight of Hand.", 14) == "Sleight of Hand check"
+    assert told_kind("Brom fails a Dexterity save with 6.", 6) == "Dexterity save" and told_kind("Lyra heals Brom for 11.", 11) == "Healing" and told_kind("A die shows 4.", 4) == ""

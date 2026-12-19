@@ -44,9 +44,9 @@ SEGS = [_line(0, DM, "Make a stealth check.", "a"), _line(4, "s1", "Eighteen.", 
 
 def test_possible_rolls_ranked_and_filtered():
     got = possible_rolls(SEGS, dm={DM})
-    assert [c["edit_id"] for c in got] == ["b", "g"]            # 30 feet is a distance; "four apples" follows no ask;
-    assert got[0]["number"] == 18 and got[0]["reviewed"]         # the DM's own line is never a candidate
-    assert "ask for a roll" in got[0]["why"] and "declared attack" in got[1]["why"]
+    assert [c["edit_id"] for c in got] == ["g", "b"]            # v2.83: the DM says 15 back: first; 30 feet is a distance; "four apples" follows no ask;
+    assert got[1]["number"] == 18 and got[1]["reviewed"]         # the DM's own line is never a candidate
+    assert "ask for a roll" in got[1]["why"] and "declared attack" in got[0]["why"] and "says it back" in got[0]["why"]
     assert [c["edit_id"] for c in possible_rolls(SEGS, taken_starts=[4.0], dm={DM})] == ["g"]      # already a roll
     assert [c["edit_id"] for c in possible_rolls(SEGS, dm={DM}, dismissed={key_of(SEGS[1])})] == ["g"]
 

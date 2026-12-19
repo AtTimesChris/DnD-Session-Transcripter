@@ -72,11 +72,57 @@ def _number_in(text):
     return best
 
 
-def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW):
+def said_back(segs, i, n, dm, within=6.0):
+    """v2.83: the DM says a player's number back in the next few seconds ("21." ... "Okay, 21. Okay.")."""
+    t = float(segs[i].get("end") or segs[i].get("start") or 0)
+    for s in segs[i + 1:i + 6]:
+        if float(s.get("start") or 0) - t > within:
+            return False
+        text = str(s.get("text") or "")
+        if s.get("speaker_id") in dm and len(text.split()) <= 8 and _number_in(text) == n:
+            return True
+    return False
+
+
+def in_points(points, t, n, near=75.0):
+    """v2.83: the point of What happened (one you did not dismiss) that tells of this number as a roll near this time."""
+    for p in points or ():
+        text = str(p.get("text") or "")
+        if p.get("state") != "dismissed" and p.get("source") != "transcript" and abs(float(p["start"]) - t) <= near and _ROLL_TOLD.search(text) \
+                and n in {int(x) for x in re.findall(r"(?<!plus )(?<!\+)\b\d{1,2}\b", text)}:
+            return text
+    return ""
+
+
+def told_kind(told, n):
+    """What roll a point tells of, as an Add roll type name: "14 damage" -> Damage, "18 on Persuasion" -> Persuasion check."""
+    if re.search(rf"\b{n}\b(?:\s+(?:points? of\s+)?\w+)?\s+damage\b|\bdamage\D{{0,12}}\b{n}\b", told, re.I):
+        return "Damage"
+    if re.search(rf"\bheal\w*\b.{{0,40}}\b{n}\b", told, re.I):
+        return "Healing"
+    if re.search(r"\binitiative\b", told, re.I):
+        return "Initiative"
+    at = re.search(rf"\b{n}\b", told)
+    m = min(_SKILL.finditer(told), key=lambda x: abs(x.start() - (at.start() if at else 0)), default=None)   # the one beside the number
+    if m:
+        return f"{m.group(1)[:1].upper()}{m.group(1)[1:]} {'save' if re.search(r'saves?', told, re.I) and m.group(1).casefold() in _ABILITIES else 'check'}".replace("Sleight Of", "Sleight of")
+    return "Attack roll" if re.search(r"\b(?:hit|hits|hitting|miss(?:es)?)\b", told, re.I) else ""
+
+
+_ABILITIES = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
+_SKILL = re.compile(r"\b(acrobatics|animal handling|arcana|athletics|deception|history|insight|intimidation|investigation|medicine|nature|perception|performance|"
+                    r"persuasion|religion|sleight of hand|stealth|survival|" + "|".join(_ABILITIES) + r")\b", re.I)
+
+
+_ROLL_TOLD = re.compile(r"\b(?:rolls?|rolled|hits?|damage|saves?|checks?|miss(?:es)?|crit\w*|natural|heals?|gets)\b", re.I)
+
+
+def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW, points=()):
     """segments: the transcript lines (dicts with start, end, speaker_id, text, _edit_id, speaker_confirmed).
     taken_starts: start times of lines the roll finder already uses (rounded to 0.1 s; those are skipped).
     dismissed: keys (see key_of) you dismissed. -> [{key, start, end, edit_id, speaker_id, text, number, why, score,
-    reviewed}], best first."""
+    reviewed}], best first. points (v2.83): the session's points of What happened; a number they tell of as a roll is listed
+    first, then one the DM said back; neither needs an ask before it."""
     dm = set(dm or ())
     taken = {round(float(t), 1) for t in taken_starts}
     gone = set(dismissed or ())
@@ -88,7 +134,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         if why:
             triggers.append((float(s.get("start") or 0), why, str(s.get("text") or "")))
     ti = 0
-    for s in segs:
+    for i, s in enumerate(segs):
         t = float(s.get("start") or 0)
         if s.get("speaker_id") in dm or round(t, 1) in taken:
             continue
@@ -101,9 +147,11 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         while ti < len(triggers) and triggers[ti][0] < t - window:
             ti += 1
         near = [(t - a, why, said) for a, why, said in triggers[ti:] if 0 <= t - a <= window]
-        if not near:
+        told = in_points(points, t, n) if n >= 3 else ""
+        back = n >= 5 and len(text.split()) <= 6 and said_back(segs, i, n, dm)
+        if not near and not told and not back:
             continue
-        gap, why, said = min(near)
+        gap, why, said = min(near) if near else (window, "", "")
         key = key_of(s)
         if key in gone or key in seen:
             continue
@@ -112,15 +160,17 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         if words > TOO_LONG:
             continue
         score = 3.0 - gap / window
-        score += {"ask": 1.5, "attack": 1.0, "turn": 0.5}[why]
+        score += {"ask": 1.5, "attack": 1.0, "turn": 0.5, "": 0.0}[why]
+        score += (3.0 if told else 0.0) + (2.0 if back else 0.0)   # v2.83
         score += 1.0 if words <= 4 else (0.5 if words <= 8 else 0.0)
         score += 0.5 if s.get("speaker_confirmed") else 0.0
         score += 0.5 if n >= 5 else 0.0      # 1-4 are often "one of them", "two goblins"
         out.append({"key": key, "start": t, "end": float(s.get("end") or t), "edit_id": s.get("_edit_id"),
                     "speaker_id": s.get("speaker_id") or "", "text": text, "number": n, "score": round(score, 2),
-                    "why": {"ask": "after an ask for a roll", "attack": "after a declared attack",
-                            "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)",
-                    "reviewed": bool(s.get("speaker_confirmed")), "probably": probably(why, said, text),
+                    "why": "; ".join(x for x in ("What happened: " + told if told else "", "the DM says it back" if back else "",
+                                                 {"ask": "after an ask for a roll", "attack": "after a declared attack",
+                                                  "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)" if why else "") if x),
+                    "reviewed": bool(s.get("speaker_confirmed")), "probably": (told_kind(told, n) if told else "") or probably(why, said, text),
                     "trigger_text": said, "trigger_start": t - gap})
     out.sort(key=lambda c: (-c["score"], c["start"]))
     return out

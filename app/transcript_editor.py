@@ -3295,6 +3295,7 @@ class TranscriptEditor(QDialog):
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)
+                        points=lambda: self.name_db.session_points(self.run["recording_id"]) if hasattr(self.name_db,"session_points") and self.run.get("recording_id") else [],
                         open_session=getattr(self.parent(),"open_transcript_at",None),run_id=run_id,
                         session_name=Path(str(self.run.get("recording_name") or "")).stem)
         d=data()

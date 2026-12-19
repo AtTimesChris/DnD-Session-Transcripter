@@ -94,6 +94,24 @@ def in_points(points, t, n, near=75.0):
     return ""
 
 
+def who_in_points(points, t, numbers, me, party, near=75.0):
+    """v2.83: (character, the point's words) when the points of What happened give a roll with one of these numbers near this
+    time to someone of the party other than `me`; ("", "") when they agree, disagree among themselves, or also name `me`
+    (a point can hold two people's rolls). numbers of 4 and up: smaller ones are said too often."""
+    first = lambda name: str(name or "").casefold().split(" ")[0]
+    names, numbers = {first(c): c for c in party if c}, {n for n in numbers if n and n >= 4}
+    told = {}
+    for p in points or ():
+        text, who = str(p.get("text") or ""), first(p.get("who"))
+        if p.get("state") == "dismissed" or p.get("source") == "transcript" or who not in names or abs(float(p["start"]) - t) > near:
+            continue
+        if _ROLL_TOLD.search(text) and numbers & {int(x) for x in re.findall(r"(?<!plus )(?<!\+)\b\d{1,2}\b", text)}:
+            told[who] = text
+            if first(me) and re.search(rf"\b{re.escape(first(me))}\b", text, re.I):
+                return "", ""
+    return (names[next(iter(told))], next(iter(told.values()))) if len(told) == 1 and first(me) not in told else ("", "")
+
+
 def told_kind(told, n):
     """What roll a point tells of, as an Add roll type name: "14 damage" -> Damage, "18 on Persuasion" -> Persuasion check."""
     if re.search(rf"\b{n}\b(?:\s+(?:points? of\s+)?\w+)?\s+damage\b|\bdamage\D{{0,12}}\b{n}\b", told, re.I):

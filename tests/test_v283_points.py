@@ -323,3 +323,12 @@ def test_names_the_campaign_does_not_have(window, db, monkeypatch):
     Qt_Checked = Qt.Checked
     window.find_names()
     assert {(e["canonical_name"], e["category"]) for e in db.campaign_dictionary_entries(window.campaign_id)} == {("Grizzle", "NPC"), ("Tallow Mills", "Location")}
+
+
+def test_points_that_can_be_a_quest():
+    from app.events import quest_points
+    point = lambda start, kind, who, text, **kw: dict({"start": start, "kind": kind, "who": who, "text": text, "state": "kept", "source": "ai"}, **kw)
+    points = [point(9, "Learned", "Old Marrow", "Old Marrow asks the party to find his cat."), point(3, "Plan", "Lyra", "Lyra wants to see the mill first."),
+              point(5, "Did", "Brom", "Brom sits down."), point(6, "Plan", "Brom", "Brom: we should go", source="transcript"), point(7, "Plan", "Lyra", "Lyra plans a feast.", state="dismissed")]
+    assert [(h["start"], h["name"]) for h in quest_points(points)] == [(9, "Old Marrow"), (3, "Lyra")]   # asked for, then plans
+    assert [h["start"] for h in quest_points(points, ["0:00:09: Old Marrow asks the party to find his cat."])] == [3]

@@ -984,6 +984,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._ac_from_table(out)
         self._turn_flags(out)   # v2.62: whose turn it is, as evidence for Who
         self._bonus_flags(out)   # v2.62: the bonus said fits another character's sheet
+        self._point_flags(out)   # v2.83: What happened gives the roll to someone else
         out.extend(self._attack_scenes(out))   # v2.61: one folder per attack (before the flags are counted)
         for x in out:   # v2.60: a flag on a row you ticked ✓ (or set Re-rolled / Ignore / No roll on) is dealt with
             if x.get("flags") and (x.get("checked") or (x.get("manual") and x.get("outcome") in ("reroll", "ignore", "none"))):
@@ -1112,6 +1113,22 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if len(others) == 1:
                 x["flags"].append(f"{'+' if r['bonus'] >= 0 else ''}{r['bonus']} fits {others[0]}'s sheet for "
                                   f"{check_label(x['check'])}, not {x['character']}'s: check Who")
+
+    def _point_flags(self, out):
+        """v2.83: an AI's point (or your own) tells of this roll as another character's: a ⚑ to check Who. Never changes Who."""
+        from .possible_rolls import who_in_points
+        points = self.ctx.points() if callable(getattr(self.ctx, "points", None)) else ()
+        if not points:
+            return
+        party = [c for c in (self.ctx.people() or []) if c]
+        for x in out:
+            r = x.get("result") or {}
+            if x["type"] != "roll" or x["dm_attack"] or x["kind"] not in ("roll", "damage") or not r or (x["key"], "who") in self.overrides:
+                continue
+            me = x.get("character") or ""
+            who, text = who_in_points(points, float(x["start"]), (r.get("total"), r.get("nat"), r.get("die")), me, party)
+            if who:
+                x["flags"].append(f"What happened gives this roll to {who}: “{text[:110]}”, " + (f"but Who is {me}: check Who" if me else "and Who is not set"))
 
     # ---- v2.62: lines that overlap and repeat each other (transcript integrity) ----------------------------------
     def _which_repeats(self, a, b):

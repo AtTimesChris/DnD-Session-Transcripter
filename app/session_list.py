@@ -123,6 +123,33 @@ def rolls_progress(saved):
     return pct, f"{pct}%", tip + "."
 
 
+def next_steps(run, missed=None, points=(), rolls=None):
+    """v2.83: what is left to do for a session, the most useful for its notes first: [(key, text, why)]. run: a
+    run_stats_list entry or None; missed: the Missed speech list kept for this version (None: never listened); points: the
+    session's points; rolls: the saved ROLL_PROGRESS_KEY value."""
+    if not run:
+        return [("transcribe", "transcribe it", "There is no transcript yet.")]
+    if not run.get("has_speakers"):
+        return [("speakers", "identify the speakers", "Who said what decides who did what. Match voices and Missed speech follow by themselves.")]
+    out = []
+    heard = [h for h in missed or () if not h.get("little")]
+    if heard:
+        out.append(("missed", f"look at {len(heard)} stretch(es) of missed speech", "Someone talks there and the transcript has no line; what Whisper heard is ready to tick."))
+    todo = sum(1 for p in points if p["state"] == "suggested")
+    if not points:
+        out.append(("points", "see what happened", "The session as points in order, to keep or put right."))
+    elif todo:
+        out.append(("points", f"check {todo} point(s) of what happened", "Keep, put right or dismiss them: kept points go in the session note."))
+    pct, _text, _tip = rolls_progress(rolls)
+    if pct is None:
+        out.append(("rolls", "open the roll finder", "It has not been opened for this version: the notes have no rolls or fights without it."))
+    elif pct < 100:
+        out.append(("rolls", f"go on in the roll finder ({pct}% checked)", "Ticked rolls count for the statistics and achievements."))
+    if int(run.get("reviewed") or 0) < int(run.get("segments") or 0):
+        out.append(("lines", "check the most doubtful lines", "Editor → Show → ① Check first: about half of the wrong lines are in this third."))
+    return out or [("export", "export it to Obsidian", "Everything here is checked.")]
+
+
 def gap_key(start, end):
     return (round(float(start), 1), round(float(end), 1))
 

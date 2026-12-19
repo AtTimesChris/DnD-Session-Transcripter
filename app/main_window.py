@@ -999,6 +999,8 @@ class MainWindow(QMainWindow):
         detail = QHBoxLayout(); detail.setSpacing(14)
         detail.addWidget(self.session_file_label); detail.addWidget(self.session_version_label); detail.addStretch()
         info.addLayout(detail)
+        self.session_next_label = QLabel(); self.session_next_label.setTextFormat(Qt.RichText)   # v2.83
+        self.session_next_label.linkActivated.connect(self._do_next_step); info.addWidget(self.session_next_label)
         row.addLayout(info, 1)
         self.roll_finder_btn = QPushButton("🎲 Roll finder")
         self.roll_finder_btn.setToolTip("Open the transcript version shown in the editor, with its roll finder beside it.")
@@ -1071,6 +1073,44 @@ class MainWindow(QMainWindow):
         for b in (self.roll_finder_btn, self.suggested_ranges_btn, self.panel_diarize_btn):
             b.setEnabled(bool(runs))
         self.panel_transcribe_btn.setEnabled(True)
+        try:
+            self._show_next_steps(rid, runs[min(getattr(self, "_stats_pos", {}).get(rid, 0), len(runs) - 1)] if runs else None)
+        except Exception:
+            self.session_next_label.setText(""); self.logger.debug("Next step not worked out", exc_info=True)
+
+    def _show_next_steps(self, rid, run):
+        """v2.83: "Next: …" under the session: the first thing left to do is a link, the others are listed on hover."""
+        from html import escape
+        from .session_list import ROLL_PROGRESS_KEY, next_steps
+        from .theme import palette_link
+        missed = rolls = None
+        if run:
+            try:
+                missed = json.loads(self.db.meta_get(f"missed_speech|{run['id']}") or "null")
+            except ValueError:
+                pass
+            rolls = self.db.meta_get(ROLL_PROGRESS_KEY.format(run["id"]))
+        steps = next_steps(run, missed, self.db.session_points(rid), rolls)
+        key, text, why = steps[0]
+        self.session_next_label.setText(f'Next: <a href="{key}" style="color:{palette_link()}">{escape(text)}</a>'
+                                        + (f"  ·  then {escape(steps[1][1])}" if len(steps) > 1 else ""))
+        self.session_next_label.setToolTip("\n".join(f"{n}. {t[:1].upper()}{t[1:]}: {w}" for n, (_k, t, w) in enumerate(steps, 1)))
+
+    def _do_next_step(self, key):
+        from .activity_log import result as log_result
+        log_result("Next step", key)
+        if key == "transcribe":
+            self.process_selected("transcribe"); return
+        if key == "speakers":
+            self.process_selected("diarize"); return
+        if key == "export":
+            self.export_campaign(); return
+        editor = self._editor_for_selected()
+        if editor is None:
+            return
+        def lines():
+            editor.speaker_filter.setCurrentIndex(editor.speaker_filter.findData("check:first")); editor.apply_speaker_filter()
+        QTimer.singleShot(0, editor, {"missed": editor.missed_speech, "points": editor.points_window, "rolls": editor.roll_finder}.get(key, lines))
 
     def accept_suggested_played_on(self):
         """v2.67: save the file's date as the played-on date of the selected session(s) that have none."""

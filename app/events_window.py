@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .events import STATUSES, clock, fights_to_name, quest_hints
+from .events import STATUSES, clock, fights_to_name, quest_hints, quest_points
 from .theme import tone
 
 
@@ -151,7 +151,7 @@ class QuestsDialog(QDialog):
         row.addStretch(); bl.addLayout(row)
         lay.addWidget(box, 2)
         sbox = QGroupBox(f"Suggestions from {session or 'this session'}"); sl = QVBoxLayout(sbox)
-        self.sug = QTableWidget(0, 3); self.sug.setHorizontalHeaderLabels(["Time", "Name", "Line"])
+        self.sug = QTableWidget(0, 3); self.sug.setHorizontalHeaderLabels(["Time", "Name", "Line or point"])
         self.sug.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.sug.setEditTriggers(QAbstractItemView.NoEditTriggers); self.sug.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.sug.cellDoubleClicked.connect(lambda r, _c: self._go_sug(r))
@@ -179,6 +179,8 @@ class QuestsDialog(QDialog):
         except Exception:
             lines = []
         self.hints = quest_hints(lines, self.dm_ids, self.names, taken=[q["name"] for q in self.quests])
+        if hasattr(self.db, "session_points"):   # v2.83: what the points tell comes first: it reads as a quest already
+            self.hints = quest_points(self.db.session_points(self.recording_id), [q["notes"] for q in self.quests]) + self.hints
         self.sug.setRowCount(len(self.hints))
         for i, s in enumerate(self.hints):
             for c, v in enumerate((clock(s["start"]), s["name"], s["text"])):

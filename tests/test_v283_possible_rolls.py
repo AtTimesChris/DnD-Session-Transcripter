@@ -1,5 +1,5 @@
 """v2.83: Possible rolls: numbers the DM says back, and rolls the points of What happened tell of. Made-up lines."""
-from app.possible_rolls import possible_rolls, told_kind
+from app.possible_rolls import possible_rolls, told_kind, who_in_points
 
 
 def line(i, start, sid, text):
@@ -28,3 +28,29 @@ def test_what_kind_a_point_tells_of():
     assert told_kind("Brom hits the wolf with 18 for 9 damage.", 9) == "Damage" and told_kind("Brom hits the wolf with 18 for 9 damage.", 18) == "Attack roll"
     assert told_kind("Lyra rolls 14 on Sleight of Hand and 20 on Stealth.", 20) == "Stealth check" and told_kind("Lyra rolls 14 on Sleight of Hand.", 14) == "Sleight of Hand check"
     assert told_kind("Brom fails a Dexterity save with 6.", 6) == "Dexterity save" and told_kind("Lyra heals Brom for 11.", 11) == "Healing" and told_kind("A die shows 4.", 4) == ""
+
+
+def test_a_roll_given_to_someone_else_in_the_points():
+    point = lambda who, text, start=100, **kw: dict({"start": start, "who": who, "text": text, "state": "kept", "source": "ai"}, **kw)
+    ask = lambda points, me="Brom", n=(17,): who_in_points(points, 110, n, me, ["Brom Oakhand", "Lyra"])[0]
+    lyra = point("Lyra", "Lyra rolls 17 on Stealth.")
+    assert ask([lyra]) == "Lyra" and ask([lyra], me="") == "Lyra"
+    assert ask([lyra], me="Lyra") == "" and ask([lyra], n=(3, 16)) == "" and ask([dict(lyra, start=300)]) == "" and ask([dict(lyra, state="dismissed")]) == ""
+    assert ask([lyra, point("Brom", "Brom hits with 17.")]) == ""                        # both have a 17
+    assert ask([point("Lyra", "Lyra rolls 17 and Brom rolls 4 on Stealth.")]) == ""      # the row may be either
+    assert ask([point("Old Marrow", "Old Marrow rolls 17.")]) == ""
+
+
+def test_the_flag_in_the_roll_finder():
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    from test_v264_usability import _dialog
+    segs = [dict(line(1, 10, "s0", "Give me a Stealth check."), words=[]), dict(line(2, 14, "s1", "That's a 17."), words=[])]
+    dlg = _dialog(segs)
+    rows = [x for x in dlg.all_rows if x["type"] == "roll" and (x.get("result") or {}).get("total") == 17]
+    assert rows and not any("What happened" in f for x in rows for f in x["flags"])
+    me = rows[0].get("character") or ""
+    other = next(c for c in [*(dlg.ctx.people() or []), "Nobody"] if c and c != me)
+    dlg.ctx.points = lambda: [{"start": 12, "who": other, "text": f"{other} rolls 17 on Stealth.", "state": "kept", "source": "ai"}]
+    dlg._point_flags(rows)
+    assert any(other in f and "check Who" in f or "not set" in f for x in rows for f in x["flags"]) or other == "Nobody"

@@ -97,3 +97,12 @@ def apply_app_theme(app, name):
         app.styleHints().setColorScheme(scheme)
     except Exception:
         pass   # an older Qt without the setting: the Windows theme is used
+
+
+def palette_link():
+    """v2.83: a link colour that reads on the light and the dark theme (Qt's own blue is too dark on the dark one)."""
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    dark = app is not None and app.palette().color(QPalette.Window).lightness() < 128
+    return "#7ab8ff" if dark else "#0b57d0"

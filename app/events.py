@@ -84,6 +84,19 @@ def quest_hints(segments, dm_ids, names, taken=()):
     return out
 
 
+def quest_points(points, taken=()):
+    """v2.83: the points of What happened that can be a quest: somebody (not the party) asks, or wants something done, or a
+    plan is made (asked for first). [{start, text, name}] as quest_hints; left out: dismissed ones and ones already in a quest's notes."""
+    have = " ".join(str(t or "") for t in taken).casefold()
+    return [{"start": p["start"], "text": p["text"], "name": p["who"] or "?"} for p in sorted(points or (), key=lambda p: (not _WANTED.search(p["text"]), p["start"]))
+            if p["state"] != "dismissed" and p["text"].casefold() not in have
+            and (_WANTED.search(p["text"]) or (p["kind"] == "Plan" and p["source"] != "transcript"))]
+
+
+_WANTED = re.compile(r"\b(?:asks? (?:the party|them|\w+) to|wants? (?:the party|them) to|promises? to|agrees? to (?:find|bring|help|return|free|kill|save)|"
+                     r"offers? .{0,40} (?:for|if)|in (?:return|exchange) for|must (?:find|bring|return|free))\b", re.I)
+
+
 def quests_markdown(quests, recording_id, titles=None):
     """The Quests part of a session note: quests started or finished in this session, and the ones still open.
     A quest started and finished in this session is shown only here. titles: {recording id: session title}."""

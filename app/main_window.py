@@ -1818,13 +1818,14 @@ class MainWindow(QMainWindow):
         self.pause_transcription_btn.setText("Pause")
         self.stop_transcription_btn.setEnabled(True)
         self._run_starting()
+        resume, sign = self._cut_off_run(rid, model_size, device, compute, context, hotwords, cfg)
         self.transcription_thread = QThread(self)
         self.transcription_worker = TranscriptionWorker(
             rid, rec["original_path"], model_size, device, compute, context,
             self.config.get("recordings_dir", "recordings"), hotwords,
             float(cfg.get("whisper_vad_threshold", 0.4) or 0.0),
             bool(cfg.get("whisper_style_hint", True)),
-            cfg.get("whisper_language", "en")
+            cfg.get("whisper_language", "en"), resume=resume, signature=sign
         )
         self.transcription_worker.moveToThread(self.transcription_thread)
         self.transcription_thread.started.connect(self.transcription_worker.run)
@@ -2087,6 +2088,37 @@ class MainWindow(QMainWindow):
             from .notices import notify
             notify(f"Transcription failed: {self._last_task_error} (full text in logs\\LocalSessionKeeper.log)", self)
 
+    def _used_checkpoints(self, rid):
+        """The checkpoint files whose lines are in a saved version already."""
+        used = set()
+        for run in self.db.transcript_runs(rid):
+            try:
+                meta = json.loads(run["metadata_json"] or "{}")
+            except ValueError:
+                continue
+            used |= {Path(str(meta[k])).name for k in ("checkpoint_file", "recovered_from_checkpoint", "resumed_from_checkpoint") if meta.get(k)}
+        return used
+
+    def _cut_off_run(self, rid, model, device, compute, context, hotwords, cfg):
+        """v2.83 (N151): (the checkpoint of a run of this recording that was cut off, or "", the settings' signature)."""
+        from .range_transcribe import run_language
+        from .transcription_resume import find, load, signature
+        try:
+            from .media import _level_filter_wanted
+            sign = signature(model, device, compute, run_language(cfg.get("whisper_language", "en")), cfg.get("whisper_vad_threshold", 0.4),
+                             cfg.get("whisper_style_hint", True), context, hotwords, _level_filter_wanted())
+            folder = Path(self.config.get("recordings_dir", "recordings")) / "Transcripts" / ".checkpoints"
+            path = find(folder, rid, sign, self._used_checkpoints(rid),
+                        after=max((r["created_at"] or "" for r in self.db.transcript_runs(rid)), default=""))
+        except Exception:
+            self.logger.exception("Looking for a cut-off transcription failed"); return "", ""
+        if path:
+            lines, at = load(path)
+            self.logger.info("Transcription goes on from %.0f s (%d lines) | %s", at, len(lines), path.name)
+            self._notify(f"The last transcription of this recording was cut off: going on from {int(at) // 3600}:{int(at) % 3600 // 60:02d}:{int(at) % 60:02d} "
+                         f"({len(lines)} lines kept).")
+        return str(path or ""), sign
+
     def recover_transcription_checkpoint(self):
         rid=self.selected_recording_id()
         if not rid:
@@ -2095,12 +2127,7 @@ class MainWindow(QMainWindow):
         candidates=sorted(folder.glob(f"{rid}_*.checkpoint.json"),key=lambda x:x.stat().st_mtime,reverse=True) if folder.exists() else []
         # Stopping a transcription already saves a partial transcript version. A checkpoint is only
         # offered when no saved version came from it (crash, closed app, failed save).
-        saved=set()
-        for existing in self.db.transcript_runs(rid):
-            try: meta=json.loads(existing["metadata_json"] or "{}")
-            except Exception: meta={}
-            for key in ("checkpoint_file","recovered_from_checkpoint"):
-                if meta.get(key): saved.add(Path(str(meta[key])).name)
+        saved=self._used_checkpoints(rid)
         incomplete=[]
         for candidate in candidates:
             try:

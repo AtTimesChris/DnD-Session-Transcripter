@@ -75,8 +75,10 @@ class TranscriptionWorker(QObject):
 
     def __init__(self, recording_id, audio_path, model_size="small", device="cpu",
                  compute_type="int8", context_prompt="", output_root="", hotwords="", vad_threshold=0.0,
-                 style_hint=True, language="en"):
+                 style_hint=True, language="en", resume="", signature=""):
+        """resume (v2.83): a checkpoint file of a run that was cut off: its lines are kept and the rest is transcribed."""
         super().__init__()
+        self.resume_from, self.signature = str(resume or ""), signature
         from .range_transcribe import run_language
         self.language = run_language(language)   # v2.66: always told the language (the sessions are in English)
         self.recording_id = recording_id
@@ -194,15 +196,26 @@ class TranscriptionWorker(QObject):
                     options["hotwords"] = window_prompt
                     hotwords_used = kind == "names"
                     style_hint_used = kind == "style"
-            segments, info = model.transcribe(audio_path, **options)
+            output, plain, offset, sound = [], [], 0.0, audio_path
+            if self.resume_from:   # v2.83: go on from the cut: the rest of the sound, its times moved on
+                from .range_transcribe import read_clip
+                from .transcription_resume import load
+                output, begin = load(self.resume_from)
+                if output and (not total_seconds or begin < total_seconds - 1):
+                    sound, offset = read_clip(audio_path, begin, total_seconds or begin + 86400)
+                    plain = [str(s.get("text") or "") for s in output]
+                    self.progress_detail.emit(f"Going on from {self._clock(offset)}, where the last run was cut off…", 0.0)
+                else:
+                    output = []
+            resumed_lines = len(output)
+            segments, info = model.transcribe(sound, **options)
             transcribing_started = time.monotonic()
-            output, plain = [], []
             checkpoint_dir=Path(self.output_root)/"Transcripts"/".checkpoints"
             checkpoint_dir.mkdir(parents=True,exist_ok=True)
             checkpoint_stamp=datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.checkpoint_path=checkpoint_dir/f"{self.recording_id}_{self.model_size}_{checkpoint_stamp}.checkpoint.json"
             checkpoint_base={"model_name":self.model_size,"language":info.language or "","device":self.device,"compute_type":self.compute_type,
-                             "audio_duration_seconds":total_seconds,"started_at":datetime.now().astimezone().isoformat(timespec="seconds")}
+                             "audio_duration_seconds":total_seconds,"signature":self.signature,"started_at":datetime.now().astimezone().isoformat(timespec="seconds")}
             self._write_checkpoint(self.recording_id,output,plain,checkpoint_base,"RUNNING")
             last_emit = 0.0
             stopped = False
@@ -214,9 +227,9 @@ class TranscriptionWorker(QObject):
                 plain.append(text)
                 words = []
                 if seg.words:
-                    words = [{"start": w.start, "end": w.end, "word": w.word,
+                    words = [{"start": w.start + offset, "end": w.end + offset, "word": w.word,
                               "probability": w.probability} for w in seg.words]
-                output.append({"start": seg.start, "end": seg.end, "text": text,
+                output.append({"start": seg.start + offset, "end": seg.end + offset, "text": text,
                                "words": words, "speaker_id": ""})
                 if len(output)%10==0 or time.monotonic()-self._last_checkpoint>=30:
                     self._write_checkpoint(self.recording_id,output,plain,checkpoint_base,"RUNNING")
@@ -226,9 +239,9 @@ class TranscriptionWorker(QObject):
                     break
                 # ETA should measure inference only, not audio conversion or model loading.
                 elapsed = time.monotonic() - transcribing_started
-                done = max(0.0, float(seg.end))
+                done = max(0.0, float(seg.end) + offset)
                 pct = min(99.0, (done / total_seconds * 100.0)) if total_seconds else 0.0
-                remaining = (elapsed * (total_seconds - done) / done) if done > 1 and total_seconds > done else 0
+                remaining = (elapsed * (total_seconds - done) / (done - offset)) if done - offset > 1 and total_seconds > done else 0
                 now = time.monotonic()
                 if now - last_emit >= 0.15:
                     if total_seconds and done > 1:
@@ -257,6 +270,8 @@ class TranscriptionWorker(QObject):
                                    "transcribed_until_seconds": (output[-1]["end"] if output else 0.0),
                                    "completion_status": "PARTIAL_STOPPED" if stopped else "COMPLETE",
                                    "checkpoint_file": str(self.checkpoint_path) if self.checkpoint_path else ""}
+            if resumed_lines:
+                metadata_obj.update({"resumed_from_checkpoint": self.resume_from, "resumed_at_seconds": offset, "resumed_lines": resumed_lines})
             self._write_checkpoint(self.recording_id,output,plain,metadata_obj,"STOPPED" if stopped else "COMPLETE")
             metadata = json.dumps(metadata_obj, ensure_ascii=False)
             self.progress_detail.emit("Saving partial transcript…" if stopped else "Saving transcript…", 99.0)
@@ -265,7 +280,7 @@ class TranscriptionWorker(QObject):
         except Exception as exc:
             try:
                 self._write_checkpoint(self.recording_id,locals().get("output",[]),locals().get("plain",[]),
-                    {"model_name":self.model_size,"device":self.device,"compute_type":self.compute_type},"INTERRUPTED",f"{type(exc).__name__}: {exc}")
+                    {"model_name":self.model_size,"device":self.device,"compute_type":self.compute_type,"signature":self.signature},"INTERRUPTED",f"{type(exc).__name__}: {exc}")
             except Exception: pass
             self.failed.emit(self.recording_id, f"{type(exc).__name__}: {exc}")
         finally:

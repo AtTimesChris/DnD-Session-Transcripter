@@ -161,6 +161,8 @@ class RangeTranscriptionWorker(QObject):
     def stop(self):
         self._stop.set()
 
+    cancel = stop   # v2.83: the main window's Stop and closing call it like the speaker identification worker's
+
     def _run_variants(self, model, clip, supports, started):
         samples, offset, a, b = clip
         versions = []

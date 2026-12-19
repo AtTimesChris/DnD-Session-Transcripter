@@ -47,7 +47,7 @@ def test_lines_get_the_person_their_voice_fits(window, app, ear):   # noqa: F811
     w, db, tmp = window
     w.config["recordings_dir"] = str(tmp)
     rec, run_id = _run(w, db, tmp); _wav(tmp, rec, 70)
-    w._diarization_last_error = False; w._diarization_cancelled = False; w._voice_follow = run_id
+    w._diarization_last_error = False; w._diarization_cancelled = False; w._voice_follow = (run_id, ("_match_voices_after",))
     w.on_diarization_thread_finished()
     assert w.diarization_thread is not None and w._audio_worker_running()   # still counts as busy
     _wait(w, app)
@@ -66,7 +66,7 @@ def test_a_transcript_never_opened_gets_line_ids_first(window, app, ear):   # no
     for s in segs:
         s.pop("_edit_id")
     db.conn.execute("UPDATE transcript_runs SET segments_json=? WHERE id=?", (json.dumps(segs), run_id)); db.conn.commit()
-    w._diarization_last_error = w._diarization_cancelled = False; w._voice_follow = run_id
+    w._diarization_last_error = w._diarization_cancelled = False; w._voice_follow = (run_id, ("_match_voices_after",))
     w.on_diarization_thread_finished(); _wait(w, app)
     now = json.loads(db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0])
     assert all(s["_edit_id"] for s in now) and [s["speaker_id"] for s in now[-4:]] == ["S0", "S1", "S0", "S0"]
@@ -79,7 +79,7 @@ def test_it_is_left_out_when_it_should_be(window, app, ear, why):   # noqa: F811
     rec, run_id = _run(w, db, tmp, reviewed=why != "nobody"); _wav(tmp, rec, 70)
     if why == "nobody":
         db.conn.execute("UPDATE transcript_runs SET segments_json=replace(segments_json,'\"speaker_confirmed\": true','\"speaker_confirmed\": false')")
-    w._diarization_last_error = why == "failed"; w._diarization_cancelled = why == "cancelled"; w._voice_follow = run_id
+    w._diarization_last_error = why == "failed"; w._diarization_cancelled = why == "cancelled"; w._voice_follow = (run_id, ("_match_voices_after",))
     w.on_diarization_thread_finished()
     assert w.diarization_thread is None and not db.meta_get(f"voice_match|{run_id}")
 
@@ -91,9 +91,44 @@ def test_stopping_it_keeps_the_transcript(window, app, ear, monkeypatch):   # no
     rec, run_id = _run(w, db, tmp); _wav(tmp, rec, 70)
     monkeypatch.setattr(v.VoiceMatchWorker, "_load", lambda self: (lambda x: (time.sleep(.05), _ear(x))[1]))
     before = db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0]
-    w._diarization_last_error = w._diarization_cancelled = False; w._voice_follow = run_id
+    w._diarization_last_error = w._diarization_cancelled = False; w._voice_follow = (run_id, ("_match_voices_after",))
     w.on_diarization_thread_finished(); w.cancel_diarization(); _wait(w, app)
     assert db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0] == before
+
+
+class _Listener:
+    """Stands in for RangeTranscriptionWorker: says "left door" in every clip."""
+
+    def __new__(cls, *args, clips=(), **kw):
+        from PySide6.QtCore import QObject, Signal
+
+        class W(QObject):
+            progress = Signal(str); finished = Signal(str); failed = Signal(str)
+
+            def stop(self):
+                pass
+            cancel = stop
+
+            def run(self):
+                word = lambda t, a: {"word": " " + t, "start": a, "end": a + .2, "probability": .9}
+                self.finished.emit(json.dumps({"clips": [{"clip_start": round(a, 2), "clip_end": b, "segments": [{"words": [word("left", a + .5), word("door", a + .8)]}]} for a, b in clips]}))
+        return W()
+
+
+def test_missed_speech_is_listened_for_and_kept(window, app, ear, monkeypatch):   # noqa: F811
+    import app.range_transcribe as rt
+    monkeypatch.setattr(rt, "RangeTranscriptionWorker", _Listener)
+    w, db, tmp = window
+    w.config["recordings_dir"] = str(tmp); w.config["match_voices_after_identify"] = True; w.config["missed_speech_after_identify"] = True
+    rec, run_id = _run(w, db, tmp); _wav(tmp, rec, 80)
+    db.save_diarization_turns(run_id, [{"start": 66.0, "end": 67.5, "speaker_id": "S1"}, {"start": 30.1, "end": 30.9, "speaker_id": "S0"}])
+    w._diarization_last_error = w._diarization_cancelled = False; w._voice_follow = (run_id, ("_match_voices_after", "_missed_after"))
+    lines = len(json.loads(db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0]))
+    w.on_diarization_thread_finished(); _wait(w, app)
+    heard = json.loads(db.meta_get(f"missed_speech|{run_id}"))
+    assert [(h["text"], h["group"]) for h in heard] == [("left door", "S1")] and db.meta_get(f"voice_match|{run_id}")
+    assert len(json.loads(db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0])) == lines   # nothing added
+    assert w._voice_follow is None
 
 
 def test_the_doubtful_lines_come_first():
@@ -123,3 +158,25 @@ def test_the_editor_shows_them(app, tmp_path):   # noqa: F811
         assert ids[0] in seen["first"] and ids[3] in seen["first"] and ids[1] in seen["rest"] and sorted(sum(seen.values(), [])) == sorted(ids)
     finally:
         ed._discard_unsaved = True; ed.reject()
+
+
+def test_a_folder_of_ai_points_for_several_sessions(window, app, tmp_path, monkeypatch):   # noqa: F811
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    w, db, tmp = window
+    rec, run_id = _run(w, db, tmp); db.set_recording_title(rec, "Night One"); db.save_player_characters(w.current_campaign_id, {"Sam": "Lyra Vale"})
+    folder = tmp / "points"; folder.mkdir()
+    (folder / "night one.txt").write_text("0:00:05 | Did | Lyrra | Lyrra runs.\n0:00:09 | Did | Party | They rest.\n9:00:00 | Did | Lira | Too late.", encoding="utf-8")
+    (folder / "Other.txt").write_text("0:00:05 | Did | X | X.", encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(folder)); monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    w.load_points_folder()
+    points = db.session_points(rec)
+    assert [(p["who"], p["text"], p["state"], p["source"]) for p in points] == [("Lyra Vale", "Lyra runs.", "suggested", "ai"), ("Party", "They rest.", "suggested", "ai")]
+    db.update_session_points({points[0]["id"]: {"state": "kept"}}); w.load_points_folder()
+    assert [p["state"] for p in db.session_points(rec)] == ["kept", "suggested"]
+    w.refresh_recordings(); w.recording_table.selectRow(0); w.open_points()
+    import time as t
+    end = t.time() + 5
+    while t.time() < end and not any(getattr(e, "_points_win", None) for e in w._open_editors):
+        app.processEvents()
+    ed = w._open_editors[0]; assert len(ed._points_win.rows) == 2
+    ed._discard_unsaved = True; ed.reject()

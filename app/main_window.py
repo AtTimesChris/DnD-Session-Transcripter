@@ -192,6 +192,9 @@ class MainWindow(QMainWindow):
 
     def _fill_transcript_menu(self, m, add):
         add(m, "Edit transcript", self.view_selected_transcript, self.view_transcript_btn)
+        add(m, "📜 What happened", self.open_points, tip="The selected session as points in order: opens its most Reviewed version and the What happened window.")   # v2.83
+        add(m, "Load AI points for several sessions…", self.load_points_folder, tip="Choose a folder with a text file per session (named after the session): each file's "
+            "points become suggestions in that session's What happened.")
         add(m, "Compare versions", self.compare_selected_versions, self.compare_versions_btn)
         add(m, "Delete version…", self.delete_selected_version, self.delete_version_btn)
         add(m, "🔎 Search transcripts…\tCtrl+Shift+F", self.search_transcripts, self.search_transcripts_btn)
@@ -2219,6 +2222,57 @@ class MainWindow(QMainWindow):
             run = runs[labels.index(choice)]
         self._show_editor(run, rid)
 
+    def open_points(self):
+        """v2.83: What happened of the selected session, in the editor of its most Reviewed version."""
+        rid = self.selected_recording_id()
+        runs = self.db.transcript_runs(rid) if rid else []
+        if not runs:
+            self._notify("Select a session with a transcript first."); return
+        reviewed = {x["id"]: x["reviewed"] for x in self.db.run_stats_list(rid)}
+        run = max(runs, key=lambda r: (reviewed.get(r["id"], 0), r["created_at"] or ""))
+        editor = next((e for e in self._open_editors if e.run["id"] == run["id"]), None) or self._show_editor(run, rid)
+        if editor is not None:
+            QTimer.singleShot(50, editor, editor.points_window)
+
+    def load_points_folder(self):
+        """v2.83: a folder of AI points, one text file per session named after its title or recording: suggestions for
+        every session whose name matches (points you kept, changed or dismissed stay, as with one file)."""
+        from .points_text import file_for_session, parse_points
+        from .session_points import merge, settle_names
+        start = "export/AI points" if Path("export/AI points").is_dir() else "export"
+        folder = QFileDialog.getExistingDirectory(self, "Folder with a points file per session", start)
+        if not folder or not self.current_campaign_id:
+            return
+        files = {p.stem: p for p in Path(folder).glob("*.txt")}
+        party = sorted(c for c in self.db.player_characters(self.current_campaign_id).values() if c)
+        found = []
+        for rec in self.db.recordings(self.current_campaign_id):
+            names = [str(rec["display_title"] or ""), Path(rec["filename"]).stem]
+            path = files.get(file_for_session(names, files))
+            runs = self.db.transcript_runs(rec["id"]) if path else []
+            if runs:
+                length = max((float(s.get("end") or 0) for s in json.loads(runs[0]["segments_json"] or "[]")), default=0.0)
+                points, _bad = parse_points(path.read_text(encoding="utf-8-sig", errors="replace"), length, party)
+                if points:
+                    found.append((rec["id"], names[0] or names[1], settle_names(points, party)))
+        if not found:
+            QMessageBox.information(self, "Load AI points", "No file in that folder has the name of a session of this campaign (its title in the list, or the recording's file name)."); return
+        listed = "\n".join(f"{name}: {len(points)} points" for _rid, name, points in found)
+        if QMessageBox.question(self, "Load AI points", f"Add these as suggestions to check?\n\n{listed}\n\nThey take the place of suggestions you have not touched; points you kept, "
+                                "changed or dismissed stay.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        total = 0
+        for rid, _name, points in found:
+            add, remove = merge(self.db.session_points(rid), points)
+            self.db.change_session_points(rid, add=[dict(p, source="ai") for p in add], remove=remove); total += len(add)
+        for editor in self._open_editors:
+            editor._update_tool_counts()
+            if getattr(editor, "_points_win", None) is not None:
+                editor._points_win.refill()
+        from .activity_log import result as log_result
+        log_result("Load AI points", f"{len(found)} sessions", f"{total} points")
+        self._notify(f"{total} point(s) to check in {len(found)} session(s): right-click a session → 📜 What happened.")
+
     def open_transcript_at(self, run_id, start):
         """v2.50.1: open (or bring forward) one transcript version at the line said at `start` seconds."""
         editor = next((e for e in self._open_editors if e.run["id"] == run_id), None)
@@ -2648,7 +2702,7 @@ class MainWindow(QMainWindow):
             row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
             rec = self.db.get_recording(row["recording_id"]) if row else None
             cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
-            if not rec or not cfg.get("match_voices_after_identify", True):
+            if not rec or not cfg.get("match_voices_after_identify", True) or any(editor.run["id"] == run_id for editor in self._open_editors):
                 return False
             segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
             fresh = lv.give_ids(segments)   # a transcript never opened in the editor
@@ -2673,20 +2727,72 @@ class MainWindow(QMainWindow):
         except Exception:
             self.logger.exception("Match voices after Identify speakers could not start")
             return False
+        self._voice_follow_roles = roles
+        self._start_follow(worker, run_id, "Match voices", "Comparing each line's voice…", self._voices_after_done)
+        return True
+
+    def _start_follow(self, worker, run_id, title, label, done):
+        """v2.83: a run that follows Identify speakers, in the same place: one audio run at a time, Stop, and the queue
+        waits until on_diarization_thread_finished has no step left."""
         thread = QThread(self); worker.moveToThread(thread)
-        self._voice_follow_roles = roles; self._diarizing_run_id = run_id
-        bar = QProgressDialog("Comparing each line's voice…", "Stop", 0, 0, self)
-        bar.setWindowTitle("Match voices"); bar.setWindowModality(Qt.NonModal); bar.setMinimumDuration(0)
+        self._diarizing_run_id, self._follow_title = run_id, title
+        bar = QProgressDialog(label, "Stop", 0, 0, self)
+        bar.setWindowTitle(title); bar.setWindowModality(Qt.NonModal); bar.setMinimumDuration(0)
         bar.canceled.connect(worker.stop, Qt.DirectConnection)   # at once: the worker's own thread is busy
         worker.progress.connect(bar.setLabelText)
-        worker.finished.connect(self._voices_after_done); worker.failed.connect(self._voices_after_failed)
+        worker.finished.connect(done); worker.failed.connect(self._follow_failed)
         for signal in (worker.finished, worker.failed):
             signal.connect(thread.quit); signal.connect(worker.deleteLater)
         thread.started.connect(worker.run)
         thread.finished.connect(self.on_diarization_thread_finished); thread.finished.connect(thread.deleteLater)
         self.diarization_thread, self.diarization_worker, self.diarization_progress = thread, worker, bar   # one audio run at a time, as before
         thread.start(); bar.show()
+
+    def _missed_after(self, run_id):
+        """v2.83: listen to the speech with no line (Missed speech) after Identify speakers; what is heard is kept for the
+        editor's window and nothing is added. -> True when it has started."""
+        from . import missed_speech as ms
+        from .campaign_settings import settings_for
+        from .range_transcribe import RangeTranscriptionWorker
+        try:
+            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            rec = self.db.get_recording(row["recording_id"]) if row else None
+            cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
+            if not rec or not cfg.get("missed_speech_after_identify", True):
+                return False
+            segments = json.loads(row["segments_json"] or "[]")
+            found = ms.not_heard_yet(ms.spans(self.db.diarization_turns(run_id), segments), segments)
+            if not found:
+                return False
+            clips = ms.clips_for(found)
+            worker = RangeTranscriptionWorker(rec["id"], rec["original_path"], self.config.get("recordings_dir", "recordings"), clips[0][0], clips[-1][1],
+                                              cfg.get("whisper_model", "large-v3"), cfg.get("whisper_device", "cpu"), cfg.get("whisper_compute_type", "int8"),
+                                              0, ms.LISTEN["beam_size"], False, clips=clips, language=cfg.get("whisper_language", "en"),
+                                              options=ms.LISTEN, what="Listening to piece")
+        except Exception:
+            self.logger.exception("Missed speech after Identify speakers could not start")
+            return False
+        self._missed_request = (found, segments)
+        self._start_follow(worker, run_id, "Missed speech", "Listening to speech with no line…", self._missed_after_done)
+        self._missed_run, self._diarizing_run_id = run_id, None   # it does not write to the transcript: the editor may open meanwhile
         return True
+
+    def _missed_after_done(self, payload):
+        from . import missed_speech as ms
+        from .activity_log import result as log_result
+        self._close_diarization_progress()
+        try:
+            data = json.loads(payload); found, segments = self._missed_request; self._missed_request = None
+            heard = ms.heard_lines(found, data.get("clips") or [], segments)
+            self.db.meta_set(f"missed_speech|{self._missed_run}", json.dumps(heard))
+            for editor in self._open_editors:
+                if editor.run["id"] == self._missed_run:
+                    editor._update_tool_counts()
+            log_result("Missed speech after Identify speakers", f"{len(found)} stretches", f"{len(heard)} with words", f"{data.get('settings', {}).get('seconds')} s")
+            if heard:
+                self._notify(f"Missed speech: words heard in {len(heard)} stretch(es) the transcript has no line for. Nothing was added: editor → Missed speech…")
+        except Exception:
+            self.logger.exception("Missed speech after Identify speakers could not be saved")
 
     def _voices_after_done(self, data):
         from . import line_voice as lv
@@ -2721,21 +2827,28 @@ class MainWindow(QMainWindow):
             self.logger.exception("Match voices after Identify speakers could not be saved")
             self._notify("Match voices could not be saved (see the log). The result of Identify speakers is kept.")
 
-    def _voices_after_failed(self, message):
+    def _follow_failed(self, message):
         self._close_diarization_progress()
+        title = getattr(self, "_follow_title", "Match voices")
         if "Stopped." in str(message):
-            self._notify("Match voices stopped. The result of Identify speakers is kept."); return
-        self.logger.error("Match voices after Identify speakers failed: %s", message)
-        self._notify("Match voices did not work this time (see the log). The result of Identify speakers is kept.")
+            self._voice_follow = None   # Stop means the steps after it too
+            self._notify(f"{title} stopped. The result of Identify speakers is kept."); return
+        self.logger.error("%s after Identify speakers failed: %s", title, message)
+        self._notify(f"{title} did not work this time (see the log). The result of Identify speakers is kept.")
 
     def on_diarization_thread_finished(self):
         self._close_diarization_progress()
         self.diarization_thread = None
         self.diarization_worker = None
-        follow, self._voice_follow = getattr(self, "_voice_follow", None), None
-        if follow and not self._diarization_last_error and not getattr(self, "_diarization_cancelled", False) \
-                and not getattr(self, "_close_after_diarize", False) and self._match_voices_after(follow):
-            return   # comes back here when the voices are done
+        follow, self._voice_follow = getattr(self, "_voice_follow", None), None   # (run, steps left to do)
+        if follow and not self._diarization_last_error and not getattr(self, "_diarization_cancelled", False) and not getattr(self, "_close_after_diarize", False):
+            run_id, steps = follow
+            while steps:
+                step, steps = steps[0], steps[1:]
+                self._voice_follow = (run_id, steps)
+                if getattr(self, step)(run_id):
+                    return   # comes back here when that step is done
+            self._voice_follow = None
         self._diarizing_run_id = None
         self.refresh_gpu_memory()
         if self._queue_active_task_id:
@@ -2800,7 +2913,7 @@ class MainWindow(QMainWindow):
                     "Open Edit transcript to map speakers to players and tick Reviewed on more clips, then run Identify / re-check speakers again. "
                     "Your reviewed segments are never changed.")
             self._diarization_last_error = False
-            self._voice_follow = run_id   # v2.83
+            self._voice_follow = (run_id, ("_match_voices_after", "_missed_after"))   # v2.83
             self._diarization_status_text = "Speaker identification complete · map speakers in transcript editor"
             self.statusBar().showMessage(self._diarization_status_text, 12000)
             self.refresh_recordings()

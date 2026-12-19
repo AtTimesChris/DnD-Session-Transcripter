@@ -1745,6 +1745,12 @@ class TranscriptEditor(QDialog):
             self.tool_dupes_btn.setText(f"Review duplicates · {n}")
             if db and hasattr(db,"quotes") and self.run.get("recording_id"):
                 self.tool_quotes_btn.setText(f"❝ Quotes · {len(db.quotes(self.run['recording_id']))}")
+            heard=self._missed_kept() if db else None   # v2.83
+            if heard and not hasattr(self,"tool_missed_btn"):
+                self.tool_missed_btn=QPushButton(); self.tool_missed_btn.clicked.connect(lambda _=False: self.missed_speech())
+                self.tool_missed_btn.setToolTip("Stretches where someone talks and the transcript has no line, with what Whisper heard there: tick the ones to add.")
+                self.tools_row.insertWidget(self.tools_row.indexOf(self.tool_dupes_btn),self.tool_missed_btn)
+            if hasattr(self,"tool_missed_btn"): self.tool_missed_btn.setText(f"Missed speech · {len(heard or [])}")
             if db and hasattr(db,"session_points") and self.run.get("recording_id"):
                 points=db.session_points(self.run["recording_id"]); kept=sum(p["state"]=="kept" for p in points); todo=sum(p["state"]=="suggested" for p in points)
                 self.tool_points_btn.setText("📜 What happened"+(f" · {kept} kept"+(f", {todo} to check" if todo else "") if points else ""))
@@ -2613,6 +2619,7 @@ class TranscriptEditor(QDialog):
         dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
         dlg.add.connect(self._add_missed)
         dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
+        dlg.finished.connect(lambda *_: self._update_tool_counts())
         dlg.listen_again.connect(lambda: self.missed_speech(listen=True))
         dlg.setAttribute(Qt.WA_DeleteOnClose); self._missed_win=dlg
         dlg.finished.connect(lambda *_,d=dlg: setattr(self,"_missed_win",None) if getattr(self,"_missed_win",None) is d else None)

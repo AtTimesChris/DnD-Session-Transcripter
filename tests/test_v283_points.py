@@ -79,6 +79,13 @@ def test_chunks_cover_everything_once_apart_from_the_overlap():
     assert all(b[:2] == a[-2:] for a, b in zip(pieces, pieces[1:]))
 
 
+def test_which_file_belongs_to_a_session():
+    files = ["Night 00", "Night 05", "Night 5"]
+    assert pt.file_for_session(["night 05", ""], files) == "Night 05" and pt.file_for_session(["", "DnD Night 05 Full"], files) == "Night 05"
+    assert pt.file_for_session(["Night 00.5", "DnD Night 0.5"], files) is None and pt.file_for_session(["Night 051"], files) is None
+    assert pt.file_for_session(["Night 00 and Night 05"], files) is None and pt.file_for_session([None], files) is None
+
+
 def test_changing_the_person_changes_the_words():
     assert sp.with_who("Brom picks the lock with Brom's tools.", "Brom Oakhand", "Lyra") == "Lyra picks the lock with Lyra's tools."
     assert sp.with_who("The lock opens.", "Brom Oakhand", "Lyra") == "The lock opens." and sp.with_who("Brom runs.", "Brom", "") == "Brom runs."
@@ -109,6 +116,22 @@ def test_your_points_survive_new_suggestions(db):
     assert [p["text"] for p in add] == ["Brom leaves."] and remove == [ids[3]]
     db.change_session_points("r1", add=add, remove=ids)   # even when asked, only the untouched suggestion goes
     assert [p["text"] for p in db.session_points("r1")] == ["Lyra runs.", "Lyra sits.", "Lyra sings.", "Brom leaves."]
+
+
+def test_two_points_of_one_line_stand_apart():
+    a = {"id": "a", "start": 10, "kind": "Place", "who": "Party", "text": "You enter the mill.", "lines": ["L1"], "state": "dismissed", "touched": False}
+    b = {"id": "b", "start": 10, "kind": "Did", "who": "Lyra", "text": "Lyra waves at the owner.", "lines": ["L1"], "state": "suggested", "touched": False}
+    add, remove = sp.merge([a, b], [dict(a, id=""), dict(b, id="")])
+    assert remove == ["b"] and [p["text"] for p in add] == ["Lyra waves at the owner."]   # offered again, the dismissed one not
+
+
+def test_the_list_stays_quick_with_many_ai_points(window, db):
+    import time
+    long = [(float(i), "Lyra", f"word{i} and another word{i + 1} " * 20) for i in range(4000)]
+    window._data(); window._packed = long; window._words = pt.words_said(long)
+    db.change_session_points("r1", add=[{"start": i * 20, "kind": "Did", "who": "Lyra", "text": f"Lyra counts to {i}.", "source": "ai"} for i in range(150)])
+    window.refill(); began = time.time(); window.refill()
+    assert time.time() - began < 1.0
 
 
 def test_only_kept_points_go_in_the_notes(db, tmp_path):
@@ -282,3 +305,21 @@ def test_the_editor_gives_a_points_lines_to_another_person(app, db, tmp_path):
         assert {s["_edit_id"]: s["speaker_id"] for s in ed._read_rows()}["e2"] == "S1"
     finally:
         ed._discard_unsaved = True; ed.reject()
+
+
+def test_names_the_campaign_does_not_have(window, db, monkeypatch):
+    from app.points_window import NewNamesDialog
+    from PySide6.QtWidgets import QDialog
+    points, _ = pt.parse_points("""0:01:00 | Met | Party | The party meets Grizzle, a goblin, and Baron Hask of Tallow.
+0:02:00 | Did | Lyra | Lyra asks Grizzle about Old Marrow and casts Fire Bolt.
+0:03:00 | Place | Party | The party reaches Tallow Mill by the river.
+0:04:00 | Did | Brom | Suddenly Brom meets Old Marow again and rolls Sleight of Hand.""")
+    found = {n: (c, k) for n, c, k, _p in sp.new_names(points, [dict(e) for e in ENTRIES], PLAYERS.values())}
+    assert found == {"Grizzle": (2, "NPC"), "Baron Hask of Tallow": (1, "NPC"), "Tallow Mill": (1, "Location")}   # "Old Marow": a spelling of one you have
+    camp = db.create_campaign("Test", "", ""); window.campaign_id = camp if isinstance(camp, str) else db.campaigns()[-1]["id"]
+    db.change_session_points("r1", add=[dict(p, source="ai") for p in points]); window.refill()
+    monkeypatch.setattr(NewNamesDialog, "exec", lambda self: (self.table.item(2, 0).setCheckState(Qt_Checked), self.table.item(2, 0).setText("Tallow Mills"), QDialog.Accepted)[-1])
+    from PySide6.QtCore import Qt
+    Qt_Checked = Qt.Checked
+    window.find_names()
+    assert {(e["canonical_name"], e["category"]) for e in db.campaign_dictionary_entries(window.campaign_id)} == {("Grizzle", "NPC"), ("Tallow Mills", "Location")}

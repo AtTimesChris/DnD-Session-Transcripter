@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .points_text import ICON, KIND_NAMES, clock, doubts, packed, parse_points, points_text, request_text, seconds_of
+from .points_text import ICON, KIND_NAMES, clock, doubts, packed, parse_points, points_text, request_text, seconds_of, words_said
 from .session_points import merge, recap_text, settle_names, suggest, with_who
 from .theme import tone
 
@@ -45,6 +45,36 @@ class _ListDelegate(QStyledItemDelegate):
         model.setData(index, box.currentText().strip(), Qt.EditRole)
 
 
+class NewNamesDialog(QDialog):
+    """v2.83: names found in the points (session_points.new_names): tick, correct the spelling, choose the kind."""
+
+    KINDS = ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character")
+
+    def __init__(self, found, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New names"); self.resize(900, 520); lay = QVBoxLayout(self)
+        tip = QLabel("Names in the points that Campaign names does not have. The spelling may be the transcript's: double-click a name to correct it. Untick what is "
+                     "not a name, or is another spelling of one you have. Names used twice or more are ticked.")
+        tip.setWordWrap(True); tone(tip, "dim"); lay.addWidget(tip)
+        self.table = QTableWidget(len(found), 4); self.table.setHorizontalHeaderLabels(["Name", "Kind", "Points", "First point"])
+        h = self.table.horizontalHeader(); h.resizeSection(0, 220); h.resizeSection(1, 170); h.resizeSection(2, 60); h.setSectionResizeMode(3, QHeaderView.Stretch)
+        for r, (name, times, kind, point) in enumerate(found):
+            it = QTableWidgetItem(name); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Checked if times > 1 else Qt.Unchecked)
+            box = QComboBox(); box.addItems(self.KINDS); box.setCurrentText(kind)
+            self.table.setItem(r, 0, it); self.table.setCellWidget(r, 1, box)
+            for c, text in ((2, str(times)), (3, f"{clock(point['start'])} {point['text']}")):
+                cell = QTableWidgetItem(text); cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); cell.setToolTip(text); self.table.setItem(r, c, cell)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout(); row.addStretch()
+        for text, fn in (("Add the ticked names", self.accept), ("Cancel", self.reject)):
+            b = QPushButton(text); b.clicked.connect(fn); row.addWidget(b)
+        lay.addLayout(row)
+
+    def chosen(self):
+        return [(" ".join(self.table.item(r, 0).text().split()), self.table.cellWidget(r, 1).currentText()) for r in range(self.table.rowCount())
+                if self.table.item(r, 0).checkState() == Qt.Checked and self.table.item(r, 0).text().strip()]
+
+
 class PointsDialog(QDialog):
     lines_to = Signal(list, str)   # edit ids, character: "Give its lines to this person"
 
@@ -56,7 +86,7 @@ class PointsDialog(QDialog):
         self.play, self.go_to_time, self.session, self.busy = play, go_to_time, session, busy
         self.campaign_id = campaign_id
         self.points, self.rows, self._filling, self._thread, self._packed = [], [], False, None, None
-        self._known, self._party = [], []
+        self._known, self._party, self._words, self._doubts = [], [], set(), {}
         self.setWindowTitle("What happened" + (f": {session}" if session else "")); self.resize(1150, 700)
         lay = QVBoxLayout(self)
         intro = QLabel("The session as points in order. Keep (K) the right ones, put a point right by double-clicking its time, kind, person or "
@@ -130,6 +160,8 @@ class PointsDialog(QDialog):
                 ("＋ Point…", self.add_point, "Write a point of your own."),
                 ("Make a quest…", self.make_quest, "Add a quest to the campaign's list (⋯ More → Quests…) from the selected point."),
                 ("Make an event…", self.make_event, "Name the stretch from the first to the last selected point: a heading in the session note (⋯ More → Events…)."),
+                ("New names…", self.find_names, "People, places and items in the points that Campaign names does not have yet, to tick and add. Correct names and the "
+                                                "transcriptions then know them."),
                 ("▶ Play (Space)", self._play, "Play the recording at the point."),
                 ("Go to", self._go, "Go to the point's line in the editor."),
                 ("Give its lines to this person", self._give_lines,
@@ -154,6 +186,7 @@ class PointsDialog(QDialog):
         d["packed"] = packed(d["segments"], lambda sid: d["who"](sid) or ("DM" if sid in d["dm"] else "?"))
         self._packed, self._party = d["packed"], list(d.get("party") or ())
         self._known = self._party + [str(e.get("canonical_name") or "") for e in d.get("entries") or ()]
+        self._words, self._doubts = words_said(self._packed, self._known), {}
         return d
 
     def _names(self):
@@ -167,7 +200,11 @@ class PointsDialog(QDialog):
         if self._packed is None and any(check(p) for p in self.points):
             self._data()
         for p in self.points:
-            p["doubt"] = doubts(p, self._packed, self._known) if check(p) and self._packed else ""
+            p["doubt"] = ""
+            if check(p) and self._packed:   # worked out once per point: the list is filled again after every key
+                if p["id"] not in self._doubts:
+                    self._doubts[p["id"]] = doubts(p, self._packed, self._known, words=self._words)
+                p["doubt"] = self._doubts[p["id"]]
         chosen = self.who_box.currentData()
         self.who_box.blockSignals(True); self.who_box.clear(); self.who_box.addItem("Everyone", None)
         for name in sorted({p["who"] for p in self.points}, key=str.casefold):
@@ -300,6 +337,22 @@ class PointsDialog(QDialog):
             self.db.add_session_event(self.recording_id, start, end, name.strip())
             self._note("Event added: its kept points go under this title in the session note.")
 
+    def find_names(self):
+        from .session_points import new_names
+        d = self._data()
+        if d is None or not self.campaign_id:
+            self._note("New names need the campaign: open the transcript from the main window."); return
+        found = new_names([p for p in self.points if p["state"] != "dismissed"], d.get("entries") or (), [*self._party, *(d.get("people") or ())])
+        if not found:
+            self._note("No names in the points that Campaign names does not have."); return
+        dlg = NewNamesDialog(found, self)
+        if dlg.exec() == QDialog.Accepted:
+            added = [n for n, cat in dlg.chosen() if self.db.add_campaign_name(self.campaign_id, n, cat)]
+            from .activity_log import result as log_result
+            log_result("New names from points", f"{len(found)} found", f"{len(added)} added")
+            self._data(); self.refill()
+            self._note(f"{len(added)} name(s) added to Campaign names." if added else "Nothing was added.")
+
     def _play(self):
         picked = self._selected()
         if picked and self.play:
@@ -339,6 +392,7 @@ class PointsDialog(QDialog):
         self.db.change_session_points(self.recording_id, add=[dict(p, source=source) for p in add], remove=remove)
         from .activity_log import result as log_result
         log_result("What happened", source, f"{len(new)} found", f"{len(add)} added", f"{len(remove)} old suggestions replaced")
+        self.replaced = sum(1 for p in existing if p["id"] in set(remove) and p["source"] != source)
         self.refill()
         return len(add)
 
@@ -390,7 +444,7 @@ class PointsDialog(QDialog):
             self._note("No points were found in it. Each line must read: H:MM:SS | KIND | WHO | TEXT"); return
         n = self.take(settle_names(points, self._party), "ai")
         flagged = sum(1 for p in self.points if p["doubt"])
-        self._note(f"{n} point(s) to check" + (f", {flagged} with a ⚑ (a number not said near that time, or a name not said at all)" if flagged else "")
+        self._note(f"{n} point(s) to check" + (f" in place of {self.replaced} found in the transcript that you had not touched" if self.replaced else "") + (f", {flagged} with a ⚑ (a number not said near that time, or a name not said at all)" if flagged else "")
                    + (f". {len(bad)} line(s) could not be read or lie outside the session." if bad else "."))
 
     # ---- a model on this PC -----------------------------------------------------------------------------------------

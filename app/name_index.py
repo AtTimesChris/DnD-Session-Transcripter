@@ -35,9 +35,23 @@ def mentions(entries, sessions):
     return out
 
 
-def names_markdown(entries, found, link):
-    """The generated part: a heading per kind, a line per name. link(title) -> the session note's link."""
-    parts = []
+def points_by_name(entries, sessions, most=12):
+    """v2.83: {canonical name: [(session title, time, words)]} of the kept points that name each person or place; the last
+    `most` of each. sessions: [(title, points)] in session order."""
+    from .session_points import name_table
+    out = {}
+    for rx, name, _cat in name_table([{k: e[k] for k in ("canonical_name", "category", "also_known_as")} for e in entries]):
+        for title, points in sessions:
+            for p in sorted((p for p in points or () if p["state"] == "kept"), key=lambda p: p["start"]):
+                if rx.search(p["text"]) or rx.search(p.get("who") or ""):
+                    out.setdefault(name, []).append((title, p["start"], p["text"]))
+    return {name: rows[-most:] for name, rows in out.items()}
+
+
+def names_markdown(entries, found, link, told=None):
+    """The generated part: a heading per kind, a line per name. link(title) -> the session note's link. told: points_by_name()."""
+    from .points_text import clock
+    told, parts = told or {}, []
     for cat in CATEGORIES:
         rows = [e for e in entries if (e["category"] or "") == cat]
         if not rows:
@@ -48,6 +62,7 @@ def names_markdown(entries, found, link):
             where = found.get(e["canonical_name"]) or []
             said = ", ".join(f"{link(t)} ({n})" for t, n in where) if where else "not said in any session"
             parts.append(f"- **{e['canonical_name']}**" + (f" (also {', '.join(also)})" if also else "") + f": {said}")
+            parts += [f"    - {link(t)} {clock(start)}: {text}" for t, start, text in told.get(e["canonical_name"]) or []]   # v2.83
         parts.append("")
     body = "\n".join(parts).strip() or "_No people or places in Campaign names yet._"
     return body + "\n\n_Sessions where each name (or its other names) is said in the transcript, with how often. Updated by every export._"

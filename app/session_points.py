@@ -14,7 +14,7 @@ from .points_text import KIND_NAMES, clock
 from .quotes import _FILLER, _TABLE
 from .stats_more import SKIP, fights
 
-PER_HOUR = 24            # about as many as a person writes down (63 for a session of 2:45)
+PER_HOUR = 30            # a person writes about 23; a third more finds more of them (Sessions 6 and 8: 81 of 133 instead of 72)
 NEAR = 20.0              # seconds: two points of one person closer than this are one
 PARTY = "Party"
 
@@ -303,8 +303,9 @@ def choose(found, length, per_hour=PER_HOUR):
 
 # ---- the list you edit ------------------------------------------------------------------------------------------------
 def same_point(a, b, seconds=30.0):
-    """Whether two points tell the same thing: the same lines, or close in time with the same person or nearly the same words."""
-    if set(a.get("lines") or ()) & set(b.get("lines") or ()):
+    """Whether two points tell the same thing: the same lines and kind (one line can give a Place and a Did), or close in
+    time with the same person or nearly the same words."""
+    if a.get("kind") == b.get("kind") and set(a.get("lines") or ()) & set(b.get("lines") or ()):
         return True
     if abs(float(a["start"]) - float(b["start"])) > seconds:
         return False
@@ -392,3 +393,51 @@ def story_markdown(sessions):
         if kept:
             parts.append(f"### {title}" + (f" ({played_on})" if played_on else "") + "\n\n" + "\n".join(f"- {p['text']}" for p in sorted(kept, key=lambda p: p["start"])))
     return "\n\n".join(parts)
+
+
+# ---- names the campaign does not have yet -------------------------------------------------------------------------------
+_PHRASE = re.compile(r"(?<![\w'])(?:(?:Sir|Lady|Lord|King|Queen|Baron|Captain|Mr|Mrs|Old|Granny|Prince|Princess|Duke)\.? )?[A-Z][a-z']{2,}(?:(?: of(?: the)?| the)? [A-Z][a-z']{2,}){0,3}")
+_TITLES = {"sir", "lady", "lord", "king", "queen", "baron", "captain", "mr", "mrs", "old", "granny", "prince", "princess", "duke"}
+
+
+def new_names(points, entries, party=()):
+    """[(name, times, category guess, first point)] of the names in an AI's points that Campaign names does not have, most
+    used first. A word that starts a sentence only counts when it is also written inside one; spells, skills and the
+    game's own words are left out, and so is a name nearly the same as one you have (a spelling to correct, not a new name)."""
+    from .points_text import _GAME_WORDS
+    known = set()
+    for e in entries or ():
+        for n in (e["canonical_name"], *str(e["also_known_as"] or "").split(",")):
+            known.update(w.casefold().strip("'.") for w in str(n or "").split())
+    known |= {w.casefold() for n in party for w in n.split()} | _GAME_WORDS | _GAME_NAMES
+    near = [w for w in known if len(w) >= 5]
+    seen, inside = {}, set()
+    for p in points:
+        text = _clean(p["text"])
+        for m in _PHRASE.finditer(text):
+            words = m.group(0).split()
+            starts = m.start() == 0 or text[:m.start()].rstrip()[-1:] in ".!?:\""
+            while words and words[0].casefold() in ("the", "a", "an", "dm"):
+                words = words[1:]; starts = False
+            words = [re.sub(r"'s?$", "", w) for w in words]
+            core = [w for w in words if w.casefold() not in ("of", "the") and w.casefold().strip(".") not in _TITLES]
+            if not core or all(w.casefold() in known for w in core) or (starts and len(core) > 1 and all(w.casefold() in known for w in core[1:])):
+                continue   # "Suddenly Brom": an ordinary word that starts the sentence, then someone you have
+            if any(SequenceMatcher(None, w.casefold(), k).ratio() >= 0.8 for w in core for k in near if abs(len(k) - len(w)) <= 3):
+                continue
+            name = " ".join(words)
+            row = seen.setdefault(name.casefold(), [name, 0, {}, p])
+            row[1] += 1; row[2][p["kind"]] = row[2].get(p["kind"], 0) + 1
+            if not starts or len(core) > 1:
+                inside.add(name.casefold())
+    guess = lambda kinds: "Location" if kinds.get("Place", 0) > kinds.get("Met", 0) else "Item" if kinds.get("Item", 0) > kinds.get("Met", 0) + kinds.get("Learned", 0) else "NPC"
+    return sorted(((n, c, guess(k), p) for key, (n, c, k, p) in seen.items() if key in inside or c > 1), key=lambda x: (-x[1], x[0].casefold()))
+
+
+_GAME_NAMES = set("""party player players perception feywild sylvan common elvish dwarvish draconic infernal giant undercommon fey elf dwarf orc human halfling gnome
+tiefling dragonborn goliath barbarian bard cleric druid fighter monk paladin ranger rogue sorcerer warlock wizard lucky nat crit critical bonus action reaction
+lay bolt ball shield spell spells cantrip slot short long rest level hit points monday tuesday wednesday thursday friday saturday sunday christmas halloween
+material plane familiar find mask many faces second wind rage hex hunter mark speak animals cure wounds thorn whip goodberry entangle fog cloud sleep fireball counterspell invisibility
+fly haste web charm person light mending prestidigitation thaumaturgy message friends detect absorb elements feather fall silvery barbs shatter hold suggestion
+mirror image tasha hideous laughter fire guiding eldritch blast ray frost chromatic orb thunderwave misty step spike growth burning fairy polymorph
+channel divinity bark skin""".split())

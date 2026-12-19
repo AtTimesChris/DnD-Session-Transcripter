@@ -45,3 +45,12 @@ def test_export_writes_it(tmp_path):
     path, status = export_names_note({"name": "Probe"}, ENTRIES, items, str(tmp_path), "SK", logging.getLogger("probe"))
     from app.obsidian import safe_folder_name
     assert status == "created" and f"[[{safe_folder_name('Night: one')}|Night: one]] (1)" in path.read_text(encoding="utf-8")
+
+
+def test_kept_points_are_listed_under_the_name():
+    from app.name_index import points_by_name
+    entries = [{"canonical_name": "Old Marrow", "category": "NPC", "also_known_as": ""}]
+    point = lambda start, text, state="kept": {"start": start, "who": "Lyra", "text": text, "state": state}
+    told = points_by_name(entries, [("One", [point(65, "Lyra meets Old Marrow."), point(70, "Old Marrow waves.", "suggested"), point(80, "Lyra sings.")])])
+    assert told == {"Old Marrow": [("One", 65, "Lyra meets Old Marrow.")]}
+    assert "    - [[One]] 0:01:05: Lyra meets Old Marrow." in names_markdown(entries, {}, lambda t: f"[[{t}]]", told)

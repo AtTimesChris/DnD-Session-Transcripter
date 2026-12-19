@@ -72,6 +72,10 @@ class AudioSettingsDialog(QDialog):
                                     "sessions) and gets the person whose voice is at least 90% sure. On a Reviewed session with its ticks taken away this raised "
                                     "the lines with the right speaker from 59% to 76%. Reviewed lines are never changed, changed lines are not ticked, and the version "
                                     "before it is kept in the edit history. It takes about a minute more.")
+        self.missed_after = QCheckBox("Listen for missed speech after Identify speakers")
+        self.missed_after.setChecked(bool(config.get("missed_speech_after_identify", True)))
+        self.missed_after.setToolTip("When Identify speakers has finished, Whisper listens once more to the short stretches where someone talks and the transcript has no "
+                                     "line. Nothing is added by itself: the editor's Missed speech… lists what it heard, ready to tick. It takes about two minutes more.")
         self.vad = QDoubleSpinBox(); self.vad.setRange(0.0, 0.9); self.vad.setSingleStep(0.05); self.vad.setDecimals(2)
         self.vad.setValue(float(config.get("whisper_vad_threshold", 0.4)))
         self.vad.setToolTip("Speech-detection threshold. Lower keeps quieter speech (0.4 default here, library default 0.5). Raise it if you see invented text in silent stretches. 0 = library default.")
@@ -93,6 +97,7 @@ class AudioSettingsDialog(QDialog):
         form.addRow("◆ Learned voices", self.share_voices)
         form.addRow("◆ Short lines", self.short_unknown)
         form.addRow("◆ Voices", self.match_after)
+        form.addRow("◆ Missed speech", self.missed_after)
         form.addRow("◆ Speech detection threshold", self.vad)
         layout.addLayout(form)
         # v2.67: what is set now, so the advice below can be compared with it
@@ -118,6 +123,7 @@ class AudioSettingsDialog(QDialog):
         self.share_voices.setChecked(bool(config.get("voiceprints_share_across_campaigns", True)))
         self.short_unknown.setChecked(float(config.get("diarization_short_unknown_seconds", 0) or 0) > 0)
         self.match_after.setChecked(bool(config.get("match_voices_after_identify", True)))
+        self.missed_after.setChecked(bool(config.get("missed_speech_after_identify", True)))
         self.vad.setValue(float(config.get("whisper_vad_threshold", 0.4)))
 
     def _update_current_note(self, *_):
@@ -147,6 +153,7 @@ class AudioSettingsDialog(QDialog):
                 "voiceprints_share_across_campaigns": self.share_voices.isChecked(),
                 "diarization_short_unknown_seconds": 1.0 if self.short_unknown.isChecked() else 0,
                 "match_voices_after_identify": self.match_after.isChecked(),
+                "missed_speech_after_identify": self.missed_after.isChecked(),
                 "whisper_use_hotwords": self.hotwords.isChecked(),
                 "whisper_style_hint": self.style_hint.isChecked(),
                 "whisper_vad_threshold": self.vad.value()}

@@ -124,6 +124,17 @@ def parse_points(text, length=0.0, people=()):
     return points, bad
 
 
+def file_for_session(names, files):
+    """Which points file belongs to a session: the one with its title or recording name, else the only one whose name is in
+    it as whole words ("Night 05" for "DnD Night 05 Full", not for "Night 05.5"). files: file names without ".txt"."""
+    names = [" ".join(str(n or "").split()).casefold() for n in names if str(n or "").strip()]
+    for f in files:
+        if f.casefold().strip() in names:
+            return f
+    inside = [f for f in files if f.strip() and any(re.search(r"(?<![\w.])" + re.escape(f.casefold().strip()) + r"(?![\w]|\.\d)", n) for n in names)]
+    return inside[0] if len(inside) == 1 else None
+
+
 def points_text(points):
     return "\n".join(f"{clock(p['start'])} | {p['kind']} | {p['who'] or '?'} | {p['text']}" for p in points)
 
@@ -143,14 +154,20 @@ def _numbers(text):
     return {int(n) for n in re.findall(r"\d+", t)} | {v for w, v in _WORD_NUMBERS.items() if re.search(rf"\b{w}\b", t)}
 
 
-def doubts(point, rows, names=(), around=150.0):
+def words_said(rows, names=()):
+    """Every word of the session and of its names, for doubts(): made once for all points."""
+    return {w for _s, who, t in rows for w in re.findall(r"[a-z']+", (who + " " + t).casefold())} \
+        | {w.casefold().strip("'") for n in names for w in n.split()} | {"party"} | _GAME_WORDS
+
+
+def doubts(point, rows, names=(), around=150.0, words=None):
     """What in an AI's point was not said near its time: "14, Gary not heard", or "". The sum of two numbers that were
     said counts as said. rows: packed(); names: campaign names and characters (an AI spells them right where the transcript
     has them wrong, so a known name is never doubted). A name said anywhere in the session counts."""
     near = " ".join(w + " " + t for s, w, t in rows if abs(s - float(point["start"])) <= around)
     said, text = _numbers(near), str(point.get("text") or "")
     missing = [str(n) for n in sorted(_numbers(re.sub(r"\bone\b", "", text, flags=re.I))) if n > 1 and n not in said and not any(n - a in said for a in said)]
-    words = {w for _s, who, t in rows for w in re.findall(r"[a-z']+", (who + " " + t).casefold())} | {w.casefold().strip("'") for n in names for w in n.split()} | {"party"} | _GAME_WORDS
+    words = words_said(rows, names) if words is None else words
     for m in re.finditer(r"(?<=[a-z,;] )[A-Z][a-z]{3,}", text):
         w = m.group(0).casefold()
         if w not in words and w.rstrip("s") not in words and m.group(0) not in missing:

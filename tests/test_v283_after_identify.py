@@ -182,3 +182,26 @@ def test_a_folder_of_ai_points_for_several_sessions(window, app, tmp_path, monke
         app.processEvents()
     ed = w._open_editors[0]; assert len(ed._points_win.rows) == 2
     ed._discard_unsaved = True; ed.reject()
+
+
+def test_every_session_at_once_from_the_kept_voices(window, app, ear, monkeypatch):   # noqa: F811
+    from PySide6.QtWidgets import QMessageBox
+    import numpy as np
+    from app import line_voice as lv
+    w, db, tmp = window
+    rec, run_id = _run(w, db, tmp)
+    asked, answer = [], [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question", lambda _p, _t, text, *a, **k: (asked.append(text), answer[0])[1])
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, text, *a, **k: asked.append(text))
+    read = lambda: {s["_edit_id"]: s["speaker_id"] for s in json.loads(db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0])}
+    w.match_voices_everywhere()
+    assert "No line would change" in asked[-1] and "use Match voices in its editor once" in asked[-1]   # never listened to
+    segs = json.loads(db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0])
+    from test_v282_match_voices import voice
+    rng = np.random.default_rng(1)
+    db.save_line_voices({(rec, lv.line_key(s)): lv.pack(voice(int(s["start"]) % 2) + rng.normal(0, .02, 8).astype("float32")) for s in segs})
+    before = read(); w.match_voices_everywhere()
+    assert "3 line(s)" in asked[-1] and read() == before   # No: nothing changed
+    answer[0] = QMessageBox.Yes; w.match_voices_everywhere(); now = read()
+    assert [now[k] for k in "abcd"] == ["S0", "S1", "S0", "S0"] and db.transcript_edit_history_count(run_id) >= 1
+    w.match_voices_everywhere(); assert "No line would change" in asked[-1]

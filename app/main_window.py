@@ -182,6 +182,8 @@ class MainWindow(QMainWindow):
         add(m, "🎙 + 🗣 Both", lambda: self.process_selected("both"), self.queue_both_btn)
         m.addSeparator()
         add(m, "Identify speakers in a chosen version…", self.diarize_selected, self.diarize_btn)
+        add(m, "Match voices in every session…", self.match_voices_everywhere, tip="Compares the lines you have not Reviewed with the voices of your Reviewed lines, in all "
+            "sessions of this campaign at once. Shows how many lines would change and asks first.")
         add(m, "Recover interrupted transcription…", self.recover_transcription_checkpoint, self.recover_checkpoint_btn)
         m.addSeparator()
         add(m, "▲ Move up", lambda: self.move_selected_recordings(-1), self.move_up_btn)
@@ -2904,25 +2906,84 @@ class MainWindow(QMainWindow):
                 self._notify("Match voices: the transcript was opened meanwhile, so nothing was changed. Use Match voices in the editor."); return
             row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
             segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
-            ids, new = lv.speaker_for({who for who, _p in found.values()}, segments, mapping, self._voice_follow_roles)
-            changes = {c["edit_id"]: c["to"] for c in lv.changes(segments, found, ids)}
-            for s in segments:
-                if s.get("_edit_id") in changes and not s.get("speaker_confirmed"):
-                    s["speaker_id"] = changes[s["_edit_id"]]
-            mapping.update({sid: entry for sid, entry in new.items() if sid in set(changes.values())})
-            if changes:
-                self.db.update_transcript_run(run_id, "\n".join(s.get("text", "") for s in segments), json.dumps(segments, ensure_ascii=False),
-                                              json.dumps(mapping, ensure_ascii=False), force_snapshot=True)
-                self._write_run_exports(run_id)
-            self.db.meta_set(f"voice_match|{run_id}", json.dumps(found))
-            unsure = sum(1 for _who, p in found.values() if p < lv.SURE)
-            log_result("Match voices after Identify speakers", f"{len(found)} lines", f"{len(changes)} changed", f"{unsure} unsure", f"{data['seconds']} s")
-            self._notify(f"Match voices: {len(changes)} line(s) given the person their voice fits. {unsure} line(s) fit nobody well: in the editor, Show → "
+            changed, unsure = self._save_voices(run_id, segments, mapping, found, self._voice_follow_roles)
+            log_result("Match voices after Identify speakers", f"{len(found)} lines", f"{changed} changed", f"{unsure} unsure", f"{data['seconds']} s")
+            self._notify(f"Match voices: {changed} line(s) given the person their voice fits. {unsure} line(s) fit nobody well: in the editor, Show → "
                          "“Voice fits nobody well”.")
             self.refresh_recordings()
         except Exception:
             self.logger.exception("Match voices after Identify speakers could not be saved")
             self._notify("Match voices could not be saved (see the log). The result of Identify speakers is kept.")
+
+    def _save_voices(self, run_id, segments, mapping, found, roles):
+        """Give the lines the voice is sure of their person and save the version (the one before stays in the edit history).
+        Reviewed lines are never changed. -> (lines changed, lines that fit nobody well)."""
+        from . import line_voice as lv
+        ids, new = lv.speaker_for({who for who, _p in found.values()}, segments, mapping, roles)
+        changes = {c["edit_id"]: c["to"] for c in lv.changes(segments, found, ids)}
+        for s in segments:
+            if s.get("_edit_id") in changes and not s.get("speaker_confirmed"):
+                s["speaker_id"] = changes[s["_edit_id"]]
+        mapping.update({sid: entry for sid, entry in new.items() if sid in set(changes.values())})
+        if changes:
+            self.db.update_transcript_run(run_id, "\n".join(s.get("text", "") for s in segments), json.dumps(segments, ensure_ascii=False),
+                                          json.dumps(mapping, ensure_ascii=False), force_snapshot=True)
+            self._write_run_exports(run_id)
+        self.db.meta_set(f"voice_match|{run_id}", json.dumps(found))
+        return len(changes), sum(1 for _who, p in found.values() if p < lv.SURE)
+
+    def match_voices_everywhere(self):
+        """v2.83: Match voices on every session of the campaign from the fingerprints kept on this PC (no listening, a moment
+        per session): says how many lines would change in each, then does it on your yes. Each session's most Reviewed version;
+        open ones and ones whose voices were never listened to are left out."""
+        from . import line_voice as lv
+        from .activity_log import result as log_result
+        from .background import run_blocking_in_thread
+        from .campaign_settings import settings_for
+        camp = self.current_campaign_id
+        if not camp:
+            self._notify("Select a campaign first."); return
+        if self._audio_worker_running():
+            self._notify("A transcription or speaker run is going on. Try again when it has finished."); return
+        share = bool(settings_for(self.config, self.db, camp).get("voiceprints_share_across_campaigns", True))
+        work, left = [], []
+        for rec in self.db.recordings(camp):
+            runs = self.db.transcript_runs(rec["id"]); title = shown_title(rec["display_title"], rec["filename"])
+            if not runs:
+                continue
+            reviewed = {x["id"]: x["reviewed"] for x in self.db.run_stats_list(rec["id"])}
+            run = max(runs, key=lambda r: (reviewed.get(r["id"], 0), r["created_at"] or ""))
+            if any(e.run["id"] == run["id"] for e in self._open_editors):
+                left.append(f"{title} (open in the editor)"); continue
+            segments, mapping = json.loads(run["segments_json"] or "[]"), json.loads(run["speaker_map_json"] or "{}")
+            lv.give_ids(segments)
+            own, others, roles, recs = lv.learning_lines(rec["id"], segments, mapping, self.db.reviewed_versions(camp, run["id"], share))
+            lines = {s["_edit_id"]: (rec["id"], lv.line_key(s)) for s in segments if not s.get("speaker_confirmed") and lv.has_sound(s)}
+            known = {k: lv.unpack(v) for k, v in self.db.line_voices(recs).items()}
+            have = sum(1 for k in lines.values() if k in known)
+            if lines and (have < 0.8 * len(lines) or not lv.enough(own, others)):
+                left.append(f"{title} (use Match voices in its editor once)"); continue
+            if lines:
+                work.append((title, run["id"], segments, mapping, roles, known, own, others, lines))
+        found = run_blocking_in_thread(lambda: [lv.recognise(w[5], w[6], w[7], w[8]) for w in work], parent=self, label="Comparing the voices…") if work else []
+        todo, counts = [], []
+        for w, f in zip(work, found):
+            ids, _new = lv.speaker_for({who for who, _p in f.values()}, w[2], w[3], w[4])
+            n = len(lv.changes(w[2], f, ids))
+            if n:
+                todo.append((w, f)); counts.append(f"{w[0]}: {n} line(s)")
+        note = ("\n\nLeft out: " + "; ".join(left) + ".") if left else ""
+        if not todo:
+            QMessageBox.information(self, "Match voices in every session", "No line would change." + note); return
+        if QMessageBox.question(self, "Match voices in every session", "The voice is at least 90% sure these lines belong to someone else:\n\n" + "\n".join(counts)
+                                + "\n\nGive them that person? Reviewed lines are never changed, the lines are not ticked Reviewed, and each transcript as it is now is kept in "
+                                "its edit history. To look at the lines first, use Match voices in a session's editor." + note,
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        total = sum(self._save_voices(w[1], w[2], w[3], f, w[4])[0] for w, f in todo)
+        log_result("Match voices in every session", f"{len(todo)} sessions", f"{total} lines")
+        self.refresh_recordings()
+        self._notify(f"{total} line(s) in {len(todo)} session(s) given the person their voice fits.")
 
     def _follow_failed(self, message):
         self._close_diarization_progress()

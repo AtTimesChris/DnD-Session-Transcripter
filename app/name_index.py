@@ -53,6 +53,25 @@ def names_markdown(entries, found, link):
     return body + "\n\n_Sessions where each name (or its other names) is said in the transcript, with how often. Updated by every export._"
 
 
+def write_marked_note(path, heading, key, body):
+    """v2.83: a note with one generated part between its markers -> 'created', 'updated', 'unchanged', or 'kept' when you
+    removed the markers (the note is then yours and left alone)."""
+    path, block = Path(path), f"%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{heading}\n\n{block}\n\n## My notes\n\n", encoding="utf-8")
+        return "created"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    pattern = re.compile(rf"%% sk:begin {key} %%\n.*?\n?%% sk:end {key} %%", re.S)
+    if not pattern.search(text):
+        return "kept"
+    new = pattern.sub(lambda _m: block, text, count=1)
+    if new == text:
+        return "unchanged"
+    path.write_text(new, encoding="utf-8")
+    return "updated"
+
+
 def write_names_note(path, campaign_name, body):
     """-> 'created', 'updated', or 'kept' when you removed the markers (the note is then yours and left alone)."""
     path = Path(path)

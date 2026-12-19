@@ -5,7 +5,8 @@ import json
 
 CAMPAIGN_KEY = "campaign_settings|{}"
 KEYS = ("whisper_language", "diarization_min_speakers", "use_campaign_context", "whisper_style_hint", "whisper_use_hotwords",
-        "voiceprints_share_across_campaigns", "diarization_short_unknown_seconds", "whisper_vad_threshold")
+        "voiceprints_share_across_campaigns", "diarization_short_unknown_seconds", "whisper_vad_threshold",
+        "match_voices_after_identify")
 
 
 def own_settings(db, campaign_id):

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.82
+# Local SessionKeeper — v2.83
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.82 (current)
+## v2.83 (current)
+
+What happened: each session as points in order with who did what, which you keep, put right or dismiss; kept points go into the Obsidian session note and a "Story so far" note. Points come from the transcript, from an AI's answer you load from a file, or from a small language model running on the same PC (optional). Match voices can go through one player at a time and runs by itself after speaker identification. Missed speech finds talk the transcript has no line for. New filters list the lines whose words are most likely wrong first.
+
+## v2.82
 
 The editor no longer pauses after you stop typing on a long session. The party's level can be set per session, so older sessions use the right character sheet. Audio settings can be kept per campaign. The roll finder finds more rolls (76 of 88 known ones, was 71) and no longer reads item descriptions or counted movement as rolls. Match voices (editor, Speakers) names each line's speaker from its own sound, learnt from your Reviewed lines, and shows the changes before making them. Possible rolls can listen again for numbers Whisper never wrote, and `python -m app.transcript_eval` scores each transcription against your Reviewed text. Session notes get "From last time" and the length of fights, and the export adds a People and places note. Safety: a database copy before each new version and before runs (newest 3 kept), a database check at start, Windows kept awake during long runs and a note when disk space is low. Details in CHANGELOG.md.
 

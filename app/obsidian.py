@@ -168,6 +168,8 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
     what you write in the note stays. -> [(recording_name, path, status)]."""
     from .carry_over import carried_lines, next_state
     from .session_note import build_sections, character_of, clock, write_session_note
+    from .session_points import left_off
+    before = []
     state = {}   # v2.82 (N166): carried from each session to the next, in the list's order
     folder = campaign_folder(vault_path, root_folder, campaign) / "Sessions"
     results = []
@@ -177,17 +179,35 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
         who = character_of(it.get("speaker_map"), it.get("characters"))
         dm = {sid for sid, m in (it.get("speaker_map") or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
         carried = carried_lines(state, it.get("segments") or (), who, clock)
+        if before:   # v2.83: the last things that happened, from the points you kept
+            carried = before + ([""] + carried if carried else [])
+        before = left_off(it.get("points"), title)
         state = next_state(state, it.get("segments") or (), who, dm, title)
         sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript, carried=carried,
                                   characters=it.get("characters"), segments=it.get("segments"),
                                   talk_choices=it.get("talk_choices"), events=it.get("events"), quests=it.get("quests"),
-                                  recording_id=it.get("recording_id", ""), titles=it.get("titles"))
+                                  recording_id=it.get("recording_id", ""), titles=it.get("titles"), points=it.get("points"))
         path, status = write_session_note(folder / (safe_folder_name(title) + ".md"), title, campaign["name"], it.get("played_on") or "", sections)
         logger.info("Obsidian session note %s: %s", status, path)
         text = str(sections)
         logger.info("Obsidian session note parts | %s", ", ".join(p for p in NOTE_PARTS if p in text) or "none of the optional ones")
         results.append((it["recording_name"], path, status))
     return results
+
+
+def export_story_note(campaign, items, vault_path, root_folder, logger):
+    """v2.83: "Story so far" in the campaign folder: every session's kept points in order. Only the part between its markers
+    is replaced later. None when no session has a kept point yet (no empty note is made)."""
+    from .name_index import write_marked_note
+    from .session_points import story_markdown
+    link = lambda t: f"[[{safe_folder_name(t)}|{t}]]" if safe_folder_name(t) != t else f"[[{t}]]"
+    body = story_markdown([(link(it.get("title") or Path(it["recording_name"]).stem), it.get("played_on") or "", it.get("points")) for it in items])
+    if not body:
+        return None, "nothing kept"
+    path = campaign_folder(vault_path, root_folder, campaign) / "Story so far.md"
+    status = write_marked_note(path, f"# Story so far: {campaign['name']}", "story", body)
+    logger.info("Obsidian story note %s: %s", status, path)
+    return path, status
 
 
 def export_names_note(campaign, entries, items, vault_path, root_folder, logger):

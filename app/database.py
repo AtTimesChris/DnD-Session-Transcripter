@@ -323,6 +323,24 @@ CREATE TABLE IF NOT EXISTS session_events (
 );
 CREATE INDEX IF NOT EXISTS idx_session_events_recording ON session_events(recording_id);
 
+-- v2.83: what happened, as points in order. state: suggested / kept / dismissed; touched: you changed it, so a new
+-- suggestion never replaces it. line_ids: JSON list of the transcript lines it came from
+CREATE TABLE IF NOT EXISTS session_points (
+    id TEXT PRIMARY KEY,
+    recording_id TEXT NOT NULL,
+    start_time REAL NOT NULL DEFAULT 0,
+    end_time REAL NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'Other',
+    who TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'suggested',
+    source TEXT NOT NULL DEFAULT 'transcript',
+    touched INTEGER NOT NULL DEFAULT 0,
+    line_ids TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_points_recording ON session_points(recording_id);
+
 CREATE TABLE IF NOT EXISTS quests (
     id TEXT PRIMARY KEY,
     campaign_id TEXT NOT NULL,
@@ -790,7 +808,7 @@ class Database:
             run["diarization_turns"] = self.diarization_turns(r["id"])
             run["name_review_run_skips"] = self.name_review_run_skips(r["id"])
             runs.append(run)
-        return {"recording": dict(rec), "transcript_runs": runs,
+        return {"recording": dict(rec), "transcript_runs": runs, "session_points": self.session_points(recording_id),
                 "transcripts": [dict(x) for x in self.conn.execute("SELECT * FROM transcripts WHERE recording_id=?", (recording_id,))]}
 
     def delete_recording(self, recording_id):
@@ -806,7 +824,7 @@ class Database:
                 self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM transcript_edit_events WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM transcript_edit_history WHERE run_id=?", (rid,))
-            for table in ("transcript_runs", "transcripts", "processing_tasks", "processing_jobs"):
+            for table in ("transcript_runs", "transcripts", "processing_tasks", "processing_jobs", "session_points"):
                 self.conn.execute(f"DELETE FROM {table} WHERE recording_id=?", (recording_id,))
             self.conn.execute("DELETE FROM recordings WHERE id=?", (recording_id,))
         return len(run_ids)
@@ -1315,6 +1333,38 @@ class Database:
         with self.conn:
             self.conn.execute("DELETE FROM session_events WHERE id=?", (event_id,))
 
+    # ---- v2.83: what happened, as points ---------------------------------------------------------------------------
+    def session_points(self, recording_id):
+        """Every point of a session in time order (dismissed ones too: look at "state")."""
+        return [{"id": r["id"], "start": r["start_time"], "end": r["end_time"], "kind": r["kind"], "who": r["who"], "text": r["text"],
+                 "state": r["state"], "source": r["source"], "touched": bool(r["touched"]), "lines": json.loads(r["line_ids"] or "[]")}
+                for r in self.conn.execute("SELECT * FROM session_points WHERE recording_id=? ORDER BY start_time, created_at, rowid", (recording_id,))]
+
+    def change_session_points(self, recording_id, add=(), remove=()):
+        """Add points and take away suggestions you have not touched, in one step. remove: ids; anything you kept, changed
+        or dismissed is left alone even when its id is given. -> the ids added."""
+        ids = []
+        with self.conn:
+            for pid in remove:
+                self.conn.execute("DELETE FROM session_points WHERE id=? AND recording_id=? AND state='suggested' AND touched=0", (pid, recording_id))
+            for p in add:
+                ids.append(str(uuid.uuid4()))
+                self.conn.execute("INSERT INTO session_points (id, recording_id, start_time, end_time, kind, who, text, state, source, touched, line_ids, created_at) "
+                                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                  (ids[-1], recording_id, float(p.get("start") or 0), float(p.get("end") or p.get("start") or 0), str(p.get("kind") or "Other"),
+                                   str(p.get("who") or ""), str(p["text"]), str(p.get("state") or "suggested"), str(p.get("source") or "transcript"),
+                                   1 if p.get("touched") else 0, json.dumps(list(p.get("lines") or [])), now_iso()))
+        return ids
+
+    def update_session_points(self, changes):
+        """changes: {point id: {start, kind, who, text, state, touched}}; only the fields given are changed."""
+        names = {"start": "start_time", "end": "end_time", "kind": "kind", "who": "who", "text": "text", "state": "state", "touched": "touched"}
+        with self.conn:
+            for pid, fields in changes.items():
+                sets = [(names[k], v) for k, v in fields.items() if k in names]
+                if sets:
+                    self.conn.execute(f"UPDATE session_points SET {', '.join(c + '=?' for c, _v in sets)} WHERE id=?", (*(v for _c, v in sets), pid))
+
     def quests(self, campaign_id):
         """[{id, name, giver, status, started_recording, finished_recording, started_at, notes}] oldest first."""
         return [{k: r[k] for k in ("id", "name", "giver", "status", "started_recording", "finished_recording", "started_at", "notes")}
@@ -1577,6 +1627,13 @@ class Database:
         name, edition = self.campaign_rules(campaign_id)
         order = spell_order(self.reference_source_list(campaign_id), name, edition)
         return [self.reference_content(s["id"]) for s in order]
+
+    def rules_texts(self, campaign_id):
+        """v2.83: as reference_texts, without the campaign's own adventure book: what it says is not known at the table yet."""
+        from .rules_edition import level_of, spell_order
+        name, edition = self.campaign_rules(campaign_id)
+        return [self.reference_content(s["id"]) for s in spell_order(self.reference_source_list(campaign_id), name, edition)
+                if level_of(s, name, edition)[0] != "campaign"]
 
     # ---- v2.43: D&D books window ----
     def reference_source_list(self, campaign_id):

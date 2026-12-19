@@ -396,15 +396,8 @@ class TranscriptEditor(QDialog):
         from .config import load_config
         from .campaign_settings import settings_for
         cfg=settings_for(load_config(),self.name_db,self.campaign_id); rec=self.run["recording_id"]; mapping=self._values_raw(current)[2]
-        own=[((rec,k),who) for k,who in lv.reviewed_lines(current,mapping)]
-        others,roles,recs=[],{},{rec}
-        for other,segs,smap in self.name_db.reviewed_versions(self.campaign_id,self.run["id"],bool(cfg.get("voiceprints_share_across_campaigns",True))):
-            others+=[((other,k),who) for k,who in lv.reviewed_lines(segs,smap)]; recs.add(other)
-            for sid,m in smap.items():
-                if lv.person(smap,sid): roles.setdefault(lv.person(smap,sid).casefold(),m.get("role") or "Player")
-        # someone from another session is only looked for when they are in this mapping, or are a player or the DM
-        here={lv.person(mapping,k).casefold() for k in mapping}
-        others=[x for x in others if x[1].casefold() in here or roles.get(x[1].casefold()) in ("Player","DM")]
+        own,others,roles,recs=lv.learning_lines(rec,current,mapping,
+            self.name_db.reviewed_versions(self.campaign_id,self.run["id"],bool(cfg.get("voiceprints_share_across_campaigns",True))))
         if len({who.casefold() for _k,who in own+others})<lv.LEAST_PEOPLE:
             self._notify("Match voices learns from Reviewed lines: set the players in the mapping and mark a few lines of at least two people Reviewed first."); return
         lines={s["_edit_id"]:(rec,lv.line_key(s)) for s in current if not s.get("speaker_confirmed") and lv.has_sound(s)}
@@ -453,10 +446,16 @@ class TranscriptEditor(QDialog):
         ids,new=lv.speaker_for({who for who,_p in found.values()},current,mapping,req["roles"])
         sure=sum(1 for _who,p in found.values() if p>=lv.SURE)
         log_result("Match voices",f"{len(found)} lines",f"{sure} sure",f"{len(lv.changes(current,found,ids))} would change",f"{data['seconds']} s")
-        dlg=VoiceMatchDialog(lambda level: lv.changes(current,found,ids,level),
+        def choose(level):   # read afresh: lines change while the window is open (Apply and stay open)
+            try: return lv.changes(self._read_rows(),found,ids,level)
+            except Exception: return []
+        people=[(lv.person({**mapping,**new},sid),sid) for sid in dict.fromkeys(ids.values())]
+        dlg=VoiceMatchDialog(choose,
                              f"{len(found)} lines not yet Reviewed were compared with {req['own']} Reviewed lines here and {req['others']} in other "
-                             f"sessions; the voice is at least 90% sure of {sure}.",self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
+                             f"sessions; the voice is at least 90% sure of {sure}.",self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self,
+                             people=sorted((p for p in people if p[0]),key=lambda p:p[0].casefold()))
         dlg.accepted.connect(lambda d=dlg: self._apply_voices(d.changes(),new))
+        dlg.apply_now.connect(lambda c: self._apply_voices(c,new))
         dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); self._voice_win=dlg
         dlg.finished.connect(lambda *_: setattr(self,"_voice_win",None)); dlg.show()
 
@@ -556,6 +555,7 @@ class TranscriptEditor(QDialog):
         more.addSeparator()
         forget=more.addAction("Forget remembered initials"); forget.triggered.connect(lambda _=False: self.forget_initials())
         # v2.77: events (stretches with a title) and quests, for the session note
+        wh=more.addAction("What happened… (the session as points in order)"); wh.triggered.connect(lambda _=False: self.points_window())   # v2.83
         ev=more.addAction("Events… (titled stretches of the session)"); ev.triggered.connect(lambda _=False: self.events_window())
         qu=more.addAction("Quests…"); qu.triggered.connect(lambda _=False: self.quests_window())
         # v2.77 (N5): words Whisper was least sure of get a dotted underline (only shown; the text is not changed)
@@ -626,6 +626,13 @@ class TranscriptEditor(QDialog):
             "Pairs of lines with (almost) the same start and end time: often a line added or split for talk-over while "
             "the line it came from stayed, e.g. Whisper's original beside your corrected copy. Real talk-over is fine: "
             "delete only a leftover. Only shown: nothing is removed.", Qt.ToolTipRole)
+        for key,label,tip in (("check:first","① Check first (words most likely wrong)","The third of the lines whose words are most likely wrong. On your Reviewed "
+                               "sessions about half of all the lines you had to correct were among these."),
+                              ("check:next","② Check next","The next fifth. With ① that found about three quarters of the lines you had to correct."),
+                              ("check:rest","③ Probably right","The other half: about 1 line in 10 here needed a correction, against 1 in 3 under ①.")):   # v2.83
+            self.speaker_filter.addItem(label,key)
+            self.speaker_filter.setItemData(self.speaker_filter.findData(key),tip+" Only lines not yet Reviewed, from Whisper's own certainty about each word; "
+                "it says nothing about the speaker (Match voices does). Lines you edited are not shown. Ctrl+J walks only these while this is chosen.",Qt.ToolTipRole)
         self.speaker_filter.addItem("⚠ Least sure lines (Whisper under 60% sure)", "doubt")
         self.speaker_filter.setItemData(self.speaker_filter.findData("doubt"),
             "Lines not yet Reviewed whose words Whisper was, on average, less than 60% sure of: where the text is most "
@@ -677,7 +684,9 @@ class TranscriptEditor(QDialog):
         self.tool_quotes_btn.setToolTip("The quotes you kept for this session and a list of suggestions (lines the table reacted to). "
                                         "Ctrl+Shift+Q keeps the selected line as a quote. Nothing is kept by itself.")
         QShortcut(QKeySequence("Ctrl+Shift+Q"),self,activated=self.mark_quote)
-        for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.tool_quotes_btn): self.tools_row.addWidget(b)
+        self.tool_points_btn=QPushButton("📜 What happened"); self.tool_points_btn.clicked.connect(lambda _=False: self.points_window())   # v2.83
+        self.tool_points_btn.setToolTip("The session as points in order: who did what, to keep, put right or dismiss. Kept points go in the Obsidian session note.")
+        for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.tool_quotes_btn,self.tool_points_btn): self.tools_row.addWidget(b)
         tone(self.playback_label,"dim"); self.tools_row.addSpacing(10); self.tools_row.addWidget(self.playback_label,1)
         root.addLayout(self.tools_row)
         self._dupes_timer=QTimer(self); self._dupes_timer.setSingleShot(True); self._dupes_timer.setInterval(2500)
@@ -831,7 +840,7 @@ class TranscriptEditor(QDialog):
             ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers),("Match voices…",self.match_voices),
             ("Save voiceprints",self.save_voiceprints_now)]),0,1,Qt.AlignTop)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
-            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Roll finder…",self.roll_finder),
+            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Missed speech…",lambda _=False: self.missed_speech()),("Roll finder…",self.roll_finder),
             ("Mark roll at line…",self.mark_roll)]),1,0,1,2,Qt.AlignTop)
         actions.setRowStretch(2,1)
         actions_panel=QWidget(); actions_panel.setLayout(actions)
@@ -1288,7 +1297,7 @@ class TranscriptEditor(QDialog):
     def done(self, result):
         # Every way of closing (Save & close, Close, the window's X, Esc) ends here.
         # If the edits cannot be saved, keep the editor open instead of losing them.
-        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win"):
+        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win"):
             w=getattr(self,attr,None)
             if w is not None:
                 try: w.close()   # v2.45/v2.46: the windows beside the editor close with it (the roll finder saves its log)
@@ -1736,6 +1745,9 @@ class TranscriptEditor(QDialog):
             self.tool_dupes_btn.setText(f"Review duplicates · {n}")
             if db and hasattr(db,"quotes") and self.run.get("recording_id"):
                 self.tool_quotes_btn.setText(f"❝ Quotes · {len(db.quotes(self.run['recording_id']))}")
+            if db and hasattr(db,"session_points") and self.run.get("recording_id"):
+                points=db.session_points(self.run["recording_id"]); kept=sum(p["state"]=="kept" for p in points); todo=sum(p["state"]=="suggested" for p in points)
+                self.tool_points_btn.setText("📜 What happened"+(f" · {kept} kept"+(f", {todo} to check" if todo else "") if points else ""))
         except Exception:
             if self.logger: self.logger.debug("Tool counts not updated", exc_info=True)
 
@@ -2496,20 +2508,49 @@ class TranscriptEditor(QDialog):
                                          ", ".join(f"{fmt_time(a)}-{fmt_time(b)}" for a,b in v["ranges"]),v["vad_threshold"],v["beam_size"],v["style_hint"])
         thread.start(); progress.show()
 
+    def _may_listen(self,title):
+        """Whether Whisper can run on this recording now; says why not."""
+        if not self.audio_path or not Path(self.audio_path).is_file():
+            QMessageBox.information(self,title,"The recording file is not available, so Whisper cannot run on it."); return False
+        if getattr(self,"_range_thread",None) is not None:
+            QMessageBox.information(self,title,"Another run is still going or stopping. Try again when it has finished."); return False
+        owner=self.parent()
+        if owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running():
+            QMessageBox.information(self,title,"A transcription or speaker identification is running in the main window. "
+                                    "Wait for it to finish so they do not compete for the graphics card."); return False
+        return True
+
+    def _listen_to(self,title,clips,options,finished,followup=None):
+        """v2.83 (one way for Listen again for numbers and Missed speech): Whisper on many short clips, with a Stop window."""
+        from .config import load_config
+        from .campaign_settings import settings_for
+        from PySide6.QtWidgets import QProgressDialog
+        from .range_transcribe import RangeTranscriptionWorker
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id)
+        worker=RangeTranscriptionWorker(self.run['recording_id'],self.audio_path,cfg.get("recordings_dir","recordings"),clips[0][0],clips[-1][1],
+                                        cfg.get("whisper_model","large-v3"),cfg.get("whisper_device","cpu"),cfg.get("whisper_compute_type","int8"),
+                                        0,options["beam_size"],False,clips=clips,language=cfg.get("whisper_language","en"),
+                                        options=options,followup=followup,what="Listening to piece")
+        thread=QThread(self); worker.moveToThread(thread)
+        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
+        progress.canceled.connect(lambda w=worker: self._range_cancel(w))
+        worker.progress.connect(progress.setLabelText)
+        worker.finished.connect(finished)
+        worker.failed.connect(self._range_failed)
+        self._range_progress=progress
+        thread.started.connect(worker.run)
+        thread.finished.connect(self._range_thread_done)
+        self._range_thread,self._range_worker=thread,worker
+        if self.logger: self.logger.info("%s | run=%s | pieces=%d",title,self.run["id"],len(clips))
+        thread.start(); progress.show()
+
     def listen_for_numbers(self,done=None):
         """v2.82 (C1): listen again to the short stretches around roll talk for numbers Whisper never wrote. They are kept
         for this version (app_metadata) and offered in the roll finder's Possible rolls; no line is changed.
         done(): called on this window's thread when new results are in."""
         from . import number_check as nc
         title="Listen again for numbers"
-        if not self.audio_path or not Path(self.audio_path).is_file():
-            QMessageBox.information(self,title,"The recording file is not available, so Whisper cannot run on it."); return
-        if getattr(self,"_range_thread",None) is not None:
-            QMessageBox.information(self,title,"Another run is still going or stopping. Try again when it has finished."); return
-        owner=self.parent()
-        if owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running():
-            QMessageBox.information(self,title,"A transcription or speaker identification is running in the main window. "
-                                    "Wait for it to finish so they do not compete for the graphics card."); return
+        if not self._may_listen(title): return
         segments=[dict(s) for s in self._read_rows()]
         parts=nc.pieces(segments)
         if not parts:
@@ -2518,30 +2559,78 @@ class TranscriptEditor(QDialog):
         if QMessageBox.question(self,title,f"Whisper listens again to {len(parts)} short pieces around roll talk, for numbers it did not write the "
                                 f"first time. About {minutes} minute(s) on the graphics card; Reviewed stretches are left out.\n\nNothing in the "
                                 "transcript changes: the numbers are listed in Possible rolls. Start?")!=QMessageBox.Yes: return
-        from .config import load_config
-        from .campaign_settings import settings_for
-        from PySide6.QtWidgets import QProgressDialog
-        from .range_transcribe import RangeTranscriptionWorker
-        cfg=settings_for(load_config(),self.name_db,self.campaign_id)
-        clips=nc.clips_for(parts)
         def second(per_clip):   # on the worker's thread: only its own copies
             return nc.again_clips(nc.new_numbers(parts,per_clip,segments)),nc.AGAIN
-        worker=RangeTranscriptionWorker(self.run['recording_id'],self.audio_path,cfg.get("recordings_dir","recordings"),clips[0][0],clips[-1][1],
-                                        cfg.get("whisper_model","large-v3"),cfg.get("whisper_device","cpu"),cfg.get("whisper_compute_type","int8"),
-                                        0,nc.LISTEN["beam_size"],False,clips=clips,language=cfg.get("whisper_language","en"),
-                                        options=nc.LISTEN,followup=second,what="Listening to piece")
-        thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
-        progress.canceled.connect(lambda w=worker: self._range_cancel(w))
-        worker.progress.connect(progress.setLabelText)
-        worker.finished.connect(self._numbers_finished)
-        worker.failed.connect(self._range_failed)
-        self._range_progress=progress; self._numbers_request=(parts,segments,done)
-        thread.started.connect(worker.run)
-        thread.finished.connect(self._range_thread_done)
-        self._range_thread,self._range_worker=thread,worker
-        if self.logger: self.logger.info("Listen again for numbers | run=%s | pieces=%d",self.run["id"],len(parts))
-        thread.start(); progress.show()
+        self._numbers_request=(parts,segments,done)
+        self._listen_to(title,nc.clips_for(parts),nc.LISTEN,self._numbers_finished,second)
+
+    # ---- v2.83 (C5): speech with no line -------------------------------------------------------------------------------
+    def _missed_kept(self):
+        try: return json.loads(self.name_db.meta_get(f"missed_speech|{self.run['id']}") or "null")
+        except Exception: return None
+
+    def missed_speech(self,listen=False):
+        """Stretches where Identify speakers heard someone and the transcript has no line: Whisper listens to each, and the
+        window offers them as lines to add. What was heard is kept, so opening it again does not listen again."""
+        from . import missed_speech as ms
+        title="Missed speech"
+        if self.name_db is None or not hasattr(self.name_db,"diarization_turns"): return
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        kept=self._missed_kept()
+        if kept is not None and not listen:
+            left=ms.still_missing(kept,current)
+            if left: return self._show_missed(left)
+        turns=self.name_db.diarization_turns(self.run["id"])
+        if not turns:
+            self._notify("Missed speech uses the voices found by Identify speakers: run Identify speakers on this version first."); return
+        found=ms.not_heard_yet(ms.spans(turns,current),current)
+        if not found:
+            self._notify("No speech without a line was found (stretches between Reviewed lines are left out)."); return
+        if not self._may_listen(title): return
+        minutes=max(1,round(len(found)*ms.SECONDS_PER_PIECE/60))
+        if QMessageBox.question(self,title,f"Someone is talking in {len(found)} short stretch(es) where the transcript has no line. Whisper can listen to each "
+                                f"by itself: about {minutes} minute(s) on the graphics card. Stretches between Reviewed lines are left out.\n\nNothing is added by "
+                                "itself: you choose from a list. Start?")!=QMessageBox.Yes: return
+        self._missed_request=(found,current)
+        self._listen_to(title,ms.clips_for(found),ms.LISTEN,self._missed_finished)
+
+    def _missed_finished(self,payload):
+        from . import missed_speech as ms
+        from .activity_log import result as log_result
+        self._range_stop_ui()
+        data=json.loads(payload); found,current=self._missed_request; self._missed_request=None
+        heard=ms.heard_lines(found,data.get("clips") or [],current)
+        self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(heard))
+        log_result("Missed speech",f"{len(found)} stretches",f"{len(heard)} with words",f"{data.get('settings',{}).get('seconds')} s")
+        if heard: self._show_missed(heard)
+        else: self._notify("Whisper heard no new words in those stretches.")
+
+    def _show_missed(self,heard):
+        from .review_windows import MissedSpeechDialog
+        old=getattr(self,"_missed_win",None)
+        if old is not None: old.close()
+        dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
+        dlg.add.connect(self._add_missed)
+        dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
+        dlg.listen_again.connect(lambda: self.missed_speech(listen=True))
+        dlg.setAttribute(Qt.WA_DeleteOnClose); self._missed_win=dlg
+        dlg.finished.connect(lambda *_,d=dlg: setattr(self,"_missed_win",None) if getattr(self,"_missed_win",None) is d else None)
+        dlg.show(); return dlg
+
+    def _add_missed(self,chosen):
+        from . import missed_speech as ms
+        from .activity_log import result as log_result
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        self._undo_capture()
+        new=ms.new_lines(chosen,set(self._speaker_ids()))
+        self.speaker_map.update(self._values_raw(current)[2])
+        self.segments=sorted(current+new,key=lambda s:(s["start"],s["end"])); self._speaker_ids_cache=None
+        self._populate_speakers(); self._render_segments(); self._undo_capture()
+        self.history.addItem(f"Missed speech: {len(new)} line(s) added"); self._schedule_draft_save()
+        log_result("Missed speech added",f"{len(new)} lines")
+        self._notify(f"{len(new)} line(s) added (not ticked Reviewed). Ctrl+Z takes them out. Match voices checks who says them.")
 
     def _numbers_finished(self,payload):
         from . import number_check as nc
@@ -2919,6 +3008,63 @@ class TranscriptEditor(QDialog):
                          session=str(self.run.get("recording_name") or ""),parent=self)
         win.setAttribute(Qt.WA_DeleteOnClose,True); self._events_win=win; win.show()
         return win
+
+    def _points_data(self):
+        """v2.83: what the What happened window works from, read from the editor as it is now."""
+        db,camp=self.name_db,self.campaign_id
+        current=self._read_rows(); mapping=self._values_raw(current)[2]
+        pc={str(k).casefold():v for k,v in (db.player_characters(camp) if camp and hasattr(db,"player_characters") else {}).items() if v}
+        def character(sid):
+            m=mapping.get(sid) if isinstance(mapping.get(sid),dict) else {}
+            if (m.get("role") or "") not in ("Player","Guest"): return ""
+            player=(m.get("player") or "").strip()
+            return pc.get(player.casefold()) or (m.get("character") or "").strip() or player
+        dm={sid for sid,m in mapping.items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        name=lambda sid: "DM" if sid in dm else character(sid)
+        people=sorted({f"{name(sid)} (player {m.get('player')})" for sid,m in mapping.items() if isinstance(m,dict) and m.get("player") and name(sid)})
+        return {"segments":current,"who":character,"dm":dm,"people":people,"party":sorted({character(s) for s in mapping if character(s)},key=str.casefold),
+                "entries":[dict(e) for e in db.campaign_dictionary_entries(camp)] if camp and hasattr(db,"campaign_dictionary_entries") else [],
+                "rolls":db.roll_log(self.run.get("id","")) if hasattr(db,"roll_log") else [],
+                "books":lambda: db.rules_texts(camp) if camp and hasattr(db,"rules_texts") else []}
+
+    def points_window(self):
+        """v2.83: the session as points in order (points_window). One window: opened again, it comes to the front."""
+        db=self._quotes_db()
+        if db is None or not hasattr(db,"session_points"):
+            self._notify("What happened needs the session's database (open the transcript from the main window)."); return None
+        win=getattr(self,"_points_win",None)
+        if win is not None:
+            win.show(); win.raise_(); win.activateWindow(); return win
+        from .points_window import PointsDialog
+        owner=self.parent()
+        busy=lambda: bool(owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running()) or getattr(self,"_range_thread",None) is not None
+        win=PointsDialog(db,self.run["recording_id"],self._points_data,play=self._play_range if self.audio_path else None,go_to_time=self.go_to_time,
+                         session=str(self.run.get("recording_name") or ""),parent=self,busy=busy,campaign_id=self.campaign_id or "")
+        win.lines_to.connect(self._give_lines_to)
+        win.setAttribute(Qt.WA_DeleteOnClose,True); self._points_win=win
+        win.finished.connect(lambda *_: (setattr(self,"_points_win",None),self._update_tool_counts())); win.show()
+        return win
+
+    def _give_lines_to(self,ids,character):
+        """v2.83: the lines a point came from get the speaker who plays `character` (your choice in What happened). Reviewed
+        lines stay; the changed ones are not ticked Reviewed."""
+        try: data=self._points_data()
+        except Exception as e: self._timestamp_problem(e); return 0
+        current,who=data["segments"],data["who"]
+        sids=[s for s in self._values_raw(current)[2] if who(s).casefold()==character.casefold()]
+        if not sids and character=="DM": sids=sorted(data["dm"])
+        if not sids: self._notify(f"Nobody in the speaker mapping plays {character}."); return 0
+        self._undo_capture(); wanted=set(ids); n=kept=0
+        for x in current:
+            if x.get("_edit_id") not in wanted or (x.get("speaker_id") or "") in sids: continue
+            if x.get("speaker_confirmed"): kept+=1; continue
+            x["speaker_id"]=sids[0]; n+=1
+        if n:
+            self.speaker_map.update(self._values_raw(current)[2]); self.segments=current; self._speaker_ids_cache=None
+            self._populate_speakers(); self._render_segments(); self._undo_capture()
+            self.history.addItem(f"What happened: {n} line(s) given to {character}"); self._schedule_draft_save()
+        self._notify(f"{n} line(s) given to {character}."+(f" {kept} Reviewed line(s) left as they are." if kept else "")+(" Ctrl+Z undoes it." if n else ""))
+        return n
 
     def quests_window(self):
         db=self._quotes_db()
@@ -3537,6 +3683,14 @@ class TranscriptEditor(QDialog):
         words={x.get("_edit_id"):x.get("words") for x in self.segments} if mode=="doubt" else {}
         talk_choices,dm_ids=(self._talk_choices(),self._dm_ids()) if str(mode).startswith("talk:") else ({},set())
         voices=self._voice_found() if mode=="voice" else {}
+        checks=set()
+        if str(mode).startswith("check:"):   # v2.83: the words live in self.segments; the ticks are the editor's as they are now
+            from .doubt import check_order
+            now={}
+            for row in range(self.table.rowCount()):
+                seg=self._row_segment(row); now[seg["_edit_id"]]=seg
+            old={x.get("_edit_id"):x for x in self.segments}
+            checks=check_order([dict(seg,words=old.get(eid,{}).get("words") if old.get(eid,{}).get("text","").strip()==seg["text"] else []) for eid,seg in now.items()])[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
@@ -3561,6 +3715,8 @@ class TranscriptEditor(QDialog):
                 from .doubt import is_least_sure
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and is_least_sure({"words":words.get(seg["_edit_id"]) or []})
+            elif str(mode).startswith("check:"):   # v2.83
+                visible=self._row_edit_id(row) in checks
             elif mode=="voice":   # v2.82 (B1)
                 from .line_voice import is_unsure
                 visible=is_unsure(self._row_segment(row),voices)

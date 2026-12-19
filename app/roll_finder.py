@@ -169,6 +169,10 @@ def read_damage(text):
         n = number(m.group("n") or m.group("m"))
         if n is not None and 1 <= n <= 99 and (m.group("n") or re.search(r"damage", m.group(0), re.I)):
             out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip()})
+    for m in _DMG_IS.finditer(clean):   # v2.83: "my damage was seven", "damage is 7"
+        n = number(m.group("n"))
+        if n is not None and 1 <= n <= 99 and not any(r["total"] == n for r in out):
+            out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip()})
     if not any(r["total"] is not None for r in out):
         # v2.78: damage said without the word "damage": "13 lightning", "12 points on the sniper"
         for m in _TYPED_DMG.finditer(clean):
@@ -183,6 +187,7 @@ def read_damage(text):
     return out
 
 
+_DMG_IS = re.compile(rf"\bdamage\s+(?:was|is|came to|comes to|totals?|totall?ed)\s+(?:a |an )?(?P<n>{_NUM})\b(?!\s*(?:d\s?\d|times|feet|ft))", re.I)   # v2.83
 _DTYPE = re.compile(r"\b(acid|bludgeoning|cold|fire|force|lightning|necrotic|piercing|poison|psychic|radiant|slashing|thunder)\b", re.I)
 _TYPED_DMG = re.compile(rf"\b(?P<n>{_NUM})\s+(?:points?\s+(?:of\s+)?)?(?:acid|bludgeoning|cold|fire|force|lightning|necrotic|"
                         rf"piercing|poison|psychic|radiant|slashing|thunder)\b(?!\s+(?:resistance|immunity|bolt|ball|arrow|feet|ft))"
@@ -298,6 +303,7 @@ def read_results(text):
     clean = _COUNTED_DIE.sub(" ", text or "")   # v2.61: "three D6" whole (it was "three" left as a number)
     clean = _DC.sub(" ", clean)
     clean = re.sub(rf"\b{_NUM}\s*(?:points? of\s*)?(?:\w+\s)?damage\b", " ", clean, flags=re.I)
+    clean = _DMG_IS.sub(" ", clean)   # v2.83
     if any(r.get("no_word") for r in damage):   # v2.78: "13 lightning" is damage, not a d20 total of 13
         clean = _TYPED_DMG.sub(lambda m: " " * len(m.group(0)), clean)
     for a, b, _label in reversed(token_labels(clean)):   # v2.78 (#21): "goblin 1", "H4": targets, never totals
@@ -642,7 +648,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 in_window = long_only = True
             elif not unasked_roll(text) and not _nat_said(text) and _heal_line(ordered, i, t) is None:
                 continue
-        if (in_window and current["check"][0] == "dm_attack" and speaker in dm and _DM_ATTACK.search(text)
+        if (in_window and current["check"][0] == "dm_attack" and speaker in dm and (_DM_ATTACK.search(text) or (_TO_HIT.search(text) and _attack_on_other(ordered, i, t, dm)))
                 and not _AC_ASKED_ONLY.search(text)
                 and any(r["kind"] == "d20" and r.get("total") is not None and t - r["end"] > 5 for r in current["results"])
                 and _dm_number_soon(ordered, i, t, dm)):
@@ -672,6 +678,10 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
             if plain:   # v2.58: "I don't think I hit, because that is a 16."
                 check = ("attack", None); unasked = True
+        if not check and not in_window and dm and speaker not in dm and _BARE_NUMBER.fullmatch(text.strip()) and not counting(text):
+            plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
+            if len(plain) == 1 and _dm_confirms(ordered, i, t, dm, plain[0]["total"]):
+                check = ("attack", None); unasked = True   # v2.83: "Ten." and the DM answers "Ten, still hit.": the player's attack
         if not check and not in_window and dm and speaker in dm and not counting(text):
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 40]
             if plain and (_hit_reply(ordered, i, t, dm) or _taken_after(ordered, i, t, dm)):
@@ -869,6 +879,9 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     elif (speaker not in dm and speaker != roller and near_roller
                           and any(x.get("total") == r["total"] for x in current["results"])):
                         credit = roller   # v2.61: someone else saying the roller's number back
+                if (r["kind"] == "damage" and r.get("total") is not None and not credit and dm and speaker in dm
+                        and kind in ATTACKISH + ("damage",) and current["asked_by"] not in dm):
+                    credit = _damage_owner(current, r["total"], text, t, dm)   # v2.83: "That's 23 points of damage" is the player's
                 extra = {"speaker": speaker, "edit_id": seg.get("_edit_id"), "start": t, "end": float(seg["end"]),
                          "text": text.strip(), "named": named(text, people),
                          "about_other": bool(r["kind"] == "damage" and _ABOUT_OTHER.search(text))}
@@ -936,6 +949,11 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     e["ac_answer"] = {"n": number(m.group("n")), "speaker": x.get("speaker_id", ""), "text": str(x.get("text")).strip()}
                     break
     for e in events:
+        if e["check"][0] == "attack" and e.get("unasked") and e["asked_by"] not in dm:
+            lo = bisect.bisect_left(starts, e["start"] - 30)   # v2.83: a spell named by the roller just before: a spell attack
+            own = " ".join(str(x.get("text") or "") for x in ordered[lo:] if float(x["start"]) < e["start"] and x.get("speaker_id", "") == e["asked_by"])
+            if _ATTACK_SPELL.search(own) and not _WEAPON_WORD.search(own) and not weapon_cantrip_in(own):
+                e["check"] = ("spell_attack", None)
         hit = _unsaid_hit(e, ordered, starts, dm)
         if hit:   # v2.58: "It does 1d8 plus 2." "That hits." "It drops.": the attack, no number said
             e["check"] = ("attack", None)
@@ -946,6 +964,10 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
     return events
 
 
+# v2.83: spells that are made with an attack roll (said by name), and weapons said by name
+_ATTACK_SPELL = re.compile(r"\b(?:fire\s*bolt|guiding\s*bolt|eldritch\s*blast|ray\s+of\s+(?:frost|sickness|enfeeblement)|chromatic\s*orb|scorching\s*ray|"
+                           r"shocking\s*grasp|chill\s*touch|inflict\s*wounds|witch\s*bolt|produce\s*flame|spell\s+attack|acid\s*arrow|thorn\s*whip)\b", re.I)
+_WEAPON_WORD = re.compile(r"\b(?:sword|dagger|bow|axe|mace|hammer|spear|staff|rapier|scimitar|club|crossbow|sling|javelin|whip|knife)\b", re.I)
 _LEAD = re.compile(r"\b(?:attack|attacks|hit|hits|roll|rolls|rolling|damage|swing|shoot|stab|slash|cast|spell|smit\w*|sneak|d\d{1,2}|dice)\b", re.I)
 # v2.46: a player saying what they attack ("I attack the wolf"): the number they say next is that attack
 _DECLARE = re.compile(r"\b(?:take a swing|swing at|swings? at|attack(?:ing)?|go(?:ing)? for (?:the|him|her|it|them)|shoot(?:ing)?|"
@@ -1119,6 +1141,48 @@ def _unsaid_hit(e, ordered, starts, dm, within=15.0):
     return None
 
 
+_CONFIRM = re.compile(r"\b(?:still\s+hits?|hits?|misses|miss|missed)\b", re.I)
+_CONFIRM_NO = re.compile(r"\b(?:does(?:n'?t| not)|did(?:n'?t| not)|if|would|will|might|can|could|unless|how|what|which)\b", re.I)
+
+
+def _said_totals(text):
+    """v2.83: the numbers a line says as a total: each number said, and "17+5" / "17 plus 5" added up."""
+    out = set()
+    for m in re.finditer(rf"(?<![\w.])(?P<a>{_NUM})(?:\s*(?:\+|plus)\s*(?P<b>{_NUM}))?\b", text, re.I):
+        a = number(m.group("a"))
+        if a is None:
+            continue
+        b = number(m.group("b")) if m.group("b") else None
+        out.add(a + b if b is not None else a)
+    return out
+
+
+_ATTACK_OTHER = re.compile(r"\b(?:attack|attacks|swings? at|shoots?|stabs?|bites?|slash(?:es)?|strikes?)\s+(?!you\b|me\b|us\b)(?:the\s+)?\w+", re.I)
+
+
+def _attack_on_other(ordered, i, t, dm, within=15.0):
+    """v2.83: the DM said a moment ago that a creature attacks someone else ("... is going to try and attack Brom"),
+    and now gives its number ("19 to hit"): a new attack of the DM's, not part of the one before. -> bool."""
+    for s in ordered[max(0, i - 4):i]:
+        if t - float(s["start"]) <= within and s.get("speaker_id", "") in dm and _ATTACK_OTHER.search(str(s.get("text") or "")):
+            return True
+    return False
+
+
+def _dm_confirms(ordered, i, t, dm, total, within=6.0):
+    """v2.83: the DM says this player's lone number back with hit / hits / still hits / misses in the next few seconds
+    ("Ten." ... "Ten, still hit."): the number is the player's attack roll. -> bool."""
+    for s in ordered[i + 1:i + 5]:
+        if float(s["start"]) - t > within:
+            break
+        if s.get("speaker_id", "") not in dm:
+            continue
+        text = str(s.get("text") or "")
+        if _CONFIRM.search(text) and not _CONFIRM_NO.search(text) and total in _said_totals(text):
+            return True
+    return False
+
+
 def _hit_reply(ordered, i, t, dm, within=6.0):
     """v2.58: the speaker id of a player who answers the DM's number with "It hits" / "That meets…" in the next few
     seconds, or ''."""
@@ -1172,9 +1236,35 @@ def _echo_of_taken(ordered, i, t, dm, text, within=10.0):
     return False
 
 
-_HIT_SAID = re.compile(r"\b(?:will|'ll|that'?ll|it'?ll|that|it|does|definitely|yeah,? that)\s+hits?\b|\bthat'?s a hit\b|^\W*(?:it\s+)?hits\W*$", re.I)
+_HIT_SAID = re.compile(r"\b(?:will|'ll|that'?ll|it'?ll|that|it|does|definitely|yeah,? that)\s+hits?\b|\bthat'?s a hit\b|\bstill\s+hits?\b|^\W*(?:it\s+)?hits\W*$", re.I)   # v2.83: "still hit"
 _NOT_HIT = re.compile(r"\b(?:miss(?:es|ed)?|won'?t|doesn'?t|does not|didn'?t|not)\b", re.I)
 ATTACKISH = ("attack", "spell_attack", "unknown")
+
+
+_DM_ANNOUNCE = re.compile(r"\b(?:that'?s|that is|you (?:did|do|deal|dealt)|so that'?s|total of|comes to|makes)\b", re.I)
+
+
+def _damage_owner(event, total, text, t, dm, within=45.0):
+    """v2.83: the DM announces a damage total ("That's 23 points of damage", "you did 23 damage"): whose is it? The
+    player whose numbers said in the last 45 s add up to it ("Nine plus three" 12 and "Eight plus three" 11), or the
+    player whose attack the DM just said hits. '' when neither (the DM's own damage stays the DM's)."""
+    if _TAKEN.search(text) or not _DM_ANNOUNCE.search(text):
+        return ""
+    by = {}
+    for x in event["results"]:
+        if (x["kind"] == "d20" and x.get("total") is not None and x.get("speaker") and x["speaker"] not in dm
+                and t - x["end"] <= within):
+            by.setdefault(x["speaker"], set()).add(x["total"])
+    import itertools
+    for sp, vals in by.items():
+        for n in (2, 3):
+            if any(sum(c) == total for c in itertools.combinations(sorted(vals), n)):
+                return sp
+    hit = event.get("hit_said")
+    if hit is not None and t - hit <= within and not any(x["kind"] == "damage" and x.get("total") is not None
+                                                          and x.get("speaker") not in dm for x in event["results"]):
+        return _roller(event)
+    return ""
 
 
 def _roller(event):

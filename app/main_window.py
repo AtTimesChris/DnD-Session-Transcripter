@@ -2575,6 +2575,7 @@ class MainWindow(QMainWindow):
         self._diarization_last_error = False
         self._diarization_status_text = "Speaker identification started…"
         self._diarizing_run_id = run['id']
+        self._voice_follow = None
         self._run_starting()
         self.diarization_thread = QThread(self)
         # Diarization is a separate stage; the user-selected device is used only after transcription has finished.
@@ -2637,10 +2638,104 @@ class MainWindow(QMainWindow):
             self._diarization_logged_tenth = value
             self.logger.info("Speaker identification: %s", message)
 
+    def _match_voices_after(self, run_id):
+        """v2.83: Match voices by itself after Identify speakers (Audio settings): the lines whose voice is at least 90% sure
+        get that person. Reviewed lines are never changed. -> True when it has started; the queue goes on when it ends."""
+        from . import line_voice as lv
+        from .campaign_settings import settings_for
+        from .voice_match_worker import VoiceMatchWorker
+        try:
+            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            rec = self.db.get_recording(row["recording_id"]) if row else None
+            cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
+            if not rec or not cfg.get("match_voices_after_identify", True):
+                return False
+            segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
+            fresh = lv.give_ids(segments)   # a transcript never opened in the editor
+            own, others, roles, recs = lv.learning_lines(rec["id"], segments, mapping, self.db.reviewed_versions(
+                rec["campaign_id"], run_id, bool(cfg.get("voiceprints_share_across_campaigns", True))))
+            lines = {s["_edit_id"]: (rec["id"], lv.line_key(s)) for s in segments if not s.get("speaker_confirmed") and lv.has_sound(s)}
+            if not lines or not lv.enough(own, others):
+                self.logger.info("Match voices after Identify speakers: skipped for run %s (lines=%d, Reviewed lines to learn from=%d)", run_id, len(lines), len(own) + len(others))
+                return False
+            if fresh:
+                with self.db.conn:
+                    self.db.conn.execute("UPDATE transcript_runs SET segments_json=? WHERE id=?", (json.dumps(segments, ensure_ascii=False), run_id))
+            token = ""
+            try:
+                from .credentials import get_huggingface_token
+                token = get_huggingface_token()
+            except Exception:
+                pass
+            known = {k: lv.unpack(v) for k, v in self.db.line_voices(recs).items()}
+            worker = VoiceMatchWorker(self.config.get("recordings_dir", "recordings"), rec["id"], rec["original_path"], lines, own, others, known, token,
+                                      self.config.get("diarization_device", "cpu"))
+        except Exception:
+            self.logger.exception("Match voices after Identify speakers could not start")
+            return False
+        thread = QThread(self); worker.moveToThread(thread)
+        self._voice_follow_roles = roles; self._diarizing_run_id = run_id
+        bar = QProgressDialog("Comparing each line's voice…", "Stop", 0, 0, self)
+        bar.setWindowTitle("Match voices"); bar.setWindowModality(Qt.NonModal); bar.setMinimumDuration(0)
+        bar.canceled.connect(worker.stop, Qt.DirectConnection)   # at once: the worker's own thread is busy
+        worker.progress.connect(bar.setLabelText)
+        worker.finished.connect(self._voices_after_done); worker.failed.connect(self._voices_after_failed)
+        for signal in (worker.finished, worker.failed):
+            signal.connect(thread.quit); signal.connect(worker.deleteLater)
+        thread.started.connect(worker.run)
+        thread.finished.connect(self.on_diarization_thread_finished); thread.finished.connect(thread.deleteLater)
+        self.diarization_thread, self.diarization_worker, self.diarization_progress = thread, worker, bar   # one audio run at a time, as before
+        thread.start(); bar.show()
+        return True
+
+    def _voices_after_done(self, data):
+        from . import line_voice as lv
+        from .activity_log import result as log_result
+        run_id = self._diarizing_run_id
+        self._close_diarization_progress()
+        try:
+            found = data["found"]
+            if data["new"]:
+                self.db.save_line_voices(data["new"])
+            if any(editor.run["id"] == run_id for editor in self._open_editors):
+                self._notify("Match voices: the transcript was opened meanwhile, so nothing was changed. Use Match voices in the editor."); return
+            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
+            ids, new = lv.speaker_for({who for who, _p in found.values()}, segments, mapping, self._voice_follow_roles)
+            changes = {c["edit_id"]: c["to"] for c in lv.changes(segments, found, ids)}
+            for s in segments:
+                if s.get("_edit_id") in changes and not s.get("speaker_confirmed"):
+                    s["speaker_id"] = changes[s["_edit_id"]]
+            mapping.update({sid: entry for sid, entry in new.items() if sid in set(changes.values())})
+            if changes:
+                self.db.update_transcript_run(run_id, "\n".join(s.get("text", "") for s in segments), json.dumps(segments, ensure_ascii=False),
+                                              json.dumps(mapping, ensure_ascii=False), force_snapshot=True)
+                self._write_run_exports(run_id)
+            self.db.meta_set(f"voice_match|{run_id}", json.dumps(found))
+            unsure = sum(1 for _who, p in found.values() if p < lv.SURE)
+            log_result("Match voices after Identify speakers", f"{len(found)} lines", f"{len(changes)} changed", f"{unsure} unsure", f"{data['seconds']} s")
+            self._notify(f"Match voices: {len(changes)} line(s) given the person their voice fits. {unsure} line(s) fit nobody well: in the editor, Show → "
+                         "“Voice fits nobody well”.")
+            self.refresh_recordings()
+        except Exception:
+            self.logger.exception("Match voices after Identify speakers could not be saved")
+            self._notify("Match voices could not be saved (see the log). The result of Identify speakers is kept.")
+
+    def _voices_after_failed(self, message):
+        self._close_diarization_progress()
+        if "Stopped." in str(message):
+            self._notify("Match voices stopped. The result of Identify speakers is kept."); return
+        self.logger.error("Match voices after Identify speakers failed: %s", message)
+        self._notify("Match voices did not work this time (see the log). The result of Identify speakers is kept.")
+
     def on_diarization_thread_finished(self):
         self._close_diarization_progress()
         self.diarization_thread = None
         self.diarization_worker = None
+        follow, self._voice_follow = getattr(self, "_voice_follow", None), None
+        if follow and not self._diarization_last_error and not getattr(self, "_diarization_cancelled", False) \
+                and not getattr(self, "_close_after_diarize", False) and self._match_voices_after(follow):
+            return   # comes back here when the voices are done
         self._diarizing_run_id = None
         self.refresh_gpu_memory()
         if self._queue_active_task_id:
@@ -2705,6 +2800,7 @@ class MainWindow(QMainWindow):
                     "Open Edit transcript to map speakers to players and tick Reviewed on more clips, then run Identify / re-check speakers again. "
                     "Your reviewed segments are never changed.")
             self._diarization_last_error = False
+            self._voice_follow = run_id   # v2.83
             self._diarization_status_text = "Speaker identification complete · map speakers in transcript editor"
             self.statusBar().showMessage(self._diarization_status_text, 12000)
             self.refresh_recordings()
@@ -2800,6 +2896,7 @@ class MainWindow(QMainWindow):
                               "segments": segments,   # v2.75: speaking time and "to remember" lines
                               "talk_choices": self._talk_choices_for(best["id"]),   # v2.77: Said as, for the talk split
                               "events": self.db.session_events(rec["id"]), "recording_id": rec["id"],   # v2.77
+                              "points": self.db.session_points(rec["id"]),   # v2.83: what happened
                               "quests": self.db.quests(rec["campaign_id"]) if rec["campaign_id"] else [], "titles": by_id})
             # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
             from .obsidian import pending_transcript_renames
@@ -2834,6 +2931,14 @@ class MainWindow(QMainWindow):
                     tally[status] = tally.get(status, 0) + 1
                 message += (f"\n\nSession notes (folder Sessions): {tally.get('created', 0)} new, {tally.get('updated', 0)} brought up to date, "
                             f"{tally.get('unchanged', 0)} unchanged. Only the generated parts are replaced; what you wrote in a note stays.")
+                try:   # v2.83: every session's kept points in one note
+                    from .obsidian import export_story_note
+                    _p, how = export_story_note(campaign, notes, vault, self.config.get("obsidian_folder", "SessionKeeper"), self.logger)
+                    if _p:
+                        message += ("\n\nStory so far: " + {"created": "new note", "updated": "brought up to date",
+                                                             "kept": "left as it is (its markers were removed)"}.get(how, how) + ".")
+                except Exception:
+                    self.logger.exception("Story so far note not written")
                 try:   # v2.82 (N172): one note of the campaign's people and places with the sessions each came up in
                     from .obsidian import export_names_note
                     _p, how = export_names_note(campaign, self.db.campaign_dictionary_entries(self.current_campaign_id), notes, vault,

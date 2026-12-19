@@ -40,6 +40,8 @@ class VoiceMatchWorker(QObject):
     def stop(self):
         self._stop.set()
 
+    cancel = stop   # v2.83: the main window's Stop and closing call it like the speaker identification worker's
+
     def _load(self):
         register_nvidia_dll_dirs()
         os.environ["PYANNOTE_METRICS_ENABLED"] = "0"   # no telemetry, as in diarization.py

@@ -302,18 +302,24 @@ class UnknownSpeakersDialog(QDialog):
 
 class VoiceMatchDialog(QDialog):
     """v2.82 (B1): the lines whose voice says someone else than their speaker now. choose(sure) -> line_voice.changes() for
-    that score. changes() -> {edit_id: (speaker id now, new speaker id)} of the ticked lines shown."""
+    that score. changes() -> {edit_id: (speaker id now, new speaker id)} of the ticked lines shown.
+
+    v2.83: one player at a time (Player list), and the player of any line can be set by hand before it is applied.
+    people: [(player, speaker id)] to choose from. "Apply and stay open" sends apply_now(changes) and lists what is left."""
 
     LEVELS = [("90% sure or more (recommended)", 0.90), ("80% sure or more", 0.80), ("60% sure or more", 0.60)]
+    apply_now = Signal(dict)
 
-    def __init__(self, choose, summary, label, fmt_time, play=None, parent=None):
+    def __init__(self, choose, summary, label, fmt_time, play=None, parent=None, people=()):
         super().__init__(parent)
         self.choose, self.label, self.fmt, self.play = choose, label, fmt_time, play
+        self.people = [(str(n), str(i)) for n, i in people]
+        self.by_hand, self.unticked = {}, set()   # {edit_id: (player, speaker id)}; kept while the lists above change
         self.setWindowTitle("Match voices"); self.resize(1000, 640)
         lay = QVBoxLayout(self)
         tip = QLabel(summary + " Below are the lines that would get another speaker. Untick a line to leave it as it is; Space or a "
                      "double-click plays it. Reviewed lines are never changed, the lines are not ticked Reviewed, and one Ctrl+Z "
-                     "undoes it all. Nothing changes until you press Apply.")
+                     "undoes it all. Nothing changes until you press Apply, and only the lines shown are applied.")
         tip.setWordWrap(True); lay.addWidget(tip)
         top = QHBoxLayout(); top.addWidget(QLabel("Change lines the voice is"))
         self.level = QComboBox()
@@ -322,41 +328,201 @@ class VoiceMatchDialog(QDialog):
         self.level.setToolTip("How sure the voice match must be. On a Reviewed session the lines changed at 90% were right about 9 times in "
                               "10. The lower the score, the more lines are changed and the more of them are wrong.")
         self.level.currentIndexChanged.connect(self._fill)
-        self.count = QLabel(); top.addWidget(self.level); top.addWidget(self.count); top.addStretch(); lay.addLayout(top)
+        self.count = QLabel(); top.addWidget(self.level)
+        top.addWidget(QLabel("Player"))
+        self.player = QComboBox(); self.player.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.player.setToolTip("Show one player's lines only: the ones that would become theirs (→) and the ones that would stop being theirs (←). "
+                               "Apply then changes only the lines shown.")
+        self.player.currentIndexChanged.connect(self._show)
+        top.addWidget(self.player); top.addWidget(self.count); top.addStretch(); lay.addLayout(top)
         self.table = QTableWidget(0, 5); self.table.setHorizontalHeaderLabels(["Time", "Speaker now", "By voice", "Sure", "Line"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         h = self.table.horizontalHeader()
-        for c, width in ((0, 100), (1, 190), (2, 130), (3, 60)):   # fixed start widths: measuring thousands of rows is slow
+        for c, width in ((0, 100), (1, 190), (2, 130), (3, 70)):   # fixed start widths: measuring thousands of rows is slow
             h.resizeSection(c, width)
         h.setSectionResizeMode(4, QHeaderView.Stretch)
         self.table.cellDoubleClicked.connect(lambda r, _c: self._play(r)); lay.addWidget(self.table, 1)
         from PySide6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence("Space"), self.table, activated=lambda: self._play(self.table.currentRow()))
+        give = QHBoxLayout(); give.addWidget(QLabel("Wrong player? Give the selected lines to"))
+        self.give = QComboBox()
+        for name, sid in self.people:
+            self.give.addItem(name, sid)
+        self.give_btn = QPushButton("Set player"); self.give_btn.clicked.connect(self._give)
+        self.give_btn.setToolTip("Changes who the selected lines (Ctrl / Shift-click for several) will be given to when you press Apply.")
+        self.tick_btn, self.untick_btn = QPushButton("Tick selected"), QPushButton("Untick selected")
+        self.tick_btn.clicked.connect(lambda: self._tick(True)); self.untick_btn.clicked.connect(lambda: self._tick(False))
+        for w in (self.give, self.give_btn, self.tick_btn, self.untick_btn):
+            give.addWidget(w)
+        give.addStretch(); lay.addLayout(give)
+        self.give.setEnabled(bool(self.people)); self.give_btn.setEnabled(bool(self.people))
         b = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.apply_btn = b.addButton("Apply to the ticked lines", QDialogButtonBox.AcceptRole)
-        self.apply_btn.clicked.connect(self.accept); b.rejected.connect(self.reject); lay.addWidget(b)
-        self.rows = []
+        self.stay_btn = b.addButton("Apply and stay open", QDialogButtonBox.ActionRole)
+        self.stay_btn.setToolTip("Apply the ticked lines shown, then list what is left: for going through the players one by one.")
+        self.apply_btn.clicked.connect(self.accept); self.stay_btn.clicked.connect(self._apply_stay)
+        b.rejected.connect(self.reject); lay.addWidget(b)
+        self.all_rows, self.rows = [], []
         self._fill()
         _finish(self)
 
     def _fill(self, *_):
-        self.rows = self.choose(self.level.currentData())
+        """The lines at this score, then the Player list with how many lines each has (the chosen player is kept)."""
+        self._keep_ticks()
+        self.all_rows = list(self.choose(self.level.currentData()))
+        chosen = self.player.currentData()
+        self.player.blockSignals(True); self.player.clear()
+        self.player.addItem(f"Everyone ({len(self.all_rows)})", "")
+        names = {c["person"].casefold(): c["person"] for c in self.all_rows}
+        for name, sid in self.people:
+            names.setdefault(name.casefold(), name)
+        for key, name in sorted(names.items()):
+            to, gone = self._of_player(name, "to"), self._of_player(name, "was")
+            if to or gone:
+                self.player.addItem(f"{name} (→ {len(to)}, ← {len(gone)})", name)
+        self.player.setCurrentIndex(max(0, self.player.findData(chosen)) if chosen else 0)
+        self.player.blockSignals(False)
+        self._show()
+
+    def _of_player(self, name, side):
+        if side == "to":
+            return [c for c in self.all_rows if self._target(c)[0].casefold() == name.casefold()]
+        ids = {i for n, i in self.people if n.casefold() == name.casefold()}
+        return [c for c in self.all_rows if c["was"] in ids]
+
+    def _target(self, c):
+        """(player, speaker id) the line will be given to: yours when you set one, else the voice's."""
+        return self.by_hand.get(c["edit_id"], (c["person"], c["to"]))
+
+    def _keep_ticks(self):
+        for r, c in enumerate(self.rows):
+            item = self.table.item(r, 0)
+            if item is not None:
+                (self.unticked.discard if item.checkState() == Qt.Checked else self.unticked.add)(c["edit_id"])
+
+    def _show(self, *_):
+        self._keep_ticks()
+        name = self.player.currentData() or ""
+        ids = {c["edit_id"] for side in ("to", "was") for c in self._of_player(name, side)} if name else None
+        self.rows = [c for c in self.all_rows if ids is None or c["edit_id"] in ids]
         self.table.setRowCount(len(self.rows))
         for r, c in enumerate(self.rows):
             tick = QTableWidgetItem(self.fmt(c["start"])[:8])
-            tick.setFlags(tick.flags() | Qt.ItemIsUserCheckable); tick.setCheckState(Qt.Checked)
+            tick.setFlags(tick.flags() | Qt.ItemIsUserCheckable)
+            tick.setCheckState(Qt.Unchecked if c["edit_id"] in self.unticked else Qt.Checked)
             self.table.setItem(r, 0, tick)
-            for k, v in enumerate((self.label(c["was"]) if c["was"] else "no speaker", c["person"], f"{int(100 * c['score'])}%", c["text"]), 1):
+            mine = c["edit_id"] in self.by_hand
+            for k, v in enumerate((self.label(c["was"]) if c["was"] else "no speaker", self._target(c)[0],
+                                   "you" if mine else f"{int(100 * c['score'])}%", c["text"]), 1):
                 self.table.setItem(r, k, QTableWidgetItem(v))
         self.count.setText(f"{len(self.rows)} line(s)")
-        self.apply_btn.setEnabled(bool(self.rows))
+        self.apply_btn.setEnabled(bool(self.rows)); self.stay_btn.setEnabled(bool(self.rows))
+
+    def _selected(self):
+        return sorted({i.row() for i in self.table.selectedIndexes()})
+
+    def _tick(self, on):
+        for r in self._selected():
+            self.table.item(r, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def _give(self):
+        name, sid = self.give.currentText(), self.give.currentData()
+        picked = self._selected()
+        if not sid or not picked:
+            return
+        for r in picked:
+            c = self.rows[r]
+            if (name, sid) == (c["person"], c["to"]):
+                self.by_hand.pop(c["edit_id"], None)
+            else:
+                self.by_hand[c["edit_id"]] = (name, sid)
+            self.table.item(r, 0).setCheckState(Qt.Checked)
+            self.table.item(r, 2).setText(name)
+            self.table.item(r, 3).setText("you" if c["edit_id"] in self.by_hand else f"{int(100 * c['score'])}%")
+
+    def _apply_stay(self):
+        picked = self.changes()
+        if picked:
+            self.apply_now.emit(picked)
+            self._fill()
 
     def _play(self, r):
         if self.play is not None and 0 <= r < len(self.rows):
             self.play(self.rows[r]["start"], self.rows[r]["end"])
 
     def changes(self):
-        return {c["edit_id"]: (c["was"], c["to"]) for r, c in enumerate(self.rows) if self.table.item(r, 0).checkState() == Qt.Checked}
+        """A line given by hand to the speaker it already has is no change."""
+        return {c["edit_id"]: (c["was"], self._target(c)[1]) for r, c in enumerate(self.rows)
+                if self.table.item(r, 0).checkState() == Qt.Checked and self._target(c)[1] != c["was"]}
+
+
+class MissedSpeechDialog(QDialog):
+    """v2.83 (C5): speech Whisper wrote nothing for, heard again (missed_speech.heard_lines). Tick the lines to add; play and
+    put the words right first. signals: add(list of lines), dropped(list of the lines left), listen_again()."""
+
+    add = Signal(list)
+    dropped = Signal(list)
+    listen_again = Signal()
+
+    def __init__(self, heard, label, fmt_time, play=None, parent=None):
+        super().__init__(parent)
+        self.heard, self.label, self.fmt, self.play = list(heard), label, fmt_time, play
+        self.setWindowTitle("Missed speech"); self.resize(980, 600)
+        lay = QVBoxLayout(self)
+        tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
+                     "about two thirds of the ticked lines were speech that belonged in it; the words are often only partly right. Space or a "
+                     "double-click on the time plays it; double-click the words to change them. Added lines are not ticked Reviewed, and one Ctrl+Z in the editor takes them out.")
+        tip.setWordWrap(True); lay.addWidget(tip)
+        self.table = QTableWidget(0, 3); self.table.setHorizontalHeaderLabels(["Time", "Speaker (by voice group)", "Heard"])
+        h = self.table.horizontalHeader(); h.resizeSection(0, 110); h.resizeSection(1, 190); h.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows); self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table.cellDoubleClicked.connect(lambda r, c: self._play(r) if c < 2 else None); lay.addWidget(self.table, 1)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence("Space"), self.table, activated=lambda: self._play(self.table.currentRow()), context=Qt.WidgetShortcut)
+        row = QHBoxLayout()
+        for text, tooltip, fn in (("Add the ticked lines", "Put them in the transcript at their times.", self._add),
+                                  ("Not needed", "Take the selected lines off this list.", self._drop),
+                                  ("▶ Play (Space)", "Play the selected stretch.", lambda: self._play(self.table.currentRow())),
+                                  ("Listen again…", "Run Whisper on the stretches that still have no line.", self.listen_again.emit)):
+            b = QPushButton(text); b.setToolTip(tooltip); b.setAutoDefault(False); b.clicked.connect(lambda _=False, f=fn: f()); row.addWidget(b)
+        self.count = QLabel(); row.addWidget(self.count); row.addStretch()
+        close = QPushButton("Close"); close.setAutoDefault(False); close.clicked.connect(self.close); row.addWidget(close); lay.addLayout(row)
+        self._fill(); _finish(self)
+
+    def _fill(self):
+        self.table.setRowCount(len(self.heard))
+        for r, x in enumerate(self.heard):
+            t = QTableWidgetItem(self.fmt(x["start"])[:8]); t.setFlags((t.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEditable)
+            t.setCheckState(Qt.Unchecked if x.get("little") else Qt.Checked); self.table.setItem(r, 0, t)
+            who = QTableWidgetItem(self.label(x["group"]) if x["group"] else "no speaker"); who.setFlags(who.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(r, 1, who); self.table.setItem(r, 2, QTableWidgetItem(x["text"]))
+        self.count.setText(f"{len(self.heard)} stretch(es)")
+
+    def _rows(self):
+        """The list with the words as they read now; changed words lose Whisper's word list (its times no longer fit)."""
+        out = []
+        for r, x in enumerate(self.heard):
+            text = " ".join(self.table.item(r, 2).text().split())
+            out.append(dict(x, text=text, words=x.get("words") if text == x["text"] else [], little=self.table.item(r, 0).checkState() != Qt.Checked))
+        return out
+
+    def _add(self):
+        rows = self._rows()
+        chosen = [x for x in rows if not x["little"] and x["text"]]
+        if chosen:
+            self.heard = [x for x in rows if x not in chosen]; self._fill()
+            self.add.emit(chosen); self.dropped.emit(self.heard)
+
+    def _drop(self):
+        gone = {i.row() for i in self.table.selectedIndexes()}
+        if gone:
+            self.heard = [x for r, x in enumerate(self._rows()) if r not in gone]; self._fill(); self.dropped.emit(self.heard)
+
+    def _play(self, r):
+        if self.play is not None and 0 <= r < len(self.heard):
+            self.play(max(0.0, self.heard[r]["start"] - 0.5), self.heard[r]["end"] + 0.5)
 
 
 class SessionTimeline(QWidget):

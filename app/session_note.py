@@ -20,7 +20,7 @@ from .roll_finder import combat_log, session_stats
 from .death_saves import death_saves, line as death_line
 from .talk_time import by_person, minutes_text, share_text, to_remember
 
-SECTIONS = [("party", "Party"), ("carried", "From last time"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
+SECTIONS = [("party", "Party"), ("carried", "From last time"), ("points", "What happened"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
             ("achievements", "Achievements"), ("combat", "Combat"), ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
 _BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
 _STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
@@ -131,7 +131,7 @@ def character_of(speaker_map, characters=None):
 
 
 def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
-                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None, carried=None):
+                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None, carried=None, points=None):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
     from .events import events_markdown, quests_markdown
     rows = list(roll_rows or ())
@@ -139,6 +139,8 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
     # v2.77: events (stretches you titled) and quests
     out["events"] = events_markdown(list(events or ()), list(quotes or ()), rows) or \
         "_No events marked yet (editor: select lines → ⋯ More → Events…)._"
+    from .session_points import points_markdown   # v2.83
+    out["points"] = points_markdown(points, events) or "_No points kept yet (editor: ⋯ More → What happened…)._"
     out["quests"] = quests_markdown(list(quests or ()), recording_id, titles) or "_No quests yet (editor: ⋯ More → Quests…)._"
     party = party_lines(speaker_map, talk_shares(segments, speaker_map) if segments else None)
     if segments and party:

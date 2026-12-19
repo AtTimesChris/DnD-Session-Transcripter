@@ -45,6 +45,37 @@ def reviewed_lines(segments, speaker_map):
     return out
 
 
+def give_ids(segments):
+    """Lines of a transcript never opened in the editor have no id yet: give them one, as the editor does. -> how many."""
+    import uuid
+    n = 0
+    for s in segments:
+        if not s.get("_edit_id"):
+            s["_edit_id"] = str(uuid.uuid4()); n += 1
+    return n
+
+
+def learning_lines(recording, segments, speaker_map, versions):
+    """What to learn the voices from: (own, others, roles, recordings). versions: [(recording, segments, speaker map)] of
+    other Reviewed versions (Database.reviewed_versions). Someone from another session is only looked for when they are in
+    this mapping, or are a player or the DM there."""
+    own = [((recording, k), who) for k, who in reviewed_lines(segments, speaker_map)]
+    others, roles, recordings = [], {}, {recording}
+    for other, segs, smap in versions:
+        others += [((other, k), who) for k, who in reviewed_lines(segs, smap)]
+        recordings.add(other)
+        for sid, m in smap.items():
+            if person(smap, sid):
+                roles.setdefault(person(smap, sid).casefold(), m.get("role") or "Player")
+    here = {person(speaker_map, k).casefold() for k in speaker_map}
+    others = [x for x in others if x[1].casefold() in here or roles.get(x[1].casefold()) in ("Player", "DM")]
+    return own, others, roles, recordings
+
+
+def enough(own, others):
+    return len({who.casefold() for _k, who in list(own) + list(others)}) >= LEAST_PEOPLE
+
+
 def fingerprint(exact, wide):
     """One vector from a line's two fingerprints (its own sound, and with a quarter second more each side)."""
     parts = []

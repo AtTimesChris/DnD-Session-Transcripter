@@ -292,8 +292,9 @@ class TranscriptionWorker(QObject):
                 try: del model
                 except Exception: pass
                 import gc; gc.collect()
-                import torch
-                if torch.cuda.is_available():
+                import sys
+                torch = sys.modules.get("torch")   # v2.83: as in range_transcribe: only when something loaded it
+                if torch is not None and torch.cuda.is_available():
                     try: torch.cuda.synchronize()
                     except Exception: pass
                     torch.cuda.empty_cache()

@@ -266,8 +266,9 @@ class RangeTranscriptionWorker(QObject):
             try:
                 del model
                 import gc; gc.collect()
-                import torch
-                if torch.cuda.is_available():
+                import sys
+                torch = sys.modules.get("torch")   # v2.83: Whisper does not use torch: loading it here only to clear its memory took seconds
+                if torch is not None and torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception:
                 pass

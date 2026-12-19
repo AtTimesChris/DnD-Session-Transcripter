@@ -1141,6 +1141,20 @@ class Database:
         """{term: ticked} of one book (v2.46: kept when its names are found again)."""
         return {r[0]: bool(r[1]) for r in self.conn.execute("SELECT term, approved_for_whisper FROM reference_terms WHERE source_id=?", (source_id,))}
 
+    def roles_of_players(self, exclude_run_id=""):
+        """v2.83: {player casefolded: role} from every speaker mapping: the role each player has most often (Unknown left out)."""
+        counts = {}
+        for r in self.conn.execute("SELECT speaker_map_json FROM transcript_runs WHERE id<>?", (exclude_run_id,)):
+            try:
+                mapping = json.loads(r[0] or "{}")
+            except ValueError:
+                continue
+            for m in mapping.values():
+                who, role = (str(m.get("player") or "").strip().casefold(), str(m.get("role") or "")) if isinstance(m, dict) else ("", "")
+                if who and role not in ("", "Unknown"):
+                    counts.setdefault(who, {}).setdefault(role, 0); counts[who][role] += 1
+        return {who: max(sorted(c), key=c.get) for who, c in counts.items()}
+
     def line_voices(self, recording_ids):
         """v2.82: {(recording id, (start ms, end ms)): fingerprint bytes} kept for these recordings."""
         out = {}

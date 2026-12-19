@@ -211,6 +211,7 @@ class TranscriptEditor(QDialog):
         separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
         QTimer.singleShot(400,self._note_old_lines)   # v2.63
+        QTimer.singleShot(1200,self,self._note_missing_roles)   # v2.83
         QTimer.singleShot(600,self._restore_listening)   # v2.64: the listening choice you used last
         for keys,slot in (("Ctrl+Shift+A","ask"),("Ctrl+Shift+R","roll"),("Ctrl+Shift+D","damage"),("Ctrl+Shift+T","target"),("Ctrl+Shift+O","result")):
             QShortcut(QKeySequence(keys),self,activated=lambda slot=slot: self._to_roll_slot(slot))   # v2.64: line → the open Add roll window
@@ -845,7 +846,7 @@ class TranscriptEditor(QDialog):
         actions.setRowStretch(2,1)
         actions_panel=QWidget(); actions_panel.setLayout(actions)
         mapping_inner=QWidget()
-        ml=QVBoxLayout(mapping_inner); ml.setContentsMargins(4,0,4,4); ml.addWidget(QLabel("Map the physical speaker to a player or DM. Character is optional; the DM remains one speaker regardless of NPC voices."))
+        ml=QVBoxLayout(mapping_inner); ml.setContentsMargins(4,0,4,4); ml.addWidget(self._roles_button()); ml.addWidget(QLabel("Map the physical speaker to a player or DM. Character is optional; the DM remains one speaker regardless of NPC voices."))
         self.mapping_table=QTableWidget(0,6); self.mapping_table.setHorizontalHeaderLabels(["Speaker ID","Role","Player / person","Player nicknames","Character (optional)","Include in notes"])
         self.mapping_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents); self.mapping_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Interactive); self.mapping_table.horizontalHeader().setSectionResizeMode(4,QHeaderView.Interactive); self.mapping_table.setColumnWidth(3,150); self.mapping_table.setColumnWidth(4,150)
         ml.addWidget(self.mapping_table)
@@ -3015,6 +3016,42 @@ class TranscriptEditor(QDialog):
                          session=str(self.run.get("recording_name") or ""),parent=self)
         win.setAttribute(Qt.WA_DeleteOnClose,True); self._events_win=win; win.show()
         return win
+
+    def _roles_button(self):
+        self.roles_btn=QPushButton("Fill roles from other sessions"); self.roles_btn.hide()   # v2.83: shown when there is something to fill
+        self.roles_btn.setToolTip("Sets the role of players who are named here with the role Unknown, as they are in your other sessions. Without a DM the roll finder "
+                                  "takes the DM's rolls for a player's, and What happened cannot tell the story from the talk.")
+        self.roles_btn.clicked.connect(lambda _=False: self.fill_roles()); return self.roles_btn
+
+    def _missing_roles(self):
+        """{table row: role} of the speakers with a player but no role, whose role other sessions know."""
+        if self.name_db is None or not hasattr(self.name_db,"roles_of_players"): return {}
+        known=self.name_db.roles_of_players(self.run.get("id","")); out={}
+        for r in range(self.mapping_table.rowCount()):
+            role=self.mapping_table.cellWidget(r,1); name=self.mapping_table.item(r,2)
+            if role is not None and name is not None and role.currentText() in ("","Unknown") and known.get(name.text().strip().casefold()):
+                out[r]=known[name.text().strip().casefold()]
+        return out
+
+    def _note_missing_roles(self):
+        """v2.83: said once when the transcript opens; nothing is set by itself."""
+        try: missing=self._missing_roles()
+        except Exception:
+            if self.logger: self.logger.debug("Missing roles not worked out",exc_info=True)
+            return
+        self.roles_btn.setVisible(bool(missing))
+        if missing:
+            said=", ".join(dict.fromkeys(f"{self.mapping_table.item(r,2).text().strip()}: {role}" for r,role in missing.items()))
+            self._notify(f"Speaker mapping: {len(missing)} speaker(s) have a player but no role. In your other sessions they are {said}. "
+                         "“Fill roles from other sessions” in the Speaker-to-player mapping sets them.")
+
+    def fill_roles(self):
+        missing=self._missing_roles()
+        for r,role in missing.items(): self.mapping_table.cellWidget(r,1).setCurrentText(role)
+        self.roles_btn.hide()
+        if missing:
+            self.history.addItem(f"Roles filled from other sessions: {len(missing)}"); self._schedule_draft_save()
+            self._notify(f"{len(missing)} role(s) set.")
 
     def _points_data(self):
         """v2.83: what the What happened window works from, read from the editor as it is now."""

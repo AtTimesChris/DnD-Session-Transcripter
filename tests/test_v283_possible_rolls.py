@@ -28,6 +28,7 @@ def test_what_kind_a_point_tells_of():
     assert told_kind("Brom hits the wolf with 18 for 9 damage.", 9) == "Damage" and told_kind("Brom hits the wolf with 18 for 9 damage.", 18) == "Attack roll"
     assert told_kind("Lyra rolls 14 on Sleight of Hand and 20 on Stealth.", 20) == "Stealth check" and told_kind("Lyra rolls 14 on Sleight of Hand.", 14) == "Sleight of Hand check"
     assert told_kind("Brom fails a Dexterity save with 6.", 6) == "Dexterity save" and told_kind("Lyra heals Brom for 11.", 11) == "Healing" and told_kind("A die shows 4.", 4) == ""
+    assert told_kind("Brom deals 5 damage, 12 to hit.", 12) == "Attack roll" and told_kind("The damage is 12.", 12) == "Damage"
 
 
 def test_a_roll_given_to_someone_else_in_the_points():

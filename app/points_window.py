@@ -86,7 +86,7 @@ class PointsDialog(QDialog):
         self.play, self.go_to_time, self.session, self.busy = play, go_to_time, session, busy
         self.campaign_id = campaign_id
         self.points, self.rows, self._filling, self._thread, self._packed = [], [], False, None, None
-        self._known, self._party, self._words, self._doubts = [], [], set(), {}
+        self._known, self._party, self._words, self._doubts, self.replaced = [], [], set(), {}, 0
         self.setWindowTitle("What happened" + (f": {session}" if session else "")); self.resize(1150, 700)
         lay = QVBoxLayout(self)
         intro = QLabel("The session as points in order. Keep (K) the right ones, put a point right by double-clicking its time, kind, person or "

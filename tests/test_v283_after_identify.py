@@ -128,6 +128,8 @@ def test_missed_speech_is_listened_for_and_kept(window, app, ear, monkeypatch): 
     heard = json.loads(db.meta_get(f"missed_speech|{run_id}"))
     assert [(h["text"], h["group"]) for h in heard] == [("left door", "S1")] and db.meta_get(f"voice_match|{run_id}")
     assert len(json.loads(db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run_id,)).fetchone()[0])) == lines   # nothing added
+    db.meta_set(f"missed_speech|{run_id}", "[]"); w._voice_follow = (run_id, ("_missed_after",)); w.on_diarization_thread_finished()
+    assert w.diarization_thread is None and db.meta_get(f"missed_speech|{run_id}") == "[]"   # what you took off the list does not come back
     assert w._voice_follow is None
 
 

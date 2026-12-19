@@ -114,7 +114,7 @@ def who_in_points(points, t, numbers, me, party, near=75.0):
 
 def told_kind(told, n):
     """What roll a point tells of, as an Add roll type name: "14 damage" -> Damage, "18 on Persuasion" -> Persuasion check."""
-    if re.search(rf"\b{n}\b(?:\s+(?:points? of\s+)?\w+)?\s+damage\b|\bdamage\D{{0,12}}\b{n}\b", told, re.I):
+    if re.search(rf"\b{n}\b(?:\s+(?:points? of\s+)?\w+)?\s+damage\b|\bdamage(?:\s+(?:of|is|was|for|totals?))*\s*:?\s*{n}\b", told, re.I):
         return "Damage"
     if re.search(rf"\bheal\w*\b.{{0,40}}\b{n}\b", told, re.I):
         return "Healing"

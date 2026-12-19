@@ -773,12 +773,12 @@ class MainWindow(QMainWindow):
         if paths: self._import_paths(paths)
 
     def _import_paths(self, paths):
-        added, duplicates, errors = 0, 0, []
+        added, duplicates, errors, new = 0, 0, [], []
         for path in paths:
             try:
                 ok, _ = self.db.add_recording(self.current_campaign_id, path)
                 if ok:
-                    added += 1
+                    added += 1; new.append(path)
                     self.logger.info("Imported recording: %s", path)
                 else:
                     duplicates += 1
@@ -792,6 +792,34 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Import", f"Imported: {added}\nAlready imported: {duplicates}\n\nErrors:\n" + "\n".join(errors[:10]))
         else:
             self._notify(f"Imported {added} recording(s)." + (f" {duplicates} already imported." if duplicates else ""))
+        if new:
+            self._check_new_recordings(new)
+
+    def _check_new_recordings(self, paths):
+        """v2.83 (N157): a few seconds of listening to each new recording: damaged, silent, very quiet, cut off at the top or
+        one-sided is said at once, not after an hour of transcribing. Nothing is refused or changed."""
+        from .activity_log import result as log_result
+        from .background import run_blocking_in_thread
+        from .media import ffmpeg_executable
+        from .recording_health import faults, measure
+        exe = ffmpeg_executable()
+        if not exe:
+            return
+        def check():
+            out = []
+            for path in paths:
+                try:
+                    out.append((Path(path).name, faults(measure(path, exe))))
+                except Exception as exc:   # a check that fails says nothing about the recording
+                    out.append((Path(path).name, [])); self.logger.info("Recording check skipped | %s", exc)
+            return out
+        try:
+            found = [(name, f) for name, f in run_blocking_in_thread(check, parent=self, label="Checking the recording…") if f]
+        except Exception:
+            self.logger.exception("Recording check failed"); return
+        log_result("Recording check", f"{len(paths)} checked", f"{len(found)} with a fault")
+        if found:
+            self._notify("⚠ Check before transcribing. " + " ".join(f"{name}: {'; '.join(f)}." for name, f in found))
 
     # ---- columns start fitted to their text; dragging a header edge keeps that width from then on
     def _setup_resizable_columns(self, table, key):
@@ -2800,6 +2828,8 @@ class MainWindow(QMainWindow):
             cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
             if not rec or not cfg.get("missed_speech_after_identify", True):
                 return False
+            if self.db.meta_get(f"missed_speech|{run_id}"):
+                return False   # listened to before: the stretches you took off that list must not come back (Listen again… does it by hand)
             segments = json.loads(row["segments_json"] or "[]")
             found = ms.not_heard_yet(ms.spans(self.db.diarization_turns(run_id), segments), segments)
             if not found:

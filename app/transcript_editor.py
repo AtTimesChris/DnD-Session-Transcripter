@@ -411,7 +411,8 @@ class TranscriptEditor(QDialog):
             from .credentials import get_huggingface_token
             token=get_huggingface_token()
         except Exception: pass   # the model is on this PC after the first Identify speakers: no token needed then
-        worker=VoiceMatchWorker(cfg.get("recordings_dir","recordings"),rec,self.audio_path,lines,own,others,known,token,cfg.get("diarization_device","cpu"))
+        worker=VoiceMatchWorker(cfg.get("recordings_dir","recordings"),rec,self.audio_path,lines,own,others,known,token,cfg.get("diarization_device","cpu"),
+                                overlaps=self.name_db.overlaps(rec))
         thread=QThread(self); worker.moveToThread(thread)
         progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
@@ -437,6 +438,7 @@ class TranscriptEditor(QDialog):
         self._range_stop_ui()
         req=self._voice_request; found=data["found"]
         if data["new"]: self.name_db.save_line_voices(data["new"])
+        if data.get("overlaps") is not None: self.name_db.save_overlaps(self.run["recording_id"],data["overlaps"])
         if not found:
             self._notify("There are too few Reviewed lines to learn the voices from: mark at least 5 lines of two or more people Reviewed."); return
         self.name_db.meta_set(f"voice_match|{self.run['id']}",json.dumps(found))
@@ -643,6 +645,11 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.setItemData(self.speaker_filter.findData("voice"),
             "After Match voices…: lines not yet Reviewed whose voice was less than 90% like anyone's. Most wrong speakers "
             "left are among these, often very short lines or two people at once.", Qt.ToolTipRole)
+        self.speaker_filter.addItem("⇄ Talked over (two people at once)", "over")   # v2.83 (N12)
+        self.speaker_filter.setItemData(self.speaker_filter.findData("over"),
+            "Lines not yet Reviewed where two people talk at once for about a third of the line or more. On your Reviewed sessions the words "
+            "were wrong here about half as often again as elsewhere, and the speaker nearly twice as often. Known after "
+            "Identify speakers or Match voices…. Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
         for kind,label in (("character","🎭 Said in character"),("npc","🗨 The DM as an NPC"),("narration","📜 The DM describing"),("table","🎲 About the game"),
                            ("chat","😂 Joking / off topic")):   # v2.77 (N23), v2.79 chat
             self.speaker_filter.addItem(label,f"talk:{kind}")
@@ -3729,6 +3736,10 @@ class TranscriptEditor(QDialog):
         talk_choices,dm_ids=(self._talk_choices(),self._dm_ids()) if str(mode).startswith("talk:") else ({},set())
         voices=self._voice_found() if mode=="voice" else {}
         checks=set()
+        over=None
+        if mode=="over":   # v2.83 (N12)
+            over=self.name_db.overlaps(self.run["recording_id"]) if hasattr(self.name_db,"overlaps") else None
+            if over is None: self._notify("Where people talk over each other is not known for this recording yet: use Match voices… once. It listens for it first; you can close its window without changing a line.")
         if str(mode).startswith("check:"):   # v2.83: the words live in self.segments; the ticks are the editor's as they are now
             from .doubt import check_order
             now={}
@@ -3765,6 +3776,10 @@ class TranscriptEditor(QDialog):
             elif mode=="voice":   # v2.82 (B1)
                 from .line_voice import is_unsure
                 visible=is_unsure(self._row_segment(row),voices)
+            elif mode=="over":
+                from .crosstalk import MOSTLY,share
+                seg=self._row_segment(row)
+                visible=not seg["speaker_confirmed"] and share(over,seg["start"],seg["end"])>MOSTLY
             elif mode=="short":
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and seg["end"]-seg["start"]<SHORT_LINE_SECONDS

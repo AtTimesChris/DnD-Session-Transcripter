@@ -17,6 +17,7 @@ LEAST_LINES = 5      # Reviewed lines a person needs before anyone can be recogn
 LEAST_PEOPLE = 2
 OWN_WEIGHT = 3.0     # a Reviewed line of this session counts as three from another one (same room, same microphone)
 SOFTEN = 2.0         # see recognise()
+SOFTEN_OVER = 3.0    # where people talk over each other: "90%" was right 90 times in 100 there, with this 96
 SHORTEST = 0.05      # seconds: shorter lines have no sound to speak of
 
 
@@ -97,9 +98,10 @@ def unpack(blob):
     return np.frombuffer(blob, dtype="<f2").astype(np.float32)
 
 
-def recognise(vectors, own, others, lines):
+def recognise(vectors, own, others, lines, overlaps=None):
     """vectors: {(recording, key): vector}. own / others: [((recording, key), person)], the Reviewed lines of this session
-    and of other versions. lines: {edit_id: (recording, key)} to name. -> {edit_id: (person, score 0 to 1)}, {} when there
+    and of other versions. lines: {edit_id: (recording, key)} to name; overlaps: where two people talk at once in this
+    recording (crosstalk.tidy), when that is known. -> {edit_id: (person, score 0 to 1)}, {} when there
     is not enough to learn from."""
     rows = [(vectors[k], who.casefold(), w) for group, w in ((own, OWN_WEIGHT), (others, 1.0)) for k, who in group if k in vectors]
     count, spelled = {}, {}
@@ -118,9 +120,16 @@ def recognise(vectors, own, others, lines):
     rows = [r for r in rows for _n in range(max(1, round(r[2])))]
     model = LinearDiscriminantAnalysis(solver="lsqr", shrinkage=0.3)
     model.fit(np.array([r[0] for r in rows]), [r[1] for r in rows])
-    p = np.log(model.predict_proba(np.array([v for _e, v in todo])) + 1e-12) / SOFTEN
+    from . import crosstalk
+    places = [(lines[e][1][0] / 1000, lines[e][1][1] / 1000) for e, _v in todo]
+    soft = np.array([SOFTEN_OVER if crosstalk.share(overlaps, a, b) > crosstalk.MOSTLY else SOFTEN for a, b in places])[:, None]
+    p = np.log(model.predict_proba(np.array([v for _e, v in todo])) + 1e-12) / soft
     p = np.exp(p - p.max(axis=1, keepdims=True))
     p /= p.sum(axis=1, keepdims=True)
+    column = {str(who): i for i, who in enumerate(model.classes_)}
+    here = {lines[e][0] for e, _v in todo}
+    p = crosstalk.not_the_same(p, places, [((k[1][0] / 1000, k[1][1] / 1000), column[who.casefold()]) for k, who in own
+                                          if k[0] in here and who.casefold() in column])
     best = p.argmax(axis=1)
     return {eid: (spelled[str(model.classes_[b])], float(row[b])) for (eid, _v), b, row in zip(todo, best, p)}
 

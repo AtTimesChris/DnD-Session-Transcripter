@@ -16,7 +16,7 @@ Speaker identification also needs a free Hugging Face account: accept the terms 
 
 ## v2.83 (current)
 
-What happened: each session as points in order with who did what, which you keep, put right or dismiss; kept points go into the Obsidian session note and a "Story so far" note. Points come from the transcript, from an AI's answer you load from a file, or from a small language model running on the same PC (optional). Match voices can go through one player at a time and runs by itself after speaker identification. Missed speech finds talk the transcript has no line for. New filters list the lines whose words are most likely wrong first.
+What happened: each session as points in order with who did what, which you keep, put right or dismiss; kept points go into the Obsidian session note and a "Story so far" note. Points come from the transcript, from an AI's answer you load from a file, or from a small language model running on the same PC (optional). Match voices can go through one player at a time and runs by itself after speaker identification. Missed speech finds talk the transcript has no line for. New filters list the lines whose words are most likely wrong first, and the lines where people talk over each other.
 
 ## v2.82
 

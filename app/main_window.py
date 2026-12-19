@@ -2820,7 +2820,7 @@ class MainWindow(QMainWindow):
                 pass
             known = {k: lv.unpack(v) for k, v in self.db.line_voices(recs).items()}
             worker = VoiceMatchWorker(self.config.get("recordings_dir", "recordings"), rec["id"], rec["original_path"], lines, own, others, known, token,
-                                      self.config.get("diarization_device", "cpu"))
+                                      self.config.get("diarization_device", "cpu"), overlaps=self.db.overlaps(rec["id"]))
         except Exception:
             self.logger.exception("Match voices after Identify speakers could not start")
             return False
@@ -2902,6 +2902,9 @@ class MainWindow(QMainWindow):
             found = data["found"]
             if data["new"]:
                 self.db.save_line_voices(data["new"])
+            rec = self.db.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            if rec:
+                self.db.save_overlaps(rec[0], data.get("overlaps"))
             if any(editor.run["id"] == run_id for editor in self._open_editors):
                 self._notify("Match voices: the transcript was opened meanwhile, so nothing was changed. Use Match voices in the editor."); return
             row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
@@ -2967,8 +2970,22 @@ class MainWindow(QMainWindow):
             if lines and (have < 0.8 * len(lines) or not lv.enough(own, others)):
                 left.append(f"{title} (use Match voices in its editor once)"); continue
             if lines:
-                work.append((title, run["id"], segments, mapping, roles, known, own, others, lines, as_read))
-        found = run_blocking_in_thread(lambda: [lv.recognise(w[5], w[6], w[7], w[8]) for w in work], parent=self, label="Comparing the voices…") if work else []
+                work.append((title, run["id"], segments, mapping, roles, known, own, others, lines, as_read, rec["id"], self.db.overlaps(rec["id"])))
+        unheard = [w[10] for w in work if w[11] is None]
+        if unheard:   # once per recording: Match voices is more careful where people talk over each other
+            from .voice_match_worker import talk_over_in
+            token = ""
+            try:
+                from .credentials import get_huggingface_token
+                token = get_huggingface_token()
+            except Exception:
+                pass
+            heard = run_blocking_in_thread(lambda: talk_over_in(self.config.get("recordings_dir", "recordings"), unheard, token, self.config.get("diarization_device", "cpu")),
+                                           parent=self, label=f"Listening once for people talking over each other ({len(unheard)} recording(s), about 10 s each)…")
+            for rec_id, spans in heard.items():
+                self.db.save_overlaps(rec_id, spans)
+            work = [w[:11] + (heard.get(w[10], w[11]),) for w in work]
+        found = run_blocking_in_thread(lambda: [lv.recognise(w[5], w[6], w[7], w[8], w[11]) for w in work], parent=self, label="Comparing the voices…") if work else []
         todo, counts = [], []
         for w, f in zip(work, found):
             ids, _new = lv.speaker_for({who for who, _p in f.values()}, w[2], w[3], w[4])
@@ -3052,6 +3069,10 @@ class MainWindow(QMainWindow):
             if result.get('labelled_turns'):
                 try: self.db.save_diarization_turns(run_id, result['labelled_turns'])
                 except Exception: self.logger.exception("Could not save speaker turns for run %s", run_id)
+            if result.get('overlaps') is not None:   # v2.83: where two people talk at once
+                from .crosstalk import tidy
+                try: self.db.save_overlaps(row['recording_id'], tidy(result['overlaps']))
+                except Exception: self.logger.exception("Could not save where people talk over each other for run %s", run_id)
             basis = result.get('voice_basis') or {}
             if basis.get('centroids'):
                 try: self.db.save_voice_basis(run_id, basis.get('turns') or [], basis['centroids'])

@@ -215,6 +215,7 @@ class DiarizationWorker(QObject):
                 "speaker_map_updates": map_updates,
                 "voiceprints": voiceprints_to_save(report, centroids, merged_map),
                 "has_embeddings": bool(centroids),
+                "overlaps": [(float(s.start), float(s.end)) for s in regular_annotation.get_overlap()] if hasattr(regular_annotation, "get_overlap") else None,   # v2.83: two at once
                 # v2.65: kept so voiceprints can be saved again from the lines you mark Reviewed later (no new run)
                 "voice_basis": {"turns": alignment_turns, "centroids": centroids},
             }, ensure_ascii=False)

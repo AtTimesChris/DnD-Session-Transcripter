@@ -249,6 +249,12 @@ CREATE TABLE IF NOT EXISTS line_voices (
     PRIMARY KEY(recording_id, start_ms, end_ms)
 );
 
+-- v2.83: where two people talk at once in a recording (crosstalk), from speaker identification: [[start, end], ...] in seconds
+CREATE TABLE IF NOT EXISTS recording_overlaps (
+    recording_id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+    spans_json TEXT NOT NULL
+);
+
 -- v2.34: a dated summary of a D&D Beyond character per refresh (level, HP, AC estimate, spells, items),
 -- so session notes can use the sheet as it was and changes between refreshes can be shown.
 CREATE TABLE IF NOT EXISTS character_snapshots (
@@ -1162,6 +1168,17 @@ class Database:
             for r in self.conn.execute("SELECT start_ms, end_ms, vector FROM line_voices WHERE recording_id=?", (rec,)):
                 out[(rec, (r[0], r[1]))] = r[2]
         return out
+
+    def overlaps(self, recording_id):
+        """v2.83: [(start, end)] where two people talk at once, or None when this recording was not listened to for it yet."""
+        row = self.conn.execute("SELECT spans_json FROM recording_overlaps WHERE recording_id=?", (recording_id,)).fetchone()
+        return [tuple(x) for x in json.loads(row[0])] if row else None
+
+    def save_overlaps(self, recording_id, spans):
+        if spans is not None:
+            with self.conn:
+                self.conn.execute("INSERT OR REPLACE INTO recording_overlaps(recording_id,spans_json) VALUES(?,?)",
+                                  (recording_id, json.dumps([list(x) for x in spans])))
 
     def save_line_voices(self, voices):
         with self.conn:

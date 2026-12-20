@@ -464,6 +464,7 @@ class MissedSpeechDialog(QDialog):
     add = Signal(list)
     dropped = Signal(list)
     listen_again = Signal()
+    second_voices = Signal()
 
     def __init__(self, heard, label, fmt_time, play=None, parent=None):
         super().__init__(parent)
@@ -472,7 +473,9 @@ class MissedSpeechDialog(QDialog):
         lay = QVBoxLayout(self)
         tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
                      "about two thirds of the ticked lines were speech that belonged in it; the words are often only partly right. Space or a "
-                     "double-click on the time plays it; double-click the words to change them. Added lines are not ticked Reviewed, and one Ctrl+Z in the editor takes them out.")
+                     "double-click on the time plays it; double-click the words to change them. Added lines are not ticked Reviewed, and one Ctrl+Z in the editor takes them out."
+                     + ("\n⇄ = said while someone else was talking, heard by a second model (DiCoW). About 4 in 10 belong in the transcript, so they are not ticked: "
+                        "play them first. It writes no capitals or punctuation." if any(h.get("over") for h in heard) else ""))
         tip.setWordWrap(True); lay.addWidget(tip)
         self.table = QTableWidget(0, 3); self.table.setHorizontalHeaderLabels(["Time", "Speaker (by voice group)", "Heard"])
         h = self.table.horizontalHeader(); h.resizeSection(0, 110); h.resizeSection(1, 190); h.setSectionResizeMode(2, QHeaderView.Stretch)
@@ -485,7 +488,8 @@ class MissedSpeechDialog(QDialog):
         for text, tooltip, fn in (("Add the ticked lines", "Put them in the transcript at their times.", self._add),
                                   ("Not needed", "Take the selected lines off this list.", self._drop),
                                   ("▶ Play (Space)", "Play the selected stretch.", lambda: self._play(self.table.currentRow())),
-                                  ("Listen again…", "Run Whisper on the stretches that still have no line.", self.listen_again.emit)):
+                                  ("Listen again…", "Run Whisper on the stretches that still have no line.", self.listen_again.emit),
+                                  ("⇄ Second voices…", "Listen for what someone said while another person was talking (DiCoW).", self.second_voices.emit)):
             b = QPushButton(text); b.setToolTip(tooltip); b.setAutoDefault(False); b.clicked.connect(lambda _=False, f=fn: f()); row.addWidget(b)
         self.count = QLabel(); row.addWidget(self.count); row.addStretch()
         close = QPushButton("Close"); close.setAutoDefault(False); close.clicked.connect(self.close); row.addWidget(close); lay.addLayout(row)
@@ -496,7 +500,7 @@ class MissedSpeechDialog(QDialog):
         for r, x in enumerate(self.heard):
             t = QTableWidgetItem(self.fmt(x["start"])[:8]); t.setFlags((t.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEditable)
             t.setCheckState(Qt.Unchecked if x.get("little") else Qt.Checked); self.table.setItem(r, 0, t)
-            who = QTableWidgetItem(self.label(x["group"]) if x["group"] else "no speaker"); who.setFlags(who.flags() & ~Qt.ItemIsEditable)
+            who = QTableWidgetItem(("⇄ " if x.get("over") else "") + (self.label(x["group"]) if x["group"] else "no speaker")); who.setFlags(who.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(r, 1, who); self.table.setItem(r, 2, QTableWidgetItem(x["text"]))
         self.count.setText(f"{len(self.heard)} stretch(es)")
 

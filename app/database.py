@@ -255,6 +255,12 @@ CREATE TABLE IF NOT EXISTS recording_overlaps (
     spans_json TEXT NOT NULL
 );
 
+-- v2.83: who speaks when in a recording with the overlaps left in, from speaker identification: [[start, end, voice group], ...]
+CREATE TABLE IF NOT EXISTS recording_turns (
+    recording_id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+    turns_json TEXT NOT NULL
+);
+
 -- v2.34: a dated summary of a D&D Beyond character per refresh (level, HP, AC estimate, spells, items),
 -- so session notes can use the sheet as it was and changes between refreshes can be shown.
 CREATE TABLE IF NOT EXISTS character_snapshots (
@@ -1179,6 +1185,16 @@ class Database:
             with self.conn:
                 self.conn.execute("INSERT OR REPLACE INTO recording_overlaps(recording_id,spans_json) VALUES(?,?)",
                                   (recording_id, json.dumps([list(x) for x in spans])))
+
+    def recording_turns(self, recording_id):
+        """v2.83: [(start, end, voice group)] with the overlaps, or None when not known for this recording."""
+        row = self.conn.execute("SELECT turns_json FROM recording_turns WHERE recording_id=?", (recording_id,)).fetchone()
+        return [tuple(x) for x in json.loads(row[0])] if row else None
+
+    def save_recording_turns(self, recording_id, turns):
+        if turns:
+            with self.conn:
+                self.conn.execute("INSERT OR REPLACE INTO recording_turns(recording_id,turns_json) VALUES(?,?)", (recording_id, json.dumps([list(x) for x in turns])))
 
     def save_line_voices(self, voices):
         with self.conn:

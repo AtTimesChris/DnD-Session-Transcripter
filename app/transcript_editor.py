@@ -848,7 +848,7 @@ class TranscriptEditor(QDialog):
             ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers),("Match voices…",self.match_voices),
             ("Save voiceprints",self.save_voiceprints_now)]),0,1,Qt.AlignTop)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
-            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Missed speech…",lambda _=False: self.missed_speech()),("Roll finder…",self.roll_finder),
+            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Missed speech…",lambda _=False: self.missed_speech()),("⇄ Second voices…",lambda _=False: self.second_voices()),("Roll finder…",self.roll_finder),
             ("Mark roll at line…",self.mark_roll)]),1,0,1,2,Qt.AlignTop)
         actions.setRowStretch(2,1)
         actions_panel=QWidget(); actions_panel.setLayout(actions)
@@ -2614,7 +2614,7 @@ class TranscriptEditor(QDialog):
         from .activity_log import result as log_result
         self._range_stop_ui()
         data=json.loads(payload); found,current=self._missed_request; self._missed_request=None
-        heard=ms.heard_lines(found,data.get("clips") or [],current)
+        heard=ms.heard_lines(found,data.get("clips") or [],current)+[h for h in self._missed_kept() or [] if h.get("over")]
         self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(heard))
         log_result("Missed speech",f"{len(found)} stretches",f"{len(heard)} with words",f"{data.get('settings',{}).get('seconds')} s")
         if heard: self._show_missed(heard)
@@ -2629,9 +2629,59 @@ class TranscriptEditor(QDialog):
         dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
         dlg.finished.connect(lambda *_: self._update_tool_counts())
         dlg.listen_again.connect(lambda: self.missed_speech(listen=True))
+        dlg.second_voices.connect(self.second_voices)
         dlg.setAttribute(Qt.WA_DeleteOnClose); self._missed_win=dlg
         dlg.finished.connect(lambda *_,d=dlg: setattr(self,"_missed_win",None) if getattr(self,"_missed_win",None) is d else None)
         dlg.show(); return dlg
+
+    def second_voices(self):
+        """v2.83: what someone said while another person was talking (talk_over_worker, DiCoW), offered in the Missed speech list."""
+        from . import dicow
+        from .config import load_config
+        from .campaign_settings import settings_for
+        from PySide6.QtWidgets import QProgressDialog
+        from .talk_over_worker import TalkOverWorker
+        title="Second voices"
+        if self.name_db is None or not hasattr(self.name_db,"recording_turns"): return
+        if not self._may_listen(title): return
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        rec=self.run["recording_id"]; turns=self.name_db.recording_turns(rec); there=dicow.folder() is not None
+        if QMessageBox.question(self,title,"Whisper writes down one voice at a time. A second model, DiCoW, can listen for what someone said while another person "
+                                f"was talking: about {'3' if turns else '7'} minutes for a long session on the graphics card.\n\n"
+                                +("" if there else f"The model is not on this PC yet: Yes downloads {dicow.SIZE} once from Hugging Face ({dicow.MODEL}).\n\n")
+                                +"Nothing is added by itself: the lines go into the Missed speech list, not ticked. About 4 in 10 belong in the transcript. Start?")!=QMessageBox.Yes: return
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id); token=""
+        try:
+            from .credentials import get_huggingface_token
+            token=get_huggingface_token()
+        except Exception: pass
+        worker=TalkOverWorker(cfg.get("recordings_dir","recordings"),rec,self.audio_path,[dict(s) for s in current],turns,token,cfg.get("diarization_device","cpu"),download=not there)
+        thread=QThread(self); worker.moveToThread(thread)
+        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
+        progress.canceled.connect(lambda w=worker: self._range_cancel(w))
+        worker.progress.connect(progress.setLabelText)
+        worker.finished.connect(self._second_voices_done); worker.failed.connect(self._second_voices_failed)
+        self._range_progress=progress; self._range_thread,self._range_worker=thread,worker
+        thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
+        thread.start(); progress.show()
+
+    def _second_voices_failed(self,message):
+        self._range_stop_ui()
+        if "Stopped." in str(message): self._notify("Stopped. Nothing was changed."); return
+        QMessageBox.warning(self,"Second voices",f"The second voices could not be heard: {message}\n\nNothing was changed.")
+
+    def _second_voices_done(self,data):
+        from . import missed_speech as ms
+        from .activity_log import result as log_result
+        self._range_stop_ui()
+        self.name_db.save_recording_turns(self.run["recording_id"],data.get("turns"))
+        kept=sorted([h for h in self._missed_kept() or [] if not h.get("over")]+data["heard"],key=lambda h:h["start"])
+        if kept: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(kept))
+        log_result("Second voices",f"{data['pieces']} pieces",f"{len(data['heard'])} offered",f"{data['seconds']} s")
+        self._update_tool_counts()
+        if not data["heard"]: self._notify("No second voice was heard that the transcript does not have."); return
+        self._show_missed(ms.still_missing(kept,self._read_rows()))
 
     def _add_missed(self,chosen):
         from . import missed_speech as ms

@@ -2882,7 +2882,7 @@ class MainWindow(QMainWindow):
         self._close_diarization_progress()
         try:
             data = json.loads(payload); found, segments = self._missed_request; self._missed_request = None
-            heard = ms.heard_lines(found, data.get("clips") or [], segments)
+            heard = ms.heard_lines(found, data.get("clips") or [], segments)   # the second voices are added after this step
             self.db.meta_set(f"missed_speech|{self._missed_run}", json.dumps(heard))
             for editor in self._open_editors:
                 if editor.run["id"] == self._missed_run:
@@ -2892,6 +2892,46 @@ class MainWindow(QMainWindow):
                 self._notify(f"Missed speech: words heard in {len(heard)} stretch(es) the transcript has no line for. Nothing was added: editor → Missed speech…")
         except Exception:
             self.logger.exception("Missed speech after Identify speakers could not be saved")
+
+    def _second_voices_after(self, run_id):
+        """v2.83: the last step: what someone said while another talked (DiCoW), for the Missed speech list. Only when its model
+        is on this PC already; the same setting as Missed speech. -> True when it has started."""
+        from . import dicow
+        from .campaign_settings import settings_for
+        from .talk_over_worker import TalkOverWorker
+        try:
+            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            rec = self.db.get_recording(row["recording_id"]) if row else None
+            cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
+            turns = self.db.recording_turns(rec["id"]) if rec else None
+            if not turns or not cfg.get("missed_speech_after_identify", True) or dicow.folder() is None or self.db.meta_get(f"second_voices|{run_id}"):
+                return False
+            worker = TalkOverWorker(self.config.get("recordings_dir", "recordings"), rec["id"], rec["original_path"], json.loads(row["segments_json"] or "[]"),
+                                    turns, device=self.config.get("diarization_device", "cpu"))
+        except Exception:
+            self.logger.exception("Second voices after Identify speakers could not start")
+            return False
+        self._start_follow(worker, run_id, "Second voices", "Hearing the second voice where people talk at once…", self._second_voices_after_done)
+        self._missed_run, self._diarizing_run_id = run_id, None   # it does not write to the transcript: the editor may open meanwhile
+        return True
+
+    def _second_voices_after_done(self, data):
+        from .activity_log import result as log_result
+        self._close_diarization_progress()
+        try:
+            key = f"missed_speech|{self._missed_run}"
+            kept = [h for h in json.loads(self.db.meta_get(key) or "[]") if not h.get("over")] + data["heard"]
+            if data["heard"]:
+                self.db.meta_set(key, json.dumps(sorted(kept, key=lambda h: h["start"])))
+            self.db.meta_set(f"second_voices|{self._missed_run}", "1")   # by itself only once: what you take off the list stays off
+            for editor in self._open_editors:
+                if editor.run["id"] == self._missed_run:
+                    editor._update_tool_counts()
+            log_result("Second voices after Identify speakers", f"{data['pieces']} pieces", f"{len(data['heard'])} offered", f"{data['seconds']} s")
+            if data["heard"]:
+                self._notify(f"Second voices: {len(data['heard'])} possible line(s) said while someone else talked. Nothing was added: editor → Missed speech…")
+        except Exception:
+            self.logger.exception("Second voices after Identify speakers could not be saved")
 
     def _voices_after_done(self, data):
         from . import line_voice as lv
@@ -3069,6 +3109,9 @@ class MainWindow(QMainWindow):
             if result.get('labelled_turns'):
                 try: self.db.save_diarization_turns(run_id, result['labelled_turns'])
                 except Exception: self.logger.exception("Could not save speaker turns for run %s", run_id)
+            if result.get('turns'):
+                try: self.db.save_recording_turns(row['recording_id'], [(round(t['start'], 3), round(t['end'], 3), t['speaker_id']) for t in result['turns']])
+                except Exception: self.logger.exception("Could not save who speaks when for run %s", run_id)
             if result.get('overlaps') is not None:   # v2.83: where two people talk at once
                 from .crosstalk import tidy
                 try: self.db.save_overlaps(row['recording_id'], tidy(result['overlaps']))
@@ -3101,7 +3144,7 @@ class MainWindow(QMainWindow):
                     "Open Edit transcript to map speakers to players and tick Reviewed on more clips, then run Identify / re-check speakers again. "
                     "Your reviewed segments are never changed.")
             self._diarization_last_error = False
-            self._voice_follow = (run_id, ("_match_voices_after", "_missed_after"))   # v2.83
+            self._voice_follow = (run_id, ("_match_voices_after", "_missed_after", "_second_voices_after"))   # v2.83
             self._diarization_status_text = "Speaker identification complete · map speakers in transcript editor"
             self.statusBar().showMessage(self._diarization_status_text, 12000)
             self.refresh_recordings()

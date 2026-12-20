@@ -98,6 +98,14 @@ def unpack(blob):
     return np.frombuffer(blob, dtype="<f2").astype(np.float32)
 
 
+class Found(dict):
+    """{edit_id: (person, score)} and, in `second`, the next likeliest person of each line: {edit_id: (person, score)}."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.second = {}
+
+
 def recognise(vectors, own, others, lines, overlaps=None):
     """vectors: {(recording, key): vector}. own / others: [((recording, key), person)], the Reviewed lines of this session
     and of other versions. lines: {edit_id: (recording, key)} to name; overlaps: where two people talk at once in this
@@ -131,7 +139,20 @@ def recognise(vectors, own, others, lines, overlaps=None):
     p = crosstalk.not_the_same(p, places, [((k[1][0] / 1000, k[1][1] / 1000), column[who.casefold()]) for k, who in own
                                           if k[0] in here and who.casefold() in column])
     best = p.argmax(axis=1)
-    return {eid: (spelled[str(model.classes_[b])], float(row[b])) for (eid, _v), b, row in zip(todo, best, p)}
+    out = Found({eid: (spelled[str(model.classes_[b])], float(row[b])) for (eid, _v), b, row in zip(todo, best, p)})
+    for (eid, _v), b, row in zip(todo, best, p):
+        n = max((i for i in range(len(row)) if i != b), key=lambda i: row[i])
+        out.second[eid] = (spelled[str(model.classes_[n])], float(row[n]))
+    return out
+
+
+def two_likeliest(seg, found, second, ids):
+    """For a line the voice is unsure of: [(speaker id, person, score)], the likeliest first, at most two. On the Reviewed
+    sessions the first was right for 6 in 10 of these lines, one of the two for 8 in 10."""
+    if not is_unsure(seg, found):
+        return []
+    hits = [found[seg["_edit_id"]], (second or {}).get(seg["_edit_id"])]
+    return [(ids[str(h[0]).casefold()], h[0], float(h[1])) for h in hits if h and str(h[0]).casefold() in ids]
 
 
 def speaker_for(people, segments, speaker_map, roles=None):

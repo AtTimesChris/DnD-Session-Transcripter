@@ -2973,6 +2973,7 @@ class MainWindow(QMainWindow):
                                           json.dumps(mapping, ensure_ascii=False), force_snapshot=True)
             self._write_run_exports(run_id)
         self.db.meta_set(f"voice_match|{run_id}", json.dumps(found))
+        self.db.meta_set(f"voice_second|{run_id}", json.dumps(getattr(found, "second", {})))
         return len(changes), sum(1 for _who, p in found.values() if p < lv.SURE)
 
     def match_voices_everywhere(self):

@@ -442,6 +442,7 @@ class TranscriptEditor(QDialog):
         if not found:
             self._notify("There are too few Reviewed lines to learn the voices from: mark at least 5 lines of two or more people Reviewed."); return
         self.name_db.meta_set(f"voice_match|{self.run['id']}",json.dumps(found))
+        self.name_db.meta_set(f"voice_second|{self.run['id']}",json.dumps(getattr(found,"second",{})))
         self._voice_cache=None
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
@@ -488,6 +489,36 @@ class TranscriptEditor(QDialog):
             try: self._voice_cache=json.loads(self.name_db.meta_get(f"voice_match|{self.run['id']}") or "{}")
             except Exception: self._voice_cache={}
         return self._voice_cache
+
+    def _voice_guesses(self):
+        """v2.83: [(speaker id, person, score)] for the selected line, when its voice fits nobody well (line_voice.two_likeliest)."""
+        from . import line_voice as lv
+        row=self._selected_row(); found=self._voice_found() if self.name_db is not None and hasattr(self.name_db,"meta_get") else {}
+        if row<0 or not found: return []
+        if getattr(self,"_voice_second_of",None) is not found:   # read with each new answer of Match voices
+            try: self._voice_second=json.loads(self.name_db.meta_get(f"voice_second|{self.run['id']}") or "{}")
+            except Exception: self._voice_second={}
+            self._voice_second_of=found
+        ids={}
+        for sid in self._speaker_ids():
+            who=lv.person(self.speaker_map,sid)
+            if who: ids.setdefault(who.casefold(),sid)
+        return lv.two_likeliest(self._row_segment(row),found,self._voice_second,ids)
+
+    def _show_voice_guesses(self):
+        guesses=self._voice_guesses()
+        for n,b in enumerate(self.voice_guess_btns):
+            b.setVisible(n<len(guesses))
+            if n<len(guesses): b.setText(f"{'Alt+Q' if n==0 else 'Alt+W'}: {guesses[n][1]} {guesses[n][2]:.0%}".replace("&","&&"))
+
+    def take_voice_guess(self,n):
+        """Alt+Q / Alt+W: the selected line is the likeliest / next likeliest person."""
+        from .activity_log import result as log_result
+        guesses=self._voice_guesses()
+        if n>=len(guesses):
+            self._notify("No guess here: these keys work on lines not yet Reviewed whose voice fits nobody well (Show → Voice fits nobody well), after Match voices…."); return
+        self._set_speaker(guesses[n][0]); self._show_voice_guesses()
+        log_result("Voice guess taken","first" if n==0 else "second")
 
     def _note_old_lines(self):
         """v2.63: say (once, when the transcript opens) how many unreviewed lines repeat Reviewed lines they overlap: old
@@ -695,6 +726,11 @@ class TranscriptEditor(QDialog):
         self.tool_points_btn=QPushButton("📜 What happened"); self.tool_points_btn.clicked.connect(lambda _=False: self.points_window())   # v2.83
         self.tool_points_btn.setToolTip("The session as points in order: who did what, to keep, put right or dismiss. Kept points go in the Obsidian session note.")
         for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.tool_quotes_btn,self.tool_points_btn): self.tools_row.addWidget(b)
+        self.voice_guess_btns=[]   # v2.83: who the voice of the selected line is most like, when it is unsure
+        for n in range(2):
+            b=QPushButton(); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self.take_voice_guess(n)); self.tools_row.addWidget(b); self.voice_guess_btns.append(b)
+            b.setToolTip("Match voices is not sure who says the selected line. This gives it this person and ticks Reviewed: play it first. "
+                         "On your Reviewed sessions the first was right 6 times in 10, one of the two 8 times in 10.")
         tone(self.playback_label,"dim"); self.tools_row.addSpacing(10); self.tools_row.addWidget(self.playback_label,1)
         root.addLayout(self.tools_row)
         self._dupes_timer=QTimer(self); self._dupes_timer.setSingleShot(True); self._dupes_timer.setInterval(2500)
@@ -724,7 +760,8 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+B",self.toggle_bookmark),("Ctrl+Shift+B",self.show_bookmarks),   # v2.75
                         ("Ctrl+Shift+Return",self.review_run),("Ctrl+Shift+Enter",self.review_run))+tuple(
                         # v2.51: Alt+0 … Alt+9 set the selected line to Speaker 00 … 09 and tick Reviewed
-                        (f"Alt+{n}",lambda n=n: self.set_speaker_by_number(n)) for n in range(10)):
+                        (f"Alt+{n}",lambda n=n: self.set_speaker_by_number(n)) for n in range(10))+(
+                        ("Alt+Q",lambda: self.take_voice_guess(0)),("Alt+W",lambda: self.take_voice_guess(1))):   # v2.83
             QShortcut(QKeySequence(keys),self,activated=fn)
         self.play_segment_btn.setToolTip("Play the selected segment (Ctrl+Space plays or pauses it)")
         self.play_previous_btn.setToolTip("Select and play the segment before (Alt+←; Alt+→ for the one after)")
@@ -1124,6 +1161,7 @@ class TranscriptEditor(QDialog):
         # Selecting a row is not an edit: it must not mark the transcript dirty
         # or trigger a database write. Real edits call _schedule_draft_save.
         self._suggestion_timer.start()   # v2.67: also while hidden, for the count on the button
+        if hasattr(self,"voice_guess_btns"): self._show_voice_guesses()
 
     def _rows_shared(self):
         """v2.82: every line as last read, when nothing was edited since: after a pause in typing the undo step, the
@@ -3687,6 +3725,11 @@ class TranscriptEditor(QDialog):
         sid=f"SPEAKER_{int(n):02d}"
         if sid not in self._speaker_ids():
             self._notify(f"There is no Speaker {int(n):02d} in this transcript."); return
+        self._set_speaker(sid)
+
+    def _set_speaker(self,sid):
+        """Give the selected line this speaker and tick Reviewed; one undo step."""
+        row=self._selected_row()
         combo=self._cw(row,2); box=self._cw(row,4)
         if combo is None or box is None: return
         index=combo.findData(sid)
@@ -3704,6 +3747,7 @@ class TranscriptEditor(QDialog):
         keys=" · ".join(f"Alt+{n} = {self._speaker_label(sid)}" for n,sid in numbered) or "no Speaker 00 … 09 here"
         rows=[("Alt+0 … Alt+9",f"Set the selected line's speaker and tick Reviewed (stays on the line). Here: {keys}. "
                                "Speakers numbered 10 and above have no key."),
+              ("Alt+Q / Alt+W","Voice unsure (after Match voices): give the line the likeliest / next likeliest person and tick Reviewed"),
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),

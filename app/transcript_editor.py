@@ -2662,7 +2662,12 @@ class TranscriptEditor(QDialog):
         from .review_windows import MissedSpeechDialog
         old=getattr(self,"_missed_win",None)
         if old is not None: old.close()
-        dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
+        from . import choice_memory as cm
+        def counts():
+            try: return json.loads(self.name_db.meta_get(cm.KEY) or "{}")
+            except Exception: return {}
+        dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self,counts=counts())
+        dlg.judged.connect(lambda added,off: self.name_db.meta_set(cm.KEY,json.dumps(cm.learn(counts(),added,off))))
         dlg.add.connect(self._add_missed)
         dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
         dlg.finished.connect(lambda *_: self._update_tool_counts())

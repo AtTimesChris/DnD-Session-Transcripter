@@ -142,5 +142,5 @@ def second_voice(heard, segments, who):
         if any(o[0] < b and o[1] > a and o[3] != group and o[4] > p and sum((mine[i] & mine[j]).values()) >= 0.6 * n for j, o in enumerate(heard) if i != j):
             continue
         out.append({"start": round(a, 2), "end": round(max(b, a + 0.2), 2), "group": who.get(group, ""), "text": text[:1].upper() + text[1:],
-                    "words": [], "little": True, "over": True})
+                    "words": [], "little": True, "over": True, "sure": round(p, 2)})
     return sorted(out, key=lambda h: h["start"])

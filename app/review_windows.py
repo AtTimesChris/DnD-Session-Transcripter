@@ -465,10 +465,11 @@ class MissedSpeechDialog(QDialog):
     dropped = Signal(list)
     listen_again = Signal()
     second_voices = Signal()
+    judged = Signal(list, list)   # the lines added, the lines taken off (choice_memory)
 
-    def __init__(self, heard, label, fmt_time, play=None, parent=None):
+    def __init__(self, heard, label, fmt_time, play=None, parent=None, counts=None):
         super().__init__(parent)
-        self.heard, self.label, self.fmt, self.play = list(heard), label, fmt_time, play
+        self.heard, self.label, self.fmt, self.play, self.counts = list(heard), label, fmt_time, play, dict(counts or {})
         self.setWindowTitle("Missed speech"); self.resize(980, 600)
         lay = QVBoxLayout(self)
         tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
@@ -477,7 +478,7 @@ class MissedSpeechDialog(QDialog):
                      + ("\n⇄ = said while someone else was talking, heard by a second model (DiCoW). About 4 in 10 belong in the transcript, so they are not ticked: "
                         "play them first. It writes no capitals or punctuation." if any(h.get("over") for h in heard) else ""))
         tip.setWordWrap(True); lay.addWidget(tip)
-        self.table = QTableWidget(0, 3); self.table.setHorizontalHeaderLabels(["Time", "Speaker (by voice group)", "Heard"])
+        self.table = QTableWidget(0, 4); self.table.setHorizontalHeaderLabels(["Time", "Speaker (by voice group)", "Heard", "Likely"])
         h = self.table.horizontalHeader(); h.resizeSection(0, 110); h.resizeSection(1, 190); h.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows); self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
@@ -491,17 +492,30 @@ class MissedSpeechDialog(QDialog):
                                   ("Listen again…", "Run Whisper on the stretches that still have no line.", self.listen_again.emit),
                                   ("⇄ Second voices…", "Listen for what someone said while another person was talking (DiCoW).", self.second_voices.emit)):
             b = QPushButton(text); b.setToolTip(tooltip); b.setAutoDefault(False); b.clicked.connect(lambda _=False, f=fn: f()); row.addWidget(b)
+        self.likely = QCheckBox("Likely lines first"); self.likely.toggled.connect(self._order); row.addWidget(self.likely)
+        self.likely.setToolTip("Likely = how often lines like this one (who heard it, its length, how sure the model was) belonged in the transcript. "
+                               "It learns from what you add and take off with Not needed; only counts are kept, not the words.")
         self.count = QLabel(); row.addWidget(self.count); row.addStretch()
         close = QPushButton("Close"); close.setAutoDefault(False); close.clicked.connect(self.close); row.addWidget(close); lay.addLayout(row)
         self._fill(); _finish(self)
 
+    def _order(self, *_):
+        from .choice_memory import chance
+        self.heard = sorted(self._rows(), key=lambda h: (-chance(h, self.counts), h["start"]) if self.likely.isChecked() else (0, h["start"])); self._fill()
+
+    def _judge(self, added, off):
+        from .choice_memory import learn
+        self.counts = learn(self.counts, added, off); self.judged.emit(added, off)
+
     def _fill(self):
+        from .choice_memory import chance
         self.table.setRowCount(len(self.heard))
         for r, x in enumerate(self.heard):
             t = QTableWidgetItem(self.fmt(x["start"])[:8]); t.setFlags((t.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEditable)
             t.setCheckState(Qt.Unchecked if x.get("little") else Qt.Checked); self.table.setItem(r, 0, t)
             who = QTableWidgetItem(("⇄ " if x.get("over") else "") + (self.label(x["group"]) if x["group"] else "no speaker")); who.setFlags(who.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(r, 1, who); self.table.setItem(r, 2, QTableWidgetItem(x["text"]))
+            p = QTableWidgetItem(f"{chance(x, self.counts):.0%}"); p.setFlags(p.flags() & ~Qt.ItemIsEditable); self.table.setItem(r, 3, p)
         self.count.setText(f"{len(self.heard)} stretch(es)")
 
     def _rows(self):
@@ -516,13 +530,15 @@ class MissedSpeechDialog(QDialog):
         rows = self._rows()
         chosen = [x for x in rows if not x["little"] and x["text"]]
         if chosen:
-            self.heard = [x for x in rows if x not in chosen]; self._fill()
-            self.add.emit(chosen); self.dropped.emit(self.heard)
+            self.heard = [x for x in rows if x not in chosen]; self._judge(chosen, []); self._fill()
+            self.add.emit(chosen); self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
 
     def _drop(self):
         gone = {i.row() for i in self.table.selectedIndexes()}
         if gone:
-            self.heard = [x for r, x in enumerate(self._rows()) if r not in gone]; self._fill(); self.dropped.emit(self.heard)
+            rows = self._rows()
+            self.heard = [x for r, x in enumerate(rows) if r not in gone]; self._judge([], [x for r, x in enumerate(rows) if r in gone]); self._fill()
+            self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
 
     def _play(self, r):
         if self.play is not None and 0 <= r < len(self.heard):

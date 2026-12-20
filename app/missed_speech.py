@@ -95,6 +95,11 @@ def heard_lines(found, clips, segments):
     return out
 
 
+def is_little(text):
+    """A yes, an okay, a laugh: seldom worth a line."""
+    return bool(_LITTLE.match(str(text or "")))
+
+
 def still_missing(heard, segments):
     """Lines kept from an earlier listen that nothing has been written over since."""
     open_spans = spans([(h["start"], h["end"], "") for h in heard], segments, least=0.0)

@@ -2,7 +2,7 @@ import json, uuid, copy, re, bisect, time, math, datetime, inspect
 from difflib import SequenceMatcher
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QTimer, QThread, Signal, QProcess
-from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import QToolButton, QSizePolicy as _Policy
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QPushButton, QDialogButtonBox, QHeaderView, QLineEdit, QFormLayout,
@@ -233,7 +233,7 @@ class TranscriptEditor(QDialog):
         QTimer.singleShot(1200,self,self._note_missing_roles)   # v2.83
         QTimer.singleShot(600,self._restore_listening)   # v2.64: the listening choice you used last
         for keys,slot in (("Ctrl+Shift+A","ask"),("Ctrl+Shift+R","roll"),("Ctrl+Shift+D","damage"),("Ctrl+Shift+T","target"),("Ctrl+Shift+O","result")):
-            QShortcut(QKeySequence(keys),self,activated=lambda slot=slot: self._to_roll_slot(slot))   # v2.64: line → the open Add roll window
+            QShortcut(QKeySequence(keys),self,activated=lambda slot=slot: self._on_heard_line(lambda: self._to_roll_slot(slot)))   # v2.64: line → the open Add roll window
 
     def _to_roll_slot(self,slot):
         """v2.64: Ctrl+Shift+A / R / D / T / O: the selected line goes to the open Add roll window's Asked / Roll /
@@ -402,29 +402,45 @@ class TranscriptEditor(QDialog):
         that would change (VoiceMatchDialog)."""
         from . import line_voice as lv
         title="Match voices"
-        if not self.audio_path or not Path(self.audio_path).is_file():
-            QMessageBox.information(self,title,"The recording file is not available, so its voices cannot be compared."); return
-        if getattr(self,"_range_thread",None) is not None:
-            QMessageBox.information(self,title,"Another run is still going or stopping. Try again when it has finished."); return
-        owner=self.parent()
-        if owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running():
-            QMessageBox.information(self,title,"A transcription or speaker identification is running in the main window. "
-                                    "Wait for it to finish so they do not compete for the graphics card."); return
+        busy=self._voices_busy()
+        if busy: QMessageBox.information(self,title,busy[0].upper()+busy[1:]+"."); return
         if self.name_db is None or not hasattr(self.name_db,"line_voices"): return
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
-        from .config import load_config
-        from .campaign_settings import settings_for
-        cfg=settings_for(load_config(),self.name_db,self.campaign_id); rec=self.run["recording_id"]; mapping=self._values_raw(current)[2]
-        own,others,roles,recs=lv.learning_lines(rec,current,mapping,
-            self.name_db.reviewed_versions(self.campaign_id,self.run["id"],bool(cfg.get("voiceprints_share_across_campaigns",True))))
+        learned=self._voice_learning(current); own,others=learned["own"],learned["others"]
         if len({who.casefold() for _k,who in own+others})<lv.LEAST_PEOPLE:
             self._notify("Match voices learns from Reviewed lines: set the players in the mapping and mark a few lines of at least two people Reviewed first."); return
-        lines={s["_edit_id"]:(rec,lv.line_key(s)) for s in current if not s.get("speaker_confirmed") and lv.has_sound(s)}
+        lines={s["_edit_id"]:(self.run["recording_id"],lv.line_key(s)) for s in current if not s.get("speaker_confirmed") and lv.has_sound(s)}
         if not lines: self._notify("Every line is Reviewed: there is nothing to match."); return
-        known={k:lv.unpack(v) for k,v in self.name_db.line_voices(recs).items()}
+        self._voice_request={"roles":learned["roles"],"lines":len(lines),"own":len(own),"others":len(others)}
+        self._start_voices(title,lines,learned,self._voices_finished,self._voices_failed)
+
+    def _voices_busy(self):
+        """Why voices cannot be compared now, or ""."""
+        if not self.audio_path or not Path(self.audio_path).is_file(): return "the recording file is not available, so its voices cannot be compared"
+        if getattr(self,"_range_thread",None) is not None: return "another run is still going or stopping. Try again when it has finished"
+        owner=self.parent()
+        if owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running():
+            return "a transcription or speaker identification is running in the main window. Wait for it to finish so they do not compete for the graphics card"
+        return ""
+
+    def _voice_learning(self,current):
+        """The Reviewed lines to learn the voices from (line_voice.learning_lines), and the settings of this campaign."""
+        from . import line_voice as lv
+        from .config import load_config
+        from .campaign_settings import settings_for
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id)
+        own,others,roles,recs=lv.learning_lines(self.run["recording_id"],current,self._values_raw(current)[2],
+            self.name_db.reviewed_versions(self.campaign_id,self.run["id"],bool(cfg.get("voiceprints_share_across_campaigns",True))))
+        return {"cfg":cfg,"own":own,"others":others,"roles":roles,"recs":recs}
+
+    def _start_voices(self,title,lines,learned,finished,failed):
+        """VoiceMatchWorker on its thread, with a Stop window. The database is read here, before it starts."""
+        from . import line_voice as lv
         from PySide6.QtWidgets import QProgressDialog
         from .voice_match_worker import VoiceMatchWorker
+        cfg,own,others,rec=learned["cfg"],learned["own"],learned["others"],self.run["recording_id"]
+        known={k:lv.unpack(v) for k,v in self.name_db.line_voices(learned["recs"]).items()}
         token=""
         try:
             from .credentials import get_huggingface_token
@@ -436,11 +452,11 @@ class TranscriptEditor(QDialog):
         progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
         worker.progress.connect(progress.setLabelText)
-        worker.finished.connect(self._voices_finished); worker.failed.connect(self._voices_failed)
-        self._range_progress=progress; self._voice_request={"roles":roles,"lines":len(lines),"own":len(own),"others":len(others)}
+        worker.finished.connect(finished); worker.failed.connect(failed)
+        self._range_progress=progress
         thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
         self._range_thread,self._range_worker=thread,worker
-        if self.logger: self.logger.info("Match voices | run=%s | lines=%d reviewed here=%d elsewhere=%d kept=%d",self.run["id"],len(lines),len(own),len(others),len(known))
+        if self.logger: self.logger.info("%s | run=%s | lines=%d reviewed here=%d elsewhere=%d kept=%d",title,self.run["id"],len(lines),len(own),len(others),len(known))
         thread.start(); progress.show()
 
     def _voices_failed(self,message):
@@ -512,7 +528,7 @@ class TranscriptEditor(QDialog):
     def _voice_guesses(self):
         """v2.83: [(speaker id, person, score)] for the selected line, when its voice fits nobody well (line_voice.two_likeliest)."""
         from . import line_voice as lv
-        row=self._selected_row(); found=self._voice_found() if self.name_db is not None and hasattr(self.name_db,"meta_get") else {}
+        row=self._key_row(); found=self._voice_found() if self.name_db is not None and hasattr(self.name_db,"meta_get") else {}
         if row<0 or not found: return []
         if getattr(self,"_voice_second_of",None) is not found:   # read with each new answer of Match voices
             try: self._voice_second=json.loads(self.name_db.meta_get(f"voice_second|{self.run['id']}") or "{}")
@@ -654,6 +670,8 @@ class TranscriptEditor(QDialog):
         self.segment_stop_ms=None
         self._end_capture_row=None
         self._highlighted_playback_row = -1
+        from .review_by_ear import Ear
+        self._ear=Ear(); self._ear_id=None; self._ear_sel=None; self._clip_done=False; self._key_mark=-1; self._ear_focus=False; self._cursor_in=None   # v2.83: the keys follow the sound
         self._playback_starts = []
         self._playback_intervals = []
         from .flow_layout import FlowLayout
@@ -744,7 +762,7 @@ class TranscriptEditor(QDialog):
         self.tool_quotes_btn=QPushButton("❝ Quotes"); self.tool_quotes_btn.clicked.connect(self.quotes_window)
         self.tool_quotes_btn.setToolTip("The quotes you kept for this session and a list of suggestions (lines the table reacted to). "
                                         "Ctrl+Shift+Q keeps the selected line as a quote. Nothing is kept by itself.")
-        QShortcut(QKeySequence("Ctrl+Shift+Q"),self,activated=self.mark_quote)
+        QShortcut(QKeySequence("Ctrl+Shift+Q"),self,activated=lambda: self.mark_quote() if len(self.table.selectionModel().selectedRows())>1 else self._on_heard_line(self.mark_quote))
         self.tool_points_btn=QPushButton("📜 What happened"); self.tool_points_btn.clicked.connect(lambda _=False: self.points_window())   # v2.83
         self.tool_points_btn.setToolTip("The session as points in order: who did what, to keep, put right or dismiss. Kept points go in the Obsidian session note.")
         self.tool_missed_btn=QPushButton("Missed speech"); self.tool_missed_btn.clicked.connect(lambda _=False: self.missed_speech())   # v2.83: always here (it was also in the lower panel)
@@ -752,7 +770,7 @@ class TranscriptEditor(QDialog):
         for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_missed_btn,self.tool_dupes_btn,self.tool_quotes_btn,self.tool_points_btn): self.tools_row.addWidget(b)
         self.voice_guess_btns=[]   # v2.83: who the voice of the selected line is most like, when it is unsure
         for n in range(2):
-            b=QPushButton(); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self.take_voice_guess(n)); self.voice_guess_btns.append(b)
+            b=QPushButton(); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self._on_heard_line(lambda: self.take_voice_guess(n))); self.voice_guess_btns.append(b)
             b.setToolTip("Match voices is not sure who says the selected line. This gives it this person and ticks Reviewed: play it first. "
                          "On your Reviewed sessions the first was right 6 times in 10, one of the two 8 times in 10.")
         tone(self.playback_label,"dim")
@@ -777,15 +795,15 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+J",lambda: self.jump_unreviewed()),("Ctrl+Shift+J",lambda: self.jump_unreviewed(True)),("Ctrl+]",lambda: self._nudge_speed(1)),("Ctrl+[",lambda: self._nudge_speed(-1)),
                         # v2.46.1: playback and reviewing from the keyboard, also while typing in a line
                         ("Ctrl+Space",self.toggle_play_segment),("Alt+Left",self.play_previous_segment),("Alt+Right",self.play_next_segment),
-                        ("Ctrl+Return",self.review_and_next),("Ctrl+Enter",self.review_and_next),("F1",self.show_shortcuts),
+                        ("Ctrl+Return",lambda: self._on_heard_line(self.review_and_next)),("Ctrl+Enter",lambda: self._on_heard_line(self.review_and_next)),("F1",self.show_shortcuts),
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
                         (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
                         ("Ctrl+G",self.go_to_time_ask),   # v2.65: go to a time
-                        ("Ctrl+B",self.toggle_bookmark),("Ctrl+Shift+B",self.show_bookmarks),   # v2.75
-                        ("Ctrl+Shift+Return",self.review_run),("Ctrl+Shift+Enter",self.review_run))+tuple(
+                        ("Ctrl+B",lambda: self._on_heard_line(self.toggle_bookmark)),("Ctrl+Shift+B",self.show_bookmarks),   # v2.75
+                        ("Ctrl+Shift+Return",lambda: self._on_heard_line(self.review_run)),("Ctrl+Shift+Enter",lambda: self._on_heard_line(self.review_run)))+tuple(
                         # v2.51: Alt+0 … Alt+9 set the selected line to Speaker 00 … 09 and tick Reviewed
-                        (f"Alt+{n}",lambda n=n: self.set_speaker_by_number(n)) for n in range(10))+(
-                        ("Alt+Q",lambda: self.take_voice_guess(0)),("Alt+W",lambda: self.take_voice_guess(1))):   # v2.83
+                        (f"Alt+{n}",lambda n=n: self._on_heard_line(lambda: self.set_speaker_by_number(n))) for n in range(10))+(
+                        ("Alt+Q",lambda: self._on_heard_line(lambda: self.take_voice_guess(0))),("Alt+W",lambda: self._on_heard_line(lambda: self.take_voice_guess(1)))):   # v2.83
             QShortcut(QKeySequence(keys),self,activated=fn)
         self.play_segment_btn.setToolTip("Play the selected segment (Ctrl+Space plays or pauses it)")
         self.play_previous_btn.setToolTip("Select and play the segment before (Alt+←; Alt+→ for the one after)")
@@ -800,6 +818,12 @@ class TranscriptEditor(QDialog):
         # kept, so the list does not jump when the guesses come and go
         self.review_bar.setFixedWidth(330)
         review_row=QHBoxLayout(); review_row.setSpacing(12); review_row.addWidget(self.review_bar); review_row.addWidget(self.coverage_label,1)
+        self.ear_box=QCheckBox("⌨ Keys follow the sound"); self.ear_box.setFocusPolicy(Qt.ClickFocus)   # v2.83
+        self.ear_box.setToolTip("On: the review keys (Ctrl+Enter, Alt+0 … 9, Alt+Q / W, Ctrl+Shift+Enter, Ctrl+B, Ctrl+Shift+Q) act on the line you hear, "
+                                "not on the line you clicked. That line has ⌨ on orange in front of it, and its number is shown here. A key pressed up to half a second after a "
+                                "line ended still goes to that line. While it plays, Ctrl+Enter ticks and does not jump. Paused: the line you paused on, until "
+                                "you choose another.\nWhile you type in a line (or clicked in its text) the keys stay with that line: click ▶▶ From here, or a line's number, to leave it.")
+        review_row.addWidget(self.ear_box)
         for b in self.voice_guess_btns: review_row.addWidget(b)
         review_row.addStrut(self.tool_points_btn.sizeHint().height())
         root.addLayout(review_row); root.addWidget(self.dupe_label)
@@ -967,6 +991,9 @@ class TranscriptEditor(QDialog):
         from .window_state import get_value
         try: self._panel_height=int(get_value("editor/panel_height",0)) or None
         except (TypeError,ValueError): self._panel_height=None
+        self.ear_box.setChecked(str(get_value("editor/keys_follow_sound","false")).lower()=="true")   # v2.83
+        if self.ear_box.isChecked(): self._ear_switched(True)
+        self.ear_box.toggled.connect(self.toggle_ear)
         self.panel_btn.setChecked(str(get_value("editor/panel_open","false")).lower()=="true")
         self._bottom_scroll.setVisible(self.panel_btn.isChecked())
         self.panel_btn.toggled.connect(self.toggle_panel)
@@ -1007,10 +1034,11 @@ class TranscriptEditor(QDialog):
     def _restore_state(self,state,label):
         from .activity_log import result
         result(label,f"lines={len(state)}")
-        row=self.table.currentRow()
+        row=self.table.currentRow(); in_list=self.table.hasFocus()
         self.segments=[dict(s) for s in state]; self._speaker_ids_cache=None
         self._render_segments(); self._highlighted_playback_row=-1
         if self.table.rowCount(): self.table.setCurrentCell(min(max(row,0),self.table.rowCount()-1),3)
+        if in_list: self._focus_to_list()   # v2.83: so the next Ctrl+Z undoes the step before, not typing in the text
         self._undo_state=[dict(s) for s in state]; self._undo_key=self._state_key(state)
         self._update_undo_buttons(); self.history.addItem(label); self._schedule_draft_save()
 
@@ -1210,6 +1238,7 @@ class TranscriptEditor(QDialog):
         # or trigger a database write. Real edits call _schedule_draft_save.
         self._suggestion_timer.start()   # v2.67: also while hidden, for the count on the button
         if hasattr(self,"voice_guess_btns"): self._show_voice_guesses()
+        if self._ear_on(): self._refresh_key_mark()
 
     def _rows_shared(self):
         """v2.82: every line as last read, when nothing was edited since: after a pause in typing the undo step, the
@@ -1224,6 +1253,7 @@ class TranscriptEditor(QDialog):
         self._dirty=True; self._rows_version+=1
         self._edit_version=getattr(self,"_edit_version",0)+1   # v2.45: the roll finder beside the editor looks again when this changes
         self._final_autosave_flushed=False
+        if self._ear_on() and self._key_row()!=self._key_mark: self._refresh_key_mark()   # v2.83: typing began while paused
         timer = getattr(self, "_draft_timer", None)
         if timer is not None: timer.start()
         coverage = getattr(self, "_coverage_timer", None)
@@ -1638,6 +1668,11 @@ class TranscriptEditor(QDialog):
         intervals.sort(key=lambda x:(x[0],x[1]))
         self._playback_intervals=intervals
         self._playback_starts=[x[0] for x in intervals]
+        if self._ear_on():   # v2.83: the rows may have moved
+            if self._ear_id is not None:
+                self._ear.row=self._row_for_edit_id(self._ear_id)
+                if self._ear.row<0: self._ear.forget(); self._ear_id=None
+            self._refresh_key_mark()
 
     def _speaker_label(self, sid):
         mapping=self.speaker_map.get(sid,{})
@@ -2122,6 +2157,110 @@ class TranscriptEditor(QDialog):
         self._notify("Time corrected. Do that again.")
 
     def _selected_row(self): return self.table.currentRow()
+
+    # ---- v2.83: the review keys follow the line being heard (review_by_ear) ----
+    def _ear_on(self):
+        box=getattr(self,"ear_box",None)
+        return box is not None and box.isChecked()
+
+    def _ear_playing(self): return self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+
+    def _selected_id(self):
+        row=self._selected_row()
+        return self._row_edit_id(row) if row>=0 else None
+
+    def _typing(self):
+        """Whether you are typing in a box of this window. Selecting a line puts the cursor in its text by itself: that is
+        not typing until you click there, type or move the cursor."""
+        w=QApplication.focusWidget()
+        if not isinstance(w,(QPlainTextEdit,QLineEdit)) or w.isReadOnly() or w.window() is not self: return False
+        return w.property("edit_id") is None or self._cursor_in is None or self._cursor_in!=self._cursor_of(w)
+
+    @staticmethod
+    def _cursor_of(w):
+        if isinstance(w,QLineEdit): return id(w),w.cursorPosition(),w.text()
+        return id(w),w.textCursor().position(),w.document().revision()
+
+    def _key_row(self):
+        """The line the review keys act on: the selected one, or with "Keys follow the sound" the one being heard (or paused
+        on, until another is selected). While you type it is the line you are in."""
+        if not self._ear_on() or self._ear.row is None or self._typing(): return self._selected_row()
+        if not self._ear_playing() and self._selected_id()!=self._ear_sel: return self._selected_row()
+        return self._ear.row
+
+    def _on_heard_line(self,fn):
+        """A review key: fn on the line the keys act on. That line becomes the selected one, so every key works as it always did."""
+        if not self._ear_on() or self._typing(): fn(); return
+        row=self._key_row()
+        if row>=0:
+            if self.table.isRowHidden(row):
+                self._notify("Nothing done: the line you hear is not in what Show lists now."); return
+            if self._undo_timer.isActive(): self._undo_capture()   # an edit just before is its own undo step
+            if row!=self._selected_row():
+                self._ensure_row(row); self.table.setCurrentCell(row,3)
+            self._ear_sel=self._selected_id()
+            from .activity_log import once
+            once("Review key on the line heard","playing" if self._ear_playing() else "paused")
+            self._focus_to_list()
+        fn(); self._focus_to_list(); self._refresh_key_mark()
+
+    def toggle_ear(self,on):
+        from .window_state import set_value
+        from .activity_log import result
+        set_value("editor/keys_follow_sound","true" if on else "false")
+        result("Keys follow the sound","on" if on else "off")
+        self._ear_switched(on)
+
+    def _ear_switched(self,on):
+        app=QApplication.instance()
+        if self._ear_focus: app.focusChanged.disconnect(self._focus_moved)
+        self._ear_focus=bool(on)
+        self._ear.forget(); self._ear_id=None
+        head=self.table.verticalHeader()
+        head.setMinimumWidth(head.fontMetrics().horizontalAdvance("88888  ⌨")+14 if on else 0)   # as wide with the mark as without: the text does not move
+        self._ear_min=self.ear_box.fontMetrics().horizontalAdvance("⌨ Keys follow the sound: line 88888")+32
+        self.ear_box.setMinimumWidth(self._ear_min if on else 0)
+        if on:
+            app.focusChanged.connect(self._focus_moved)
+            if self.player.playbackState()!=QMediaPlayer.PlaybackState.StoppedState: self._ear_moved(self.player.position())
+        self._refresh_key_mark()
+
+    def _focus_moved(self,_old,now):
+        try:
+            self._cursor_in=None
+            if isinstance(now,(QPlainTextEdit,QLineEdit)) and not (QApplication.mouseButtons() and now.rect().contains(now.mapFromGlobal(QCursor.pos()))):
+                self._cursor_in=self._cursor_of(now)   # put there by the program, not by a click on it
+            self._refresh_key_mark()
+        except RuntimeError: pass   # closing
+
+    def _focus_to_list(self):
+        """Out of the text the program put the cursor in: Ctrl+Z there would undo typing only."""
+        w=QApplication.focusWidget()
+        if w is not None and w.property("edit_id") is not None and w.window() is self: self.table.setFocus()
+
+    def _ear_moved(self,pos):
+        """The player is at pos (ms)."""
+        if not self._ear.moved(self._playback_intervals,self._playback_starts,pos/1000.0,time.monotonic(),self._speed(),self._ear_playing()):
+            if self._key_row()!=self._key_mark: self._refresh_key_mark()   # typing began
+            return
+        self._ear_id=self._row_edit_id(self._ear.row) if self._ear.row is not None else None
+        if not self._ear_playing(): self._ear_sel=self._selected_id()   # the playhead was put elsewhere while paused
+        self._refresh_key_mark()
+
+    def _ear_forget(self):
+        """Another line is played on purpose, or playing stopped: what was heard before does not count."""
+        self._ear.forget(); self._ear_id=None
+        if self._ear_on(): self._refresh_key_mark()
+
+    def _refresh_key_mark(self):
+        """⌨ in front of the line the review keys act on, and its number on the switch."""
+        row=self._key_row() if self._ear_on() else -1
+        self.ear_box.setText("⌨ Keys follow the sound"+(f": line {row+1}" if row>=0 else ""))
+        old=self._key_mark; self._key_mark=row
+        for r in {old,row}:
+            if 0<=r<self.table.rowCount(): self._set_playback_row_highlight(r,r==self._highlighted_playback_row)
+        if old!=row: self._show_voice_guesses()
+
     def add_below(self):
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
@@ -2443,7 +2582,7 @@ class TranscriptEditor(QDialog):
         self._filtered_playback_queue=[]; self._end_capture_row=None
         if not self.table.isRowHidden(row): self._go_to_row(row,focus=True)
         # Start a quarter of a second early so the first word is not clipped.
-        self.segment_stop_ms=int(seg['end']*1000)+250
+        self._ear_forget(); self.segment_stop_ms=int(seg['end']*1000)+250
         self.player.setPosition(max(0,int(seg['start']*1000)-250)); self.player.play()
 
     def _pause_or_resume_clip(self):
@@ -2793,7 +2932,7 @@ class TranscriptEditor(QDialog):
             except Exception: return {}
         dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self,counts=counts())
         dlg.judged.connect(lambda added,off: self.name_db.meta_set(cm.KEY,json.dumps(cm.learn(counts(),added,off))))
-        dlg.add.connect(self._add_missed)
+        dlg.add.connect(self._add_missed); dlg.add_match.connect(self._add_and_match)
         dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
         dlg.finished.connect(lambda *_: self._update_tool_counts())
         dlg.listen_again.connect(lambda: self.missed_speech(listen=True))
@@ -2851,16 +2990,17 @@ class TranscriptEditor(QDialog):
         if not data["heard"]: self._notify("No second voice was heard that the transcript does not have."); return
         self._show_missed(ms.still_missing(kept,self._read_rows()))
 
-    def _add_missed(self,chosen):
+    def _add_missed(self,chosen,note=True):
+        """-> (the new lines, how many were left out)."""
         from . import missed_speech as ms
         from .activity_log import result as log_result
         try: current=self._read_rows()
-        except Exception as e: self._timestamp_problem(e); return
+        except Exception as e: self._timestamp_problem(e); return [],0
         # v2.83: words a line at that moment has by now (added from another list, or corrected meanwhile) are not added again
         there=[h for h in chosen if ms.repeats(h,current)]; chosen=[h for h in chosen if not ms.repeats(h,current)]
         if there: log_result("Missed speech not added",f"{len(there)} already in the transcript")
         if not chosen:
-            self._notify("Nothing added: the transcript has those words at that moment already."); return
+            self._notify("Nothing added: the transcript has those words at that moment already."); return [],len(there)
         self._undo_capture()
         new=ms.new_lines(chosen,set(self._speaker_ids()))
         self.speaker_map.update(self._values_raw(current)[2])
@@ -2868,8 +3008,74 @@ class TranscriptEditor(QDialog):
         self._populate_speakers(); self._render_segments(); self._undo_capture()
         self.history.addItem(f"Missed speech: {len(new)} line(s) added"); self._schedule_draft_save()
         log_result("Missed speech added",f"{len(new)} lines")
-        self._notify(f"{len(new)} line(s) added (not ticked Reviewed). Ctrl+Z takes them out. Match voices checks who says them."
-                     +(f" {len(there)} left out: the transcript has those words there already." if there else ""))
+        if note: self._notify(f"{len(new)} line(s) added (not ticked Reviewed). Ctrl+Z takes them out. Match voices checks who says them."
+                              +(f" {len(there)} left out: the transcript has those words there already." if there else ""))
+        return new,len(there)
+
+    def _add_and_match(self,chosen):
+        """v2.83 (Add and match voices): the ticked lines go in, then Match voices listens to only those and gives each the
+        person it sounds most like. One undo step. Without voices to compare with, the lines are only added."""
+        from . import line_voice as lv
+        new,left=self._add_missed(chosen,note=False)
+        if not new: return
+        left=f" {left} left out: the transcript has those words there already." if left else ""
+        why=self._voices_busy() or ("" if self.name_db is not None and hasattr(self.name_db,"line_voices") else "voices need the session's database")
+        if not why:
+            learned=self._voice_learning(self._read_rows())
+            if not lv.can_learn(learned["own"],learned["others"]):
+                why=f"there are no voices to compare with yet (at least {lv.LEAST_LINES} Reviewed lines each of two people with a player set)"
+        lines={s["_edit_id"]:(self.run["recording_id"],lv.line_key(s)) for s in new if lv.has_sound(s)}
+        if why or not lines:
+            self._notify(f"{len(new)} line(s) added, not ticked Reviewed. Their speakers were not matched: {why or 'they are too short'}.{left} Ctrl+Z takes them out."); return
+        self._matching_new={"was":{s["_edit_id"]:s["speaker_id"] for s in new},"roles":learned["roles"],"left":left}
+        self._start_voices("Add and match voices",lines,learned,self._new_voices_finished,self._new_voices_failed)
+
+    def _new_voices_failed(self,message):
+        self._range_stop_ui(); n=len(self._matching_new["was"])
+        stopped="Stopped." in str(message)
+        if self.logger and not stopped: self.logger.error("Add and match voices failed | %s",message)
+        self._notify(f"{n} line(s) added, not ticked Reviewed. Their speakers were not matched: "+("you stopped it" if stopped else str(message))+". Ctrl+Z takes them out.")
+
+    def _new_voices_finished(self,data):
+        from . import line_voice as lv
+        from .activity_log import result as log_result
+        self._range_stop_ui()
+        req=self._matching_new; found=data["found"]; was=req["was"]
+        if data["new"]: self.name_db.save_line_voices(data["new"])
+        if data.get("overlaps") is not None: self.name_db.save_overlaps(self.run["recording_id"],data["overlaps"])
+        # beside what Match voices found for the other lines: "Voice fits nobody well" and Alt+Q / Alt+W know the new ones too
+        for key,more in (("voice_match",dict(found)),("voice_second",getattr(found,"second",{}))):
+            try: kept=json.loads(self.name_db.meta_get(f"{key}|{self.run['id']}") or "{}")
+            except Exception: kept={}
+            self.name_db.meta_set(f"{key}|{self.run['id']}",json.dumps({**kept,**more}))
+        self._voice_cache=None
+        self._undo_capture()   # what was edited meanwhile is a step of its own
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        mapping=self._values_raw(current)[2]
+        ids,entries=lv.speaker_for({who for who,_p in found.values()},current,mapping,req["roles"])
+        give=lv.likeliest_ids(found,ids)
+        lines,got=lv.given(current,was,give)
+        here=sum(s.get("_edit_id") in was for s in current)
+        if got:
+            self.speaker_map.update(mapping)
+            used={give[e] for e in got}
+            for sid,entry in entries.items():
+                if sid in used: self.speaker_map[sid]=entry
+            # one undo step: the lines are in every kept state as if they had come with this speaker
+            self._undo_stack=[lv.given(s,was,give)[0] for s in self._undo_stack]; self._redo_stack=[lv.given(s,was,give)[0] for s in self._redo_stack]
+            self._undo_state=lv.given(self._undo_state,was,give)[0]; self._undo_key=self._state_key(self._undo_state)
+            row=self._selected_id()
+            self.segments=lines; self._speaker_ids_cache=None
+            self._populate_speakers(); self._render_segments()
+            row=self._row_for_edit_id(row) if row is not None else -1
+            if row>=0: self._go_to_row(row)
+            self.history.addItem(f"Missed speech: {len(got)} added line(s) given a speaker by voice"); self._schedule_draft_save()
+        unsure=sum(1 for e in got if found[e][1]<lv.SURE)
+        log_result("Add and match voices",f"{len(was)} lines",f"{len(got)} given a speaker",f"{unsure} unsure",f"{data['seconds']} s")
+        if not here: self._notify("The added lines are not in the transcript any more: nothing was changed."); return
+        self._notify(f"{here} line(s) added, not ticked Reviewed; {len(got)} have the speaker they sound most like"
+                     +(f", {unsure} of them less than 90% sure (Show → “Voice fits nobody well”)" if unsure else "")+f".{req['left']} One Ctrl+Z takes them out.")
 
     def _numbers_finished(self,payload):
         from . import number_check as nc
@@ -3005,7 +3211,7 @@ class TranscriptEditor(QDialog):
 
     def _play_range(self,start,end):
         self._filtered_playback_queue=[]   # v2.83: Play shown does not go on after it
-        self.segment_stop_ms=int(end*1000)+250
+        self._ear_forget(); self.segment_stop_ms=int(end*1000)+250
         self.player.setPosition(max(0,int(start*1000)-250)); self.player.play()
 
     def _range_result(self,payload):
@@ -3735,10 +3941,10 @@ class TranscriptEditor(QDialog):
         if row<0:return
         try: seg=self._row_segment(row)
         except Exception as e: QMessageBox.warning(self,"Invalid timestamp",str(e)); return
-        self.segment_stop_ms=int(seg['end']*1000); self.player.setPosition(int(seg['start']*1000)); self.player.play()
+        self._ear_forget(); self.segment_stop_ms=int(seg['end']*1000); self.player.setPosition(int(seg['start']*1000)); self.player.play()
 
     def play_previous_segment(self):
-        row=self._selected_row()
+        row=self._key_row()   # v2.83: from the line heard, when the keys follow the sound
         if row<=0: return
         previous=row-1
         while previous>=0 and self.table.isRowHidden(previous): previous-=1
@@ -3755,7 +3961,7 @@ class TranscriptEditor(QDialog):
 
     def play_next_segment(self):
         """v2.46.1 (Alt+→): select the next shown segment and play it."""
-        row=self._selected_row(); n=self.table.rowCount()
+        row=self._key_row(); n=self.table.rowCount()
         following=row+1
         while following<n and self.table.isRowHidden(following): following+=1
         if following>=n: return
@@ -3767,6 +3973,8 @@ class TranscriptEditor(QDialog):
         state=self.player.playbackState()
         if state==QMediaPlayer.PlaybackState.PlayingState: self.player.pause(); return
         if state==QMediaPlayer.PlaybackState.PausedState and self.segment_stop_ms is not None: self.player.play(); return
+        if (state==QMediaPlayer.PlaybackState.PausedState and self._ear_on() and not self._clip_done and self._ear.row is not None
+                and self._selected_id()==self._ear_sel): self.player.play(); return   # v2.83: go on listening from where you paused
         self.play_selected_segment()
 
     def review_and_next(self):
@@ -3776,6 +3984,8 @@ class TranscriptEditor(QDialog):
         box=self._cw(row,4)
         if box is not None and not box.isChecked():
             box.setChecked(True); self._undo_capture()   # its own undo step, even when pressed quickly in a row
+        if self._ear_on() and self._ear_playing() and not self._typing():   # v2.83: the sound goes on to the next line by itself
+            self._notify(f"Line {row+1}: Reviewed"); return
         self.jump_unreviewed()
 
     # ---- v2.75: bookmarks, and Reviewed for a run of lines by one speaker ----
@@ -3912,6 +4122,7 @@ class TranscriptEditor(QDialog):
         rows=[("Alt+0 … Alt+9",f"Set the selected line's speaker and tick Reviewed (stays on the line). Here: {keys}. "
                                "Speakers numbered 10 and above have no key."),
               ("Alt+Q / Alt+W","Voice unsure (after Match voices): give the line the likeliest / next likeliest person and tick Reviewed"),
+              ("⌨ Keys follow the sound","When ticked (above the lines): the review keys act on the line you hear, marked ⌨, not on the line you clicked"),
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
@@ -4089,7 +4300,7 @@ class TranscriptEditor(QDialog):
         if row<0:return
         try: seg=self._row_segment(row)
         except Exception as e: QMessageBox.warning(self,"Invalid timestamp",str(e)); return
-        self.segment_stop_ms=None; self.player.setPosition(int(seg['start']*1000)); self.player.play()
+        self._ear_forget(); self.segment_stop_ms=None; self.player.setPosition(int(seg['start']*1000)); self.player.play()
 
     def _seek_to_slider(self):
         if self._seek_dragging: return
@@ -4126,7 +4337,10 @@ class TranscriptEditor(QDialog):
             self.seek_slider.blockSignals(True); self.seek_slider.setValue(int(pos)); self.seek_slider.blockSignals(False)
         if self._requested_seek_ms is not None and abs(pos-self._requested_seek_ms) <= 180:
             self._requested_seek_ms=None
+        if self._ear_on() and not self._audio_recovery_pending: self._ear_moved(pos)   # v2.83
         if self.segment_stop_ms is not None and pos>=self.segment_stop_ms:
+            self._clip_done=True
+            if self._filtered_playback_queue: self._ear.clip_ended(time.monotonic())
             self.player.pause(); self.segment_stop_ms=None
             if self._filtered_playback_queue:
                 QTimer.singleShot(80,self._play_next_filtered_segment)
@@ -4152,13 +4366,17 @@ class TranscriptEditor(QDialog):
     def _set_playback_row_highlight(self,row,enabled):
         # Use the vertical row header as a playhead marker. Do not restyle or
         # select the transcript editor widget: that keeps its cursor/focus intact.
-        label = f"{row + 1}  ▶" if enabled else str(row + 1)
+        keys=self._ear_on() and row==self._key_mark   # v2.83: the review keys act on this line
+        label = f"{row + 1}  ⌨" if keys else f"{row + 1}  ▶" if enabled else str(row + 1)
         marker=QTableWidgetItem(label)
         marker.setTextAlignment(Qt.AlignCenter)
         if enabled:
             marker.setBackground(QColor("#D9EAF7"))
             marker.setForeground(QColor("#005A9C"))
             marker.setToolTip("Audio playhead is in this segment")
+        if keys:
+            marker.setBackground(QColor("#F5A623")); marker.setForeground(QColor("#1A1A1A"))
+            marker.setToolTip("The review keys act on this line (Keys follow the sound)")
         self.table.setVerticalHeaderItem(row,marker)
 
     # ---- volume (0-100%) and louder / levelled listening copies (v2.20.2) ----------------------
@@ -4294,6 +4512,10 @@ class TranscriptEditor(QDialog):
             if self.logger: self.logger.exception("Could not restore playback position after audio reset")
 
     def _playback_state(self,state):
+        if state==QMediaPlayer.PlaybackState.PlayingState: self._clip_done=False; self._ear.resumed(time.monotonic())   # v2.83
+        elif state==QMediaPlayer.PlaybackState.PausedState: self._ear_sel=self._selected_id()
+        elif not self._audio_recovery_pending: self._ear_forget()
+        if self._ear_on(): self._refresh_key_mark()
         if state==QMediaPlayer.PlaybackState.PlayingState:
             self.pause_btn.setText("Ⅱ Pause")
             if abs(self.player.playbackRate()-self._speed())>0.001: self.player.setPlaybackRate(self._speed())  # a source switch can reset it

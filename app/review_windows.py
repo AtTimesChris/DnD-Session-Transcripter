@@ -462,6 +462,7 @@ class MissedSpeechDialog(QDialog):
     put the words right first. signals: add(list of lines), dropped(list of the lines left), listen_again()."""
 
     add = Signal(list)
+    add_match = Signal(list)      # v2.83: the same, then Match voices on them
     dropped = Signal(list)
     listen_again = Signal()
     second_voices = Signal()
@@ -489,6 +490,9 @@ class MissedSpeechDialog(QDialog):
             QShortcut(QKeySequence(key), self.table, activated=lambda f=fn: f(key=True), context=Qt.WidgetShortcut).setAutoRepeat(False)
         row = QHBoxLayout()
         for text, tooltip, fn in (("Add the ticked lines", "Put them in the transcript at their times.", self._add),
+                                  ("Add and match voices", "Put the ticked lines in the transcript, then listen to only those and give each the person it sounds most like "
+                                   "(Match voices). Not ticked Reviewed; one Ctrl+Z in the editor takes them out. Needs a few Reviewed lines of two people.",
+                                   lambda: self._add(self.add_match)),
                                   ("Add this line (Enter)", "Put the selected line in the transcript, ticked or not, then go to the next one and play it.", self._add_selected),
                                   ("Not needed (Delete)", "Take the selected lines off this list, then go to the next one and play it.", self._drop),
                                   ("▶ Play (Space)", "Play the selected stretch.", lambda: self._play(self.table.currentRow())),
@@ -529,16 +533,16 @@ class MissedSpeechDialog(QDialog):
             out.append(dict(x, text=text, words=x.get("words") if text == x["text"] else [], little=self.table.item(r, 0).checkState() != Qt.Checked))
         return out
 
-    def _add(self):
+    def _add(self, signal=None):
         rows = self._rows()
-        self._put(rows, [r for r, x in enumerate(rows) if not x["little"] and x["text"]])
+        self._put(rows, [r for r, x in enumerate(rows) if not x["little"] and x["text"]], signal)
 
-    def _put(self, rows, take):
+    def _put(self, rows, take, signal=None):
         """Rows `take` into the transcript: the editor leaves out what it has already (_add_missed)."""
         if take:
             chosen = [rows[r] for r in take]
             self.heard = [x for r, x in enumerate(rows) if r not in take]; self._judge(chosen, []); self._fill()
-            self.add.emit(chosen); self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
+            (signal or self.add).emit(chosen); self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
 
     def _add_selected(self, key=False):
         """v2.83 (Enter): the selected line(s), ticked or not; then the next one."""

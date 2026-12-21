@@ -78,6 +78,31 @@ def enough(own, others):
     return len({who.casefold() for _k, who in list(own) + list(others)}) >= LEAST_PEOPLE
 
 
+def can_learn(own, others):
+    """v2.83: whether two people or more have enough Reviewed lines to be recognised (recognise() needs them too)."""
+    count = {}
+    for _k, who in list(own) + list(others):
+        count[who.casefold()] = count.get(who.casefold(), 0) + 1
+    return sum(n >= LEAST_LINES for n in count.values()) >= LEAST_PEOPLE
+
+
+def likeliest_ids(found, ids):
+    """{edit_id: speaker id} of the person each line sounds most like, however sure."""
+    return {e: ids[str(who).casefold()] for e, (who, _p) in found.items() if str(who).casefold() in ids}
+
+
+def given(segments, was, give):
+    """The lines with the speaker in give for those that still have the one in was ({edit_id: speaker id}) and are not
+    Reviewed. -> (new list, ids of the lines that now have the speaker they were given). segments is left as it is."""
+    out, got = [], []
+    for s in segments:
+        e = s.get("_edit_id")
+        if e in was and give.get(e) and not s.get("speaker_confirmed") and (s.get("speaker_id") or "") == was[e]:
+            s = dict(s, speaker_id=give[e]); got.append(e)
+        out.append(s)
+    return out, got
+
+
 def fingerprint(exact, wide):
     """One vector from a line's two fingerprints (its own sound, and with a quarter second more each side)."""
     parts = []

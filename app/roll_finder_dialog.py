@@ -9,7 +9,7 @@ import re
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QTableWidget, QTableWidgetItem,
                                QHeaderView, QAbstractItemView, QPushButton, QDialogButtonBox, QGridLayout, QSplitter,
-                               QWidget, QGroupBox, QMessageBox, QInputDialog, QCheckBox, QSizePolicy)
+                               QWidget, QGroupBox, QMessageBox, QInputDialog, QCheckBox, QSizePolicy, QScrollArea, QFrame)
 from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
@@ -339,7 +339,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.details_box = QGroupBox("Selected roll"); dl = QVBoxLayout(self.details_box); dl.setContentsMargins(8, 4, 8, 6)
         self.details = QLabel("Select a row."); self.details.setWordWrap(True); self.details.setTextFormat(Qt.RichText)
         self.details.setAlignment(Qt.AlignTop | Qt.AlignLeft); self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        dl.addWidget(self.details, 1)
+        # v2.83: in a scrolling box: with a long flag the wrapped text was taller than its place, and its end was cut off
+        self.details_scroll = QScrollArea(); self.details_scroll.setWidgetResizable(True); self.details_scroll.setFrameShape(QFrame.NoFrame)
+        self.details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.details_scroll.setWidget(self.details)
+        self.details_scroll.setMinimumHeight(110); dl.addWidget(self.details_scroll, 1)
         self._detail_holder = QVBoxLayout(); self._detail_edit = None   # v2.79: Used / Target / Adv / Result set here too
         dl.addLayout(self._detail_holder)
         self.all_cols_btn = QPushButton("⇆ All columns"); self.all_cols_btn.setCheckable(True)
@@ -2330,7 +2333,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
             once("Chance of success shown", x.get("key", ""), odds)
         if odds:
             parts.append(f"<b>Chance of success:</b> {_html.escape(odds)}")
-        for label, value in (("Flags", "; ".join(x.get("flags") or [])), ("Check this", x.get("odd") or ""),
+        flags = [" ".join(str(f).split()) for f in x.get("flags") or []]
+        if flags:   # v2.83: at the top, one under the other, so all of them can be read (and fit a screenshot)
+            parts.insert(0, "<b>Flags:</b>" + (" " if len(flags) == 1 else "<br>⚑ ") + "<br>⚑ ".join(_html.escape(f) for f in flags))
+            once("Flags shown in full", x.get("key", ""), len(flags))
+        for label, value in (("Check this", x.get("odd") or ""),
                              ("Why not counted", x.get("reason") or "")):
             if value:
                 parts.append(f"<b>{label}:</b> {_html.escape(' '.join(str(value).split()))}")
@@ -2477,7 +2484,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             from .number_check import candidates
             rolls = [(x["start"], (x.get("result") or {}).get("total")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
             heard = candidates(self.ctx.heard_numbers(), getattr(self, "segments", []), dismissed, rolls)
-        return extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
+        first = [c for c in rest if c.get("told") or c.get("back")]   # v2.83: What happened tells of it, or the DM says it back
+        rest = [c for c in rest if not (c.get("told") or c.get("back"))]
+        return first + extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
 
     def _possible_rolls(self):
         open_one = getattr(self, "_possible_win", None)
@@ -3953,7 +3962,8 @@ class PossibleRollsDialog(QDialog):
         lay = QVBoxLayout(self)
         intro = QLabel("Numbers said soon after an ask for a roll, a declared attack or a turn hand-off that the roll finder did "
                        "not take as a roll. Nothing is added by itself. A: add it in Add roll (Who = the line's speaker). "
-                       "D: dismiss it (remembered). Space or ▶ plays the line.")
+                       "D: dismiss it (remembered). Space or ▶ plays the line.\n"
+                       "First come, in bold under Why: “What happened: …” (a point of What happened tells of this roll) and “the DM says it back”.")
         intro.setWordWrap(True); tone(intro, "dim"); lay.addWidget(intro)
         # v2.73: Probably = the roll it is believed to be (from the ask or attack before it); Add roll opens with it
         self.table = QTableWidget(0, 6)
@@ -3961,7 +3971,12 @@ class PossibleRollsDialog(QDialog):
         h = self.table.horizontalHeader()
         for c in (0, 1, 2, 3):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(4, QHeaderView.Stretch); h.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        for c in (4, 5):   # v2.83: half each and wrapped; Why took its longest text's width and left nothing for Line
+            h.setSectionResizeMode(c, QHeaderView.Stretch)
+        self.table.setWordWrap(True); self.table.setTextElideMode(Qt.ElideNone)
+        self._row_timer = QTimer(self); self._row_timer.setSingleShot(True); self._row_timer.setInterval(60)
+        self._row_timer.timeout.connect(self.table.resizeRowsToContents)
+        h.sectionResized.connect(lambda c, *_: self._row_timer.start() if c >= 4 else None)
         self.table.horizontalHeaderItem(3).setToolTip("The roll this number is believed to be. — when nothing says. "
                                                       "Add roll opens with it chosen; change it there if it is wrong.")
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -4002,13 +4017,18 @@ class PossibleRollsDialog(QDialog):
                     c.get("probably") or "—", c["text"], why_with_ask(c, self.finder.fmt_time)]
             for k, v in enumerate(vals):
                 it = QTableWidgetItem(v); it.setForeground(grey); self.table.setItem(i, k, it)
+            if c.get("told") or c.get("back"):
+                it = self.table.item(i, 5); f = it.font(); f.setBold(True); it.setFont(f); it.setData(Qt.ForegroundRole, None)
             self.table.item(i, 1).setToolTip("✓ = the line's speaker is ticked Reviewed" if c["reviewed"] else "")
             if c.get("trigger_text"):
                 self.table.item(i, 5).setToolTip(f"{self.finder.fmt_time(c['trigger_start'])[:8]}  {c['trigger_text']}")
         self.table.resizeRowsToContents()
         if self.items:
             self.table.selectRow(min(max(keep, 0), len(self.items) - 1))
-        self.count.setText(f"{len(self.items)} possible roll(s)")
+        told, back = (sum(1 for c in self.items if c.get(k)) for k in ("told", "back"))
+        self.count.setText(f"{len(self.items)} possible roll(s)" + (f" · {told} from What happened" if told else "") + (f" · {back} said back by the DM" if back else ""))
+        from .activity_log import once
+        once("Possible rolls list", f"{len(self.items)} rows", f"{told} from What happened", f"{back} said back")
 
     def listen_again(self):
         self.finder.ctx.listen_numbers(self.refill)

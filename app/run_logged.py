@@ -1,5 +1,5 @@
 """Run a child command and mirror its merged output to console and UTF-8 log."""
-import argparse, os, subprocess, sys
+import argparse, os, subprocess, sys, time
 from pathlib import Path
 
 p = argparse.ArgumentParser()
@@ -29,8 +29,12 @@ with log.open("a", encoding="utf-8", errors="replace", newline="") as out:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if hidden else 0
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL if hidden else None,
                             text=True, encoding="utf-8", errors="replace", bufsize=1, universal_newlines=True, creationflags=flags)
+    if not hidden and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")   # v2.83: a sign the console cannot show ended this script, and the log with it
     for line in proc.stdout:
         if not hidden:
             sys.stdout.write(line); sys.stdout.flush()
         out.write(line); out.flush()
-    raise SystemExit(proc.wait())
+    code = proc.wait()
+    out.write(f"--- ENDED {time.strftime('%Y-%m-%d %H:%M:%S')}: exit code {code} ---\n"); out.flush()   # v2.83: also when it was ended from outside
+    raise SystemExit(code)

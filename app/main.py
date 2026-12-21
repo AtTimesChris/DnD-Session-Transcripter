@@ -14,6 +14,11 @@ def main():
     def log_uncaught(exc_type, exc_value, exc_traceback):
         logger.critical("Uncaught application exception", exc_info=(exc_type, exc_value, exc_traceback))
     sys.excepthook = log_uncaught
+    try:   # v2.83: a crash inside Qt or the audio driver leaves its place in the log too (it only stopped before)
+        import faulthandler
+        faulthandler.enable(sys.__stderr__)
+    except Exception:
+        pass
     qInstallMessageHandler(qt_message_handler)
     from . import icon
     icon.set_app_id()   # v2.80.1: the taskbar groups the window with the desktop shortcut (same AppUserModelID)
@@ -34,6 +39,18 @@ def main():
     configure_window_state(f"{config['data_dir']}/window_state.ini")   # v2.46.1: windows open where you left them
     from . import text_size
     text_size.apply(app)   # v2.80: View → Text size
+    from . import one_copy   # v2.83: before anything opens the database
+    only = one_copy.OneCopy(config["data_dir"])
+    state = only.claim()
+    if state == one_copy.SHOWN:
+        logger.info("Already open: its window was brought to the front; this second start ends")
+        return
+    if state == one_copy.SILENT:
+        logger.warning("Already open, but it does not answer")
+        if QMessageBox.question(None, APP_NAME, "Local SessionKeeper is open already, but it does not answer: it may still be busy, or it hangs.\n\n"
+                                "Two copies at once can overwrite each other's work. Wait a moment and try again, or end the old one in Task Manager "
+                                "first.\n\nOpen a second copy anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
     db_path = f"{config['data_dir']}/localsessionkeeper.sqlite3"
     note = ""
     try:   # v2.82 (N153): before this version can change any table
@@ -50,6 +67,7 @@ def main():
     db = Database(db_path)
     window = MainWindow(db, config, logger)
     window.show()
+    only.on_show(lambda: one_copy.to_front(window))
     if note:
         from PySide6.QtCore import QTimer
         QTimer.singleShot(1500, lambda: window._notify_main(note))
@@ -61,6 +79,7 @@ def main():
             logger.info("Application shutdown complete")
         except Exception:
             logger.exception("Shutdown error")
+        only.release()
 
     app.aboutToQuit.connect(shutdown)
     code = app.exec()

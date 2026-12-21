@@ -189,8 +189,8 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
                                                  {"ask": "after an ask for a roll", "attack": "after a declared attack",
                                                   "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)" if why else "") if x),
                     "reviewed": bool(s.get("speaker_confirmed")), "probably": (told_kind(told, n) if told else "") or probably(why, said, text),
-                    "trigger_text": said, "trigger_start": t - gap})
-    out.sort(key=lambda c: (-c["score"], c["start"]))
+                    "trigger_text": said, "trigger_start": t - gap, "told": bool(told), "back": back})
+    out.sort(key=lambda c: (not c["told"], not c["back"], -c["score"], c["start"]))   # as the score only, a told one could come later
     return out
 
 

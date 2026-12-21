@@ -1965,8 +1965,14 @@ class TranscriptEditor(QDialog):
     def _read_rows(self):
         result=[]
         previous_by_id={s.get('_edit_id'):s for s in self.segments if s.get('_edit_id')}
+        built,item,staged,role=self.table.cellWidget,self.table.item,self._staged,Qt.UserRole
         for r in range(self.table.rowCount()):
-            try: seg=self._row_segment(r)
+            try:
+                # v2.83: a row not built yet (nearly all of them) is read straight from its segment, as _row_segment does
+                it=item(r,0) if built(r,0) is None else None; s=staged.get(it.data(role)) if it is not None else None
+                seg=self._row_segment(r) if s is None else {"_edit_id":s['_edit_id'],"start":float(s.get('start',0)),"end":float(s.get('end',0)),
+                    "speaker_id":s.get('speaker_id') or "","text":str(s.get('text','')).strip(),
+                    "speaker_confirmed":bool(s.get('speaker_confirmed',False)),"confirmed_voice_sample":bool(s.get('confirmed_voice_sample',False))}
             except Exception as e:
                 bad=[f"{'Start' if c==0 else 'End'} time \u201c{t}\u201d" for row,c,t,_ in self._bad_times() if row==r]
                 raise ValueError(f"Segment row {r+1}: {', '.join(bad) or e}")
@@ -2660,6 +2666,8 @@ class TranscriptEditor(QDialog):
 
     def _show_missed(self,heard):
         from .review_windows import MissedSpeechDialog
+        from .activity_log import result as log_result
+        log_result("Missed speech list",f"{len(heard)} offered, none in the transcript already")
         old=getattr(self,"_missed_win",None)
         if old is not None: old.close()
         from . import choice_memory as cm
@@ -2731,6 +2739,11 @@ class TranscriptEditor(QDialog):
         from .activity_log import result as log_result
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
+        # v2.83: words a line at that moment has by now (added from another list, or corrected meanwhile) are not added again
+        there=[h for h in chosen if ms.repeats(h,current)]; chosen=[h for h in chosen if not ms.repeats(h,current)]
+        if there: log_result("Missed speech not added",f"{len(there)} already in the transcript")
+        if not chosen:
+            self._notify("Nothing added: the transcript has those words at that moment already."); return
         self._undo_capture()
         new=ms.new_lines(chosen,set(self._speaker_ids()))
         self.speaker_map.update(self._values_raw(current)[2])
@@ -2738,7 +2751,8 @@ class TranscriptEditor(QDialog):
         self._populate_speakers(); self._render_segments(); self._undo_capture()
         self.history.addItem(f"Missed speech: {len(new)} line(s) added"); self._schedule_draft_save()
         log_result("Missed speech added",f"{len(new)} lines")
-        self._notify(f"{len(new)} line(s) added (not ticked Reviewed). Ctrl+Z takes them out. Match voices checks who says them.")
+        self._notify(f"{len(new)} line(s) added (not ticked Reviewed). Ctrl+Z takes them out. Match voices checks who says them."
+                     +(f" {len(there)} left out: the transcript has those words there already." if there else ""))
 
     def _numbers_finished(self,payload):
         from . import number_check as nc
@@ -2747,7 +2761,7 @@ class TranscriptEditor(QDialog):
         data=json.loads(payload); parts,segments,done=self._numbers_request; self._numbers_request=None
         found=nc.mark_again(nc.new_numbers(parts,data.get("clips") or [],segments),data.get("clips2") or [])
         self.name_db.meta_set(f"numbers_heard|{self.run['id']}",json.dumps(found))
-        twice=sum(1 for f in found if f["again"])
+        twice=sum(1 for f in found if f["again"]); log_result("Numbers without counting on noise",f"{len(found)} listed")
         log_result("Listen again for numbers",f"{len(found)} offered",f"{twice} heard twice",f"{data.get('settings',{}).get('seconds')} s")
         self._notify(f"Listened again: {len(found)} number(s) not in the transcript, {twice} of them heard twice. They are in the roll finder → Possible rolls."
                      if found else "Listened again: no numbers that are not in the transcript already.")
@@ -4052,8 +4066,10 @@ class TranscriptEditor(QDialog):
 
     def _begin_audio_reload(self):
         """Remember where playback and the list were, then stop. Used before every source reload."""
-        self._audio_recovery_resume=self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState
-        self._audio_recovery_position=int(self.player.position() or 0)
+        playing=self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState
+        if playing or not self._audio_recovery_pending:   # v2.83: a second reload before the first was done (the sound device
+            self._audio_recovery_resume=playing           # goes, another takes over) kept the place 0:00 and did not play on
+            self._audio_recovery_position=int(self.player.position() or 0)
         self._audio_recovery_scroll=self.table.verticalScrollBar().value()
         self._audio_recovery_pending=True
         self.player.stop()
@@ -4087,7 +4103,16 @@ class TranscriptEditor(QDialog):
     def _recover_audio_output(self):
         if not self._play_path or not Path(self._play_path).is_file(): return
         try:
+            from .activity_log import result as log_result
             self._begin_audio_reload()
+            at=fmt_time(self._audio_recovery_position/1000)[:8]
+            if not self._default_output_id():   # v2.83: nothing to play on: wait for a device, and do not start by itself then
+                self._audio_recovery_resume=False
+                self.playback_label.setText("No sound output · check Windows sound settings")
+                log_result("Sound output","none",at)
+                self._notify(f"Windows has no sound output now, so playback stopped at {at}. When one is back, press Play."); return
+            log_result("Sound output","changed",at,"plays on" if self._audio_recovery_resume else "was not playing")
+            if self._audio_recovery_resume: self._notify(f"The sound output changed: playback goes on from {at} on the new one.")
             self.audio_output.setDevice(QMediaDevices.defaultAudioOutput())
             self.player.setSource(QUrl())  # same file again: clear first so Qt really reloads it
             self.player.setSource(QUrl.fromLocalFile(str(Path(self._play_path).resolve())))

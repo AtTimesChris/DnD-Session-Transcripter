@@ -59,13 +59,25 @@ def clips_for(parts):
     return [(max(0.0, a - EDGE), b + EDGE) for a, b in parts]
 
 
+def no_counting(items, key=lambda x: x, run=5, gap=3.0):
+    """items without the ones Whisper counted up by itself on noise ("3, 4, 5, 6…" up to 46 was offered in one session, all on
+    the same few lines). key(item) -> (time, number). A run: `run` or more numbers, each 1 or 2 up and at most `gap` s later."""
+    items, out, going = sorted(items, key=key), [], []
+    for x in items:
+        if going and not (key(x)[0] - key(going[-1])[0] <= gap and 1 <= key(x)[1] - key(going[-1])[1] <= 2):
+            out += going if len(going) < run else []
+            going = []
+        going.append(x)
+    return out + (going if len(going) < run else [])
+
+
 def _numbers(clip):
-    """[(time, number)] in a clip's words."""
+    """[(time, number)] in a clip's words, without counting."""
     out = []
     for seg in clip.get("segments") or []:
         for w in seg.get("words") or []:
             out += [((w["start"] + w["end"]) / 2, int(x)) for x in words_of(w.get("word")) if x.isdigit()]
-    return out
+    return no_counting(out)
 
 
 def _written(segments):
@@ -84,7 +96,11 @@ def new_numbers(parts, clips, segments):
                 continue
             if not any(o["n"] == n and abs(o["t"] - t) < 4 for o in out):
                 out.append({"t": round(t, 1), "n": n, "again": False})
-    return out
+    return no_counting(out, _when)
+
+
+def _when(f):
+    return float(f["t"]), int(f["n"])
 
 
 def again_clips(found):
@@ -108,7 +124,7 @@ def candidates(found, segments, dismissed=(), rolls=()):
     written, gone = _written(segments), set(dismissed or ())
     lines = [s for s in segments if str(s.get("text") or "").strip()]
     out = []
-    for f in found or []:
+    for f in no_counting(found or [], _when):   # also in what an earlier listen kept
         t, n = float(f["t"]), int(f["n"])
         key = f"heard|{t:.1f}|{n}"
         if key in gone or not lines or any(x - NEAR <= t <= y + NEAR and n == m for x, y, m in written):

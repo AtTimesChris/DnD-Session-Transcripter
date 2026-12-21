@@ -803,15 +803,18 @@ class MainWindow(QMainWindow):
         from .activity_log import result as log_result
         from .background import run_blocking_in_thread
         from .media import ffmpeg_executable
-        from .recording_health import faults, measure
+        from .recording_health import faults, measure, repairable
         exe = ffmpeg_executable()
         if not exe:
             return
+        fixable = []
         def check():
             out = []
             for path in paths:
                 try:
-                    out.append((Path(path).name, faults(measure(path, exe))))
+                    m = measure(path, exe); out.append((Path(path).name, faults(m)))
+                    if repairable(m):
+                        fixable.append(path)
                 except Exception as exc:   # a check that fails says nothing about the recording
                     out.append((Path(path).name, [])); self.logger.info("Recording check skipped | %s", exc)
             return out
@@ -821,7 +824,32 @@ class MainWindow(QMainWindow):
             self.logger.exception("Recording check failed"); return
         log_result("Recording check", f"{len(paths)} checked", f"{len(found)} with a fault")
         if found:
+            log_result("Recording fault", *(f"{'; '.join(f)}" for _name, f in found))
             self._notify("⚠ Check before transcribing. " + " ".join(f"{name}: {'; '.join(f)}." for name, f in found))
+        for path in fixable:
+            self._offer_repair(path, exe, "; ".join(next((f for name, f in found if name == Path(path).name), [])))
+
+    def _offer_repair(self, path, exe, fault):
+        """v2.83: a recording FFmpeg can partly read: on Yes, a new file beside it with the sound that is left."""
+        from .activity_log import result as log_result
+        from .background import run_blocking_in_thread
+        from .recording_health import repair, repaired_name
+        name = Path(path).name
+        if QMessageBox.question(self, "Repair recording", f"{name}: {fault}.\n\nFFmpeg can make a new file with all the sound that can still be read:\n"
+                                f"{repaired_name(path).name}\nin the same folder, and add it to the list. Sound that is missing does not come back.\n\n"
+                                "The original file is not changed. Make it?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        try:
+            new, got = run_blocking_in_thread(repair, path, exe, parent=self, label="Making a repaired copy…")
+        except Exception as exc:
+            self.logger.exception("Repair failed"); new, got = None, str(exc)
+        if new is None:
+            log_result("Recording repair", "failed", got)
+            self._notify(f"{name} could not be repaired: {got}. Nothing was changed. Copy it again from the phone or recorder it was made on."); return
+        log_result("Recording repair", "made", f"{got:.0f} s")
+        self.db.add_recording(self.current_campaign_id, str(new)); self.refresh_recordings(); self.refresh_jobs()
+        self._notify(f"Repaired copy made and added: {new.name}, {int(got // 3600)}:{int(got % 3600 // 60):02d}:{int(got % 60):02d} long. "
+                     f"The original is as it was; its session in the list can go (Delete recording…) once the copy sounds right.")
 
     # ---- columns start fitted to their text; dragging a header edge keeps that width from then on
     def _setup_resizable_columns(self, table, key):
@@ -2920,7 +2948,10 @@ class MainWindow(QMainWindow):
         self._close_diarization_progress()
         try:
             key = f"missed_speech|{self._missed_run}"
-            kept = [h for h in json.loads(self.db.meta_get(key) or "[]") if not h.get("over")] + data["heard"]
+            from .missed_speech import without_repeats
+            heard = [h for h in json.loads(self.db.meta_get(key) or "[]") if not h.get("over")]
+            data["heard"] = without_repeats(data["heard"], heard)   # v2.83: not what Missed speech offers there already
+            kept = heard + data["heard"]
             if data["heard"]:
                 self.db.meta_set(key, json.dumps(sorted(kept, key=lambda h: h["start"])))
             self.db.meta_set(f"second_voices|{self._missed_run}", "1")   # by itself only once: what you take off the list stays off

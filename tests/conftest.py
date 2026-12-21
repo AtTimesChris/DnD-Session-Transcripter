@@ -32,3 +32,18 @@ def _windows_closed_at_the_end():
         app.processEvents(); gc.collect()
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _keys_let_go():
+    """v2.83: a test that sends Shift+Tab as an event left Shift held down for Qt, so in later tests selecting a row did nothing."""
+    yield
+    import sys
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance()
+    if isinstance(app, QApplication) and app.keyboardModifiers() != Qt.NoModifier:
+        from PySide6.QtTest import QTest
+        w = QWidget(); QTest.keyRelease(w, Qt.Key_Shift); w.deleteLater()

@@ -27,7 +27,7 @@ class QuotesDialog(QDialog):
         self.lines_fn, self.who, self.play, self.go_to, self.session, self.on_change = lines_fn, who, play, go_to, session, on_change
         self.names, self.dm = list(names or ()), set(dm or ())
         self.characters = dict(characters or {})   # v2.73: {player: character}, to credit in-character quotes
-        self.setWindowTitle("Quotes" + (f": {session}" if session else "")); self.resize(1100, 680)
+        self.setWindowTitle("Quotes" + (f": {session}" if session else "")); from .window_state import fit_screen; fit_screen(self, 1300, 960)
         lay = QVBoxLayout(self)
         intro = QLabel("Quotes you keep go into the session's notes with who said them and when. The suggestions are lines "
                        "the table reacted to, or in-character lines about the campaign; nothing is kept by itself. K keeps the "
@@ -107,7 +107,7 @@ class QuotesDialog(QDialog):
         for combo in (self.kind, self.order, self.table_talk):
             combo.currentIndexChanged.connect(self._view_changed)
         from .window_state import remember, separate
-        remember(self); separate(self)
+        remember(self, layout=283); separate(self)
         from .notices import attach
         attach(self)
 

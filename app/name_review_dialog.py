@@ -50,7 +50,7 @@ class NameReviewDialog(QDialog):
         self.chosen = []
         self.line_edits = {}  # edit_id -> the whole line as the user rewrote it (v2.30.1)
         self.setWindowTitle("Correct names")
-        self.resize(1200, 680)
+        from .window_state import fit_screen; fit_screen(self, 1560, 960)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         intro = QLabel("Possible misspelled campaign names. Nothing is ticked and nothing changes until you tick rows and press "
@@ -146,7 +146,7 @@ class NameReviewDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._scan()
-        from .window_state import remember, separate; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember, separate; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
         separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 

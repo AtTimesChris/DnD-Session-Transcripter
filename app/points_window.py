@@ -87,7 +87,7 @@ class PointsDialog(QDialog):
         self.campaign_id = campaign_id
         self.points, self.rows, self._filling, self._thread, self._packed = [], [], False, None, None
         self._known, self._party, self._words, self._doubts, self.replaced = [], [], set(), {}, 0
-        self.setWindowTitle("What happened" + (f": {session}" if session else "")); self.resize(1150, 700)
+        self.setWindowTitle("What happened" + (f": {session}" if session else "")); from .window_state import fit_screen; fit_screen(self, 1450, 960)
         lay = QVBoxLayout(self)
         intro = QLabel("The session as points in order. Keep (K) the right ones, put a point right by double-clicking its time, kind, person or "
                        "words, and dismiss (D) the rest. Changing the person also changes the name in the words. Only kept points go in the "
@@ -112,7 +112,7 @@ class PointsDialog(QDialog):
             QShortcut(QKeySequence(key), self.table, activated=fn, context=Qt.WidgetShortcut)
         self.refill()
         from .window_state import remember, separate
-        remember(self); separate(self)
+        remember(self, layout=283); separate(self)
         from .notices import attach
         attach(self)
         if not self.points:   # the first time: start with what the transcript gives

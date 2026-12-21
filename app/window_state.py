@@ -29,10 +29,23 @@ def _splitters(window):
     return [s for s in window.findChildren(QSplitter) if s.window() is window]
 
 
-def restore(window, key=None):
+def fit_screen(window, width, height):
+    """v2.83: the first size of a window: this big, or as big as the screen has room for (title bar and edges kept on it)."""
+    from PySide6.QtGui import QGuiApplication
+    screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        room = screen.availableGeometry()
+        width, height = min(width, room.width() - 16), min(height, room.height() - 40)
+    window.resize(width, height)
+
+
+def restore(window, key=None, layout=None):
+    """layout: a number raised when a window is laid out anew; sizes saved under another number are left unused once."""
     if _settings is None: return
     key = _key(window, key)
     try:
+        if layout is not None and str(_settings.value(f"{key}/layout", "")) != str(layout):
+            return
         geometry = _settings.value(f"{key}/geometry")
         if geometry is not None:
             window.restoreGeometry(geometry)
@@ -45,10 +58,12 @@ def restore(window, key=None):
         pass   # a size that cannot be put back just means the default size
 
 
-def save(window, key=None):
+def save(window, key=None, layout=None):
     if _settings is None: return
     key = _key(window, key)
     try:
+        if layout is not None:
+            _settings.setValue(f"{key}/layout", str(layout))
         _settings.setValue(f"{key}/geometry", window.saveGeometry())
         splitters = _splitters(window)
         _settings.setValue(f"{key}/splitter_count", len(splitters))
@@ -69,22 +84,22 @@ def reset():
 
 
 class _Keeper(QObject):
-    def __init__(self, window, key):
+    def __init__(self, window, key, layout=None):
         super().__init__(window)
-        self.key = key
+        self.key, self.layout = key, layout
 
     def eventFilter(self, obj, event):
         # Minimising sends a "spontaneous" hide: not saved, so the normal size is kept.
         if event.type() == QEvent.Hide and not event.spontaneous():
-            save(obj, self.key)
+            save(obj, self.key, self.layout)
         return False
 
 
-def remember(window, key=None):
+def remember(window, key=None, layout=None):
     """Put back this window's saved size and dividers now, and save them whenever it is hidden or closed."""
     if _settings is None: return
-    restore(window, key)
-    window.installEventFilter(_Keeper(window, key))
+    restore(window, key, layout)
+    window.installEventFilter(_Keeper(window, key, layout))
 
 
 def separate(window):

@@ -3,7 +3,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QTimer, QThread, Signal, QProcess
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QToolButton
+from PySide6.QtWidgets import QToolButton, QSizePolicy as _Policy
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QPushButton, QDialogButtonBox, QHeaderView, QLineEdit, QFormLayout,
     QGroupBox, QMessageBox, QComboBox, QInputDialog, QCheckBox, QPlainTextEdit, QSplitter, QListWidget,
@@ -15,6 +15,9 @@ from .compare_logic import split_sentence_candidates, split_context_indexes, hea
 from .media import LISTEN_OPTIONS, listening_cache_path, listening_command
 from .name_review import NameIndex, lowercase_vocabulary, apply_to_text
 from .theme import tone   # v2.46.1: shared colours
+from .elided_label import ElidedLabel
+
+EDITOR_LAYOUT=283   # v2.83: raised when the window is laid out anew; sizes saved under another number are not used
 
 # v2.47: speaker colours come from the scheme chosen in Colours… (theme.py), and each speaker also has a symbol,
 # so speakers are never told apart by colour alone.
@@ -208,7 +211,7 @@ class TranscriptEditor(QDialog):
             recording_label=str(run_meta.get("recording_name", "")).strip()
         title_prefix=f"{recording_label} · " if recording_label else ""
         self.setWindowTitle(f"{title_prefix}Transcript editor{status_label} · {run['model_name']} · {run['device']}")
-        self.resize(1450,900)
+        from .window_state import fit_screen; fit_screen(self,1800,1200)   # v2.83: was 1450 x 900
         self.original_segments=json.loads(run['segments_json'] or '[]')
         self.raw_segments=json.loads(run['raw_segments_json'] or '[]') if 'raw_segments_json' in run.keys() else self.original_segments
         self.speaker_map=json.loads(run['speaker_map_json'] or '{}') if 'speaker_map_json' in run.keys() else {}
@@ -223,7 +226,7 @@ class TranscriptEditor(QDialog):
         if self.logger:
             self.logger.info("Transcript editor loaded | recording=%s | run=%s | segments=%s | speakers=%s | build_ms=%.1f",
                 recording_label or "unknown", self.run["id"], len(self.segments), len(self._speaker_ids()), (time.perf_counter()-build_started)*1000)
-        from .window_state import remember, separate; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember, separate; remember(self,layout=EDITOR_LAYOUT)   # v2.46.1: opens at the size and place you left it
         separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
         QTimer.singleShot(400,self._note_old_lines)   # v2.63
@@ -549,9 +552,7 @@ class TranscriptEditor(QDialog):
 
     def _build(self):
         root=QVBoxLayout(self)
-        intro=tone(QLabel("Edit words, times and speakers; the recording and Whisper's own output never change. F1: keyboard shortcuts."),"dim")
-        intro.setWordWrap(True); intro.setMinimumWidth(200)   # v2.72: it set the window's smallest width
-        root.addWidget(intro)
+        root.setSpacing(6)
         playback=QGridLayout()
         self.play_previous_btn=QPushButton("◀ Previous segment")
         self.play_previous_same_btn=QPushButton("◀ Previous same speaker")
@@ -563,7 +564,7 @@ class TranscriptEditor(QDialog):
         self.pause_btn=QPushButton("Ⅱ Pause")
         self.rewind_btn=QPushButton("↶ 1 second")
         self.stop_btn=QPushButton("■ Stop")
-        self.playback_label=QLabel("Audio ready" if self.audio_path else "Recording path unavailable")
+        self.playback_label=ElidedLabel("Audio ready" if self.audio_path else "Recording path unavailable")
         self.volume_slider=QSlider(Qt.Horizontal); self.volume_slider.setRange(0,100); self.volume_slider.setValue(100); self.volume_slider.setMinimumWidth(120)
         self.volume_label=QLabel("100%"); self.volume_label.setMinimumWidth(36)
         self.boost_combo=QComboBox()
@@ -626,9 +627,6 @@ class TranscriptEditor(QDialog):
             for w in group: self.transport.addWidget(w)
             self.transport.addSpacing(10)
         self.transport.addSpacing(8); self.transport.addWidget(self.seek_slider,1); self.transport.addWidget(self.seek_label)
-        self.transport.addSpacing(8); self.transport.addWidget(QLabel("Speed")); self.transport.addWidget(self.speed_slider); self.transport.addWidget(self.speed_label)
-        self.transport.addWidget(QLabel("🔊")); self.transport.addWidget(self.volume_slider); self.transport.addWidget(self.volume_label)
-        self.transport.addWidget(self.boost_combo)
         root.addLayout(self.transport)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self,"_seek_dragging",True))
         self.seek_slider.sliderReleased.connect(self._seek_released)
@@ -729,6 +727,10 @@ class TranscriptEditor(QDialog):
         self.undo_btn.setEnabled(False); self.redo_btn.setEnabled(False)
         self.undo_btn.clicked.connect(self.undo); self.redo_btn.clicked.connect(self.redo); self.find_toggle_btn.toggled.connect(self._toggle_find_bar); self.next_unreviewed_btn.clicked.connect(lambda: self.jump_unreviewed())
         for b in (self.undo_btn,self.redo_btn,self.find_toggle_btn,self.next_unreviewed_btn): filter_row.addWidget(b)
+        # v2.83: how it sounds, on this row: on the playback row they made it wrap onto a second one
+        filter_row.addSpacing(12); filter_row.addWidget(QLabel("Speed")); filter_row.addWidget(self.speed_slider); filter_row.addWidget(self.speed_label)
+        filter_row.addWidget(QLabel("🔊")); filter_row.addWidget(self.volume_slider); filter_row.addWidget(self.volume_label); filter_row.addWidget(self.boost_combo)
+        self.filter_row=filter_row
         filter_row.addStretch(); root.addLayout(filter_row)
         # v2.67: the review tools with where you are in each, and the window toggles, on one line
         self.tools_row=FlowLayout(spacing=6)
@@ -745,13 +747,15 @@ class TranscriptEditor(QDialog):
         QShortcut(QKeySequence("Ctrl+Shift+Q"),self,activated=self.mark_quote)
         self.tool_points_btn=QPushButton("📜 What happened"); self.tool_points_btn.clicked.connect(lambda _=False: self.points_window())   # v2.83
         self.tool_points_btn.setToolTip("The session as points in order: who did what, to keep, put right or dismiss. Kept points go in the Obsidian session note.")
-        for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.tool_quotes_btn,self.tool_points_btn): self.tools_row.addWidget(b)
+        self.tool_missed_btn=QPushButton("Missed speech"); self.tool_missed_btn.clicked.connect(lambda _=False: self.missed_speech())   # v2.83: always here (it was also in the lower panel)
+        self.tool_missed_btn.setToolTip("Stretches where someone talks and the transcript has no line, with what Whisper heard there: tick the ones to add.")
+        for b in (self.tool_rolls_btn,self.tool_gaps_btn,self.tool_missed_btn,self.tool_dupes_btn,self.tool_quotes_btn,self.tool_points_btn): self.tools_row.addWidget(b)
         self.voice_guess_btns=[]   # v2.83: who the voice of the selected line is most like, when it is unsure
         for n in range(2):
-            b=QPushButton(); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self.take_voice_guess(n)); self.tools_row.addWidget(b); self.voice_guess_btns.append(b)
+            b=QPushButton(); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self.take_voice_guess(n)); self.voice_guess_btns.append(b)
             b.setToolTip("Match voices is not sure who says the selected line. This gives it this person and ticks Reviewed: play it first. "
                          "On your Reviewed sessions the first was right 6 times in 10, one of the two 8 times in 10.")
-        tone(self.playback_label,"dim"); self.tools_row.addSpacing(10); self.tools_row.addWidget(self.playback_label,1)
+        tone(self.playback_label,"dim")
         root.addLayout(self.tools_row)
         self._dupes_timer=QTimer(self); self._dupes_timer.setSingleShot(True); self._dupes_timer.setInterval(2500)
         self._dupes_timer.timeout.connect(self._update_tool_counts)
@@ -786,14 +790,19 @@ class TranscriptEditor(QDialog):
         self.play_segment_btn.setToolTip("Play the selected segment (Ctrl+Space plays or pauses it)")
         self.play_previous_btn.setToolTip("Select and play the segment before (Alt+←; Alt+→ for the one after)")
         self.pause_btn.setToolTip("Pause or resume (Ctrl+Space)")
-        self.coverage_label=QLabel(""); self.coverage_label.setWordWrap(True)
-        self.coverage_label.setToolTip("Segments ticked 'Reviewed' are locked: Identify / re-check speakers never changes them, and uses them to fix the rest. About a minute per person, in short clips from different parts of the session, is a good start.")
+        self.coverage_label=ElidedLabel("")
+        self._coverage_tip=("Segments ticked 'Reviewed' are locked: Identify / re-check speakers never changes them, and uses them to fix the rest. About a minute per person, in short clips from different parts of the session, is a good start.")
         self.dupe_label=QLabel(""); tone(self.dupe_label,"warn"); self.dupe_label.setWordWrap(True); self.dupe_label.hide()
         # v2.47: how much of the transcript is ticked Reviewed, as a bar
         self.review_bar=QProgressBar(); self.review_bar.setRange(0,1); self.review_bar.setValue(0); self.review_bar.setFormat("Reviewed: %v / %m lines (%p%)")
         self.review_bar.setToolTip("Lines ticked Reviewed, out of all lines in this transcript (whatever the Show filter shows).")
-        root.addWidget(self.review_bar)
-        root.addWidget(self.coverage_label); root.addWidget(self.dupe_label)
+        # v2.83: the bar, the reviewed speech per person and the voice guesses share one line (they took three); its height is
+        # kept, so the list does not jump when the guesses come and go
+        self.review_bar.setFixedWidth(330)
+        review_row=QHBoxLayout(); review_row.setSpacing(12); review_row.addWidget(self.review_bar); review_row.addWidget(self.coverage_label,1)
+        for b in self.voice_guess_btns: review_row.addWidget(b)
+        review_row.addStrut(self.tool_points_btn.sizeHint().height())
+        root.addLayout(review_row); root.addWidget(self.dupe_label)
         self._coverage_timer=QTimer(self); self._coverage_timer.setSingleShot(True); self._coverage_timer.setInterval(900)
         self._coverage_timer.timeout.connect(self._update_coverage)
         split=QSplitter(Qt.Horizontal)
@@ -839,14 +848,15 @@ class TranscriptEditor(QDialog):
         split.setHandleWidth(8); split.setChildrenCollapsible(False)
         suggestion_box=QGroupBox("Vocabulary suggestions")
         suggestion_layout=QVBoxLayout(suggestion_box)
-        self.suggestion_hint=QLabel("Campaign names (70% close or more) and names ticked in D&D books… (by the book's level: Campaign book 75%, Rules 80%, Other 87%; capitalised words only). Suggestions are never applied automatically."); self.suggestion_hint.setWordWrap(True); suggestion_layout.addWidget(self.suggestion_hint)
+        suggestion_box.setToolTip("Campaign names (70% close or more) and names ticked in D&D books… (by the book's level: Campaign book 75%, Rules 80%, Other 87%; capitalised words only). Suggestions are never applied automatically.")   # v2.83: was a label that took a third of the column
+        suggestion_layout.setContentsMargins(6,4,6,6)
         self.suggestion_list=QListWidget(); suggestion_layout.addWidget(self.suggestion_list,1)
-        self.accept_suggestion_btn=QPushButton("Apply selected suggestion")
-        self.reject_suggestion_btn=QPushButton("Dismiss suggestion")
+        self.accept_suggestion_btn=QPushButton("Apply selected")
+        self.reject_suggestion_btn=QPushButton("Dismiss")
         suggestion_layout.addWidget(self.accept_suggestion_btn); suggestion_layout.addWidget(self.reject_suggestion_btn)
         self.accept_suggestion_btn.clicked.connect(self.apply_suggestion); self.reject_suggestion_btn.clicked.connect(self._dismiss_suggestion)
-        suggestion_box.setMinimumWidth(230)
-        split.addWidget(suggestion_box); split.setStretchFactor(0,5); split.setStretchFactor(1,1); split.setSizes([900,300])
+        suggestion_box.setMinimumWidth(170)
+        split.addWidget(suggestion_box); split.setStretchFactor(0,1); split.setStretchFactor(1,0); split.setSizes([1500,190])
         self.suggestion_box = suggestion_box
         self._suggestion_timer=QTimer(self); self._suggestion_timer.setSingleShot(True); self._suggestion_timer.setInterval(250)
         self._suggestion_timer.timeout.connect(self.update_suggestions)
@@ -856,9 +866,9 @@ class TranscriptEditor(QDialog):
         self.table.horizontalHeader().sectionResized.connect(lambda col,*_: self._refit_built_rows() if col==3 else None)
         self.suggestion_toggle = QPushButton("Hide suggestions")
         self.suggestion_toggle.setCheckable(True)
-        self.suggestion_toggle.toggled.connect(self.toggle_suggestions)
+        self.suggestion_toggle.toggled.connect(lambda on: self.toggle_suggestions(not on))   # v2.83: pressed in = shown (it was lit while hidden)
         # v2.67: the vocabulary suggestions column only when you open it; the button shows how many the line has
-        self.tools_row.insertWidget(3,self.suggestion_toggle)
+        self.tools_row.insertWidget(4,self.suggestion_toggle)
         root.addWidget(split,1)
         self.history_tabs=QTabWidget()
         self.history=QListWidget(); self.history.setWordWrap(True); self.history.setAlternatingRowColors(True)
@@ -901,25 +911,26 @@ class TranscriptEditor(QDialog):
         actions=QGridLayout(); actions.setSpacing(8); actions.setContentsMargins(0,0,0,0)
         actions.addWidget(action_group("Segments",[("＋ Add below",self.add_below),("Remove",self.remove_selected),
             ("Split at cursor",self.split_at_cursor),("Split at | …",self.split_markup),("Merge previous",self.merge_previous),
-            ("Remove duplicates…",self.remove_duplicates),("Review duplicates…",self.review_duplicates)]),0,0,Qt.AlignTop)
+            ("Remove duplicates…",self.remove_duplicates)]),0,0,Qt.AlignTop)
         actions.addWidget(action_group("Speakers",[("Add speaker",self.add_speaker),("Merge IDs…",self.merge_speakers),
             ("Undo merge",self.undo_speaker_merge),("Reset…",self.reset_speaker_assignments),
             ("Remove speaker…",self.remove_speaker),("Unknown speakers…",self.unknown_speakers),("Match voices…",self.match_voices),
             ("Save voiceprints",self.save_voiceprints_now)]),0,1,Qt.AlignTop)
         actions.addWidget(action_group("Transcript",[("Restore raw",self.restore_raw_transcript),("Correct names…",self.correct_names),("Re-transcribe range…",self.retranscribe_range),
-            ("Alternatives…",self.alternatives),("Suggested ranges…",self.suggest_ranges),("Missed speech…",lambda _=False: self.missed_speech()),("⇄ Second voices…",lambda _=False: self.second_voices()),("Roll finder…",self.roll_finder),
+            ("Alternatives…",self.alternatives),("⇄ Second voices…",lambda _=False: self.second_voices()),
             ("Mark roll at line…",self.mark_roll)]),1,0,1,2,Qt.AlignTop)
         actions.setRowStretch(2,1)
         actions_panel=QWidget(); actions_panel.setLayout(actions)
         mapping_inner=QWidget()
-        ml=QVBoxLayout(mapping_inner); ml.setContentsMargins(4,0,4,4); ml.addWidget(self._roles_button()); ml.addWidget(QLabel("Map the physical speaker to a player or DM. Character is optional; the DM remains one speaker regardless of NPC voices."))
+        ml=QVBoxLayout(mapping_inner); ml.setContentsMargins(4,0,4,4); ml.addWidget(self._roles_button()); 
+        mapping_inner.setToolTip("Map the physical speaker to a player or DM. Character is optional; the DM remains one speaker regardless of NPC voices.")
         self.mapping_table=QTableWidget(0,6); self.mapping_table.setHorizontalHeaderLabels(["Speaker ID","Role","Player / person","Player nicknames","Character (optional)","Include in notes"])
-        self.mapping_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents); self.mapping_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Interactive); self.mapping_table.horizontalHeader().setSectionResizeMode(4,QHeaderView.Interactive); self.mapping_table.setColumnWidth(3,150); self.mapping_table.setColumnWidth(4,150)
+        self.mapping_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents); self.mapping_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Interactive); self.mapping_table.horizontalHeader().setSectionResizeMode(4,QHeaderView.Interactive); self.mapping_table.setColumnWidth(1,115); self.mapping_table.setColumnWidth(3,110); self.mapping_table.setColumnWidth(4,120); self.mapping_table.setColumnWidth(5,105)
         ml.addWidget(self.mapping_table)
         # bottom of the left column: speaker-to-player mapping, then the segment/speaker/transcript buttons.
         # The vocabulary suggestions column on the right runs the full height beside all of it.
         bottom_panel=QWidget(); bp=QVBoxLayout(bottom_panel); bp.setContentsMargins(0,0,0,0)
-        self.tools_row.insertWidget(4,self.history_toggle)
+        self.tools_row.insertWidget(5,self.history_toggle)
         self.mapping_fold=FoldBox("Speaker-to-player mapping",mapping_inner,key="editor_mapping",default_open=False)
         self._folds.insert(0,self.mapping_fold)
         bottom=QHBoxLayout(); bottom.addWidget(self.mapping_fold,3); bottom.addWidget(actions_panel,2); bp.addLayout(bottom,1)
@@ -928,25 +939,40 @@ class TranscriptEditor(QDialog):
         from PySide6.QtWidgets import QScrollArea, QFrame as _QFrame
         self._bottom_scroll=QScrollArea(); self._bottom_scroll.setWidgetResizable(True); self._bottom_scroll.setFrameShape(_QFrame.NoFrame)
         self._bottom_scroll.setWidget(bottom_panel); self._bottom_scroll.setMinimumWidth(200)
-        left_split.addWidget(self._bottom_scroll); left_split.setStretchFactor(0,3); left_split.setStretchFactor(1,2); left_split.setSizes([520,280])
+        left_split.addWidget(self._bottom_scroll); left_split.setStretchFactor(0,1); left_split.setStretchFactor(1,0); left_split.setSizes([520,280])
         self._left_split,self._bottom_panel=left_split,bottom_panel
-        for fold in self._folds: fold.toggled.connect(lambda _o: QTimer.singleShot(0,self._fit_bottom_panel))
+        # v2.83: the whole lower panel folds away with one button under it, so the lines get the window; the button stays in
+        # the same place to bring it back. Open or folded, and the height you drag it to, are remembered.
+        self.panel_btn=QPushButton(); self.panel_btn.setCheckable(True); self.panel_btn.setAutoDefault(False)
+        self.panel_btn.setToolTip("Show or hide the panel under the lines: who each speaker is, and the Segments, Speakers and Transcript buttons. Remembered.")
+        self._panel_height=None
+        left_split.splitterMoved.connect(self._panel_dragged)
         self._populate_speakers()
         self._refresh_filter_speakers()
         self._mapping_refresh_timer=QTimer(self); self._mapping_refresh_timer.setSingleShot(True); self._mapping_refresh_timer.setInterval(350)
         self._mapping_refresh_timer.timeout.connect(self._flush_mapping_refresh)
         self.mapping_table.itemChanged.connect(self._mapping_item_changed)
         self.mapping_table.itemChanged.connect(self._schedule_draft_save)
-        buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Close); buttons.button(QDialogButtonBox.Save).setText("Save && close"); buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); root.addWidget(buttons)
+        buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Close); buttons.button(QDialogButtonBox.Save).setText("Save && close"); buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); 
+        buttons.setSizePolicy(_Policy.Maximum,_Policy.Preferred)
+        keys=tone(QLabel("F1: keys"),"dim"); keys.setToolTip("F1 lists the keyboard shortcuts. Edit words, times and speakers; the recording and Whisper's own output never change.")
+        bottom_row=QHBoxLayout(); bottom_row.setSpacing(12); bottom_row.addWidget(self.panel_btn); bottom_row.addWidget(self.playback_label,1)
+        bottom_row.addWidget(keys); bottom_row.addWidget(buttons); root.addLayout(bottom_row)
         self._render_segments()
         self._load_history()
         self._update_coverage()
         # v2.67: the mapping stays open until every speaker is mapped; then it folds unless you opened it
         if not self._mapping_complete(): self.mapping_fold.set_open(True)
-        self._update_mapping_title()
+        for fold in self._folds: fold.toggled.connect(self._fold_changed)
         from .window_state import get_value
-        self.suggestion_toggle.setChecked(str(get_value("editor/suggestions_hidden","true")).lower()=="true")
-        self.toggle_suggestions(self.suggestion_toggle.isChecked())
+        try: self._panel_height=int(get_value("editor/panel_height",0)) or None
+        except (TypeError,ValueError): self._panel_height=None
+        self.panel_btn.setChecked(str(get_value("editor/panel_open","false")).lower()=="true")
+        self._bottom_scroll.setVisible(self.panel_btn.isChecked())
+        self.panel_btn.toggled.connect(self.toggle_panel)
+        self._update_mapping_title()
+        self.suggestion_toggle.setChecked(str(get_value("editor/suggestions_folded","true")).lower()!="true")   # v2.83: a new name, so it starts folded once
+        self.toggle_suggestions(not self.suggestion_toggle.isChecked())
         QTimer.singleShot(0,self._fit_bottom_panel)
         QTimer.singleShot(0,self._update_tool_counts)
 
@@ -1225,10 +1251,18 @@ class TranscriptEditor(QDialog):
         ids=self._speaker_ids()
         if not ids:
             self.coverage_label.setText("Reviewed speech: no speakers identified yet. Run Identify / re-check speakers first.")
+            self.coverage_label.setToolTip(self._coverage_tip)
             return
         def mmss(x): x=int(round(x)); return f"{x//60}:{x%60:02d}"
         parts=[f"{self._speaker_label(sid)} {mmss(totals.get(sid,0.0))}{' ✓' if totals.get(sid,0.0)>=60 else ''}" for sid in ids]
-        self.coverage_label.setText("Reviewed speech (aim ~1:00 each, then close the editor and run Identify / re-check speakers): "+"  ·  ".join(parts))
+        # v2.83: one line: the symbol and the name only (the number while nobody is set); everything in the tooltip
+        short=[]
+        for sid,part in zip(ids,parts):
+            symbol=speaker_symbol(sid,ids); name=(self.speaker_map.get(sid,{}).get("player") or "").strip() or sid.replace("SPEAKER_","Speaker ")
+            short.append(f"{symbol+' ' if symbol else ''}{name} {mmss(totals.get(sid,0.0))}{' ✓' if totals.get(sid,0.0)>=60 else ''}")
+        self.coverage_label.setText("Reviewed speech: "+"  ·  ".join(short))
+        self.coverage_label.setToolTip("Reviewed speech, aim ~1:00 each, then close the editor and run Identify / re-check speakers:\n"
+                                       +"\n".join(parts)+"\n\n"+self._coverage_tip)
 
     def _snapshot_payload(self, shared=False):
         text_content, segments, speaker_map = self._values_raw(self._rows_shared() if shared else None)
@@ -1768,7 +1802,7 @@ class TranscriptEditor(QDialog):
         self.suggestion_box.setVisible(not hidden)
         try:
             from .window_state import set_value
-            set_value("editor/suggestions_hidden","true" if hidden else "false")
+            set_value("editor/suggestions_folded","true" if hidden else "false")
         except Exception:
             pass
         self._suggestion_timer.start()   # v2.67: counted while hidden too (the button shows how many)
@@ -1776,7 +1810,7 @@ class TranscriptEditor(QDialog):
 
     def _update_suggestion_button(self):
         n=self.suggestion_list.count() if hasattr(self,"suggestion_list") else 0
-        hidden=self.suggestion_toggle.isChecked()
+        hidden=not self.suggestion_toggle.isChecked()
         self.suggestion_toggle.setText((f"💡 Suggestions ({n})" if hidden else f"Hide suggestions ({n})"))
         self.suggestion_toggle.setToolTip("Vocabulary suggestions for the selected line (campaign and book names that look "
                                           "misheard). Never applied by themselves. Click to show or hide the column.")
@@ -1797,6 +1831,33 @@ class TranscriptEditor(QDialog):
         n=self.mapping_table.rowCount()
         self.mapping_fold.set_title(f"Speaker-to-player mapping ({n} speaker{'s' if n!=1 else ''}"
                                     +(", all mapped)" if self._mapping_complete() else ", not all mapped yet)"))
+        self._update_panel_button()
+
+    def _update_panel_button(self):
+        self.panel_btn.setText(("▾ Hide" if self.panel_btn.isChecked() else "▸ Show")+" speakers && tools"
+                               +("" if self._mapping_complete() else " · not all speakers mapped"))
+
+    def toggle_panel(self, on):
+        """v2.83: the panel under the lines, shown or folded away (remembered)."""
+        from .window_state import set_value
+        set_value("editor/panel_open","true" if on else "false")
+        from .activity_log import result
+        result("Speakers and tools panel","shown" if on else "folded")
+        row=self.table.currentRow()
+        self._bottom_scroll.setVisible(on); self._update_panel_button()
+        if on: self._fit_bottom_panel()
+        if row>=0: QTimer.singleShot(0,self,lambda: self.table.scrollTo(self.table.model().index(self.table.currentRow(),3)))
+
+    def _panel_dragged(self, *_):
+        from .window_state import set_value
+        if self._bottom_scroll.isVisible():
+            self._panel_height=self._left_split.sizes()[1]; set_value("editor/panel_height",self._panel_height)
+
+    def _fold_changed(self, _open):
+        """A box in the panel opened or folded: back to the height the open boxes need."""
+        from .window_state import set_value
+        self._panel_height=None; set_value("editor/panel_height",0)
+        QTimer.singleShot(0,self._fit_bottom_panel)
 
     def _fit_bottom_panel(self):
         """v2.67: give the lines the room the folded panels no longer need."""
@@ -1804,7 +1865,9 @@ class TranscriptEditor(QDialog):
             lay=self._bottom_panel.layout().itemAt(0).layout()   # a folded mapping sits at the top, not half-way down
             if lay is not None: lay.setAlignment(self.mapping_fold, Qt.Alignment() if self.mapping_fold.is_open() else Qt.AlignTop)
             sizes=self._left_split.sizes(); total=sum(sizes)
-            if total<=0: return
+            if total<=0 or not self.panel_btn.isChecked(): return
+            if self._panel_height:   # v2.83: the height you dragged it to
+                want=min(self._panel_height,int(total*0.7)); self._left_split.setSizes([total-want,want]); return
             # v2.68: only the height the open boxes need (any open box used to force 300 px or 45%); an open speaker
             # mapping keeps room for its table
             self._bottom_panel.layout().activate()
@@ -1834,11 +1897,7 @@ class TranscriptEditor(QDialog):
             if db and hasattr(db,"quotes") and self.run.get("recording_id"):
                 self.tool_quotes_btn.setText(f"❝ Quotes · {len(db.quotes(self.run['recording_id']))}")
             heard=self._missed_kept() if db else None   # v2.83
-            if heard and not hasattr(self,"tool_missed_btn"):
-                self.tool_missed_btn=QPushButton(); self.tool_missed_btn.clicked.connect(lambda _=False: self.missed_speech())
-                self.tool_missed_btn.setToolTip("Stretches where someone talks and the transcript has no line, with what Whisper heard there: tick the ones to add.")
-                self.tools_row.insertWidget(self.tools_row.indexOf(self.tool_dupes_btn),self.tool_missed_btn)
-            if hasattr(self,"tool_missed_btn"): self.tool_missed_btn.setText(f"Missed speech · {len(heard or [])}")
+            self.tool_missed_btn.setText("Missed speech"+(f" · {len(heard)}" if heard else ""))
             if db and hasattr(db,"session_points") and self.run.get("recording_id"):
                 points=db.session_points(self.run["recording_id"]); kept=sum(p["state"]=="kept" for p in points); todo=sum(p["state"]=="suggested" for p in points)
                 self.tool_points_btn.setText("📜 What happened"+(f" · {kept} kept"+(f", {todo} to check" if todo else "") if points else ""))
@@ -1943,7 +2002,8 @@ class TranscriptEditor(QDialog):
             top=max(0,self.table.rowAt(0)); bottom=self.table.rowAt(max(0,self.table.viewport().height()-1))
             if bottom<0: bottom=min(n-1,top+40)
             step=getattr(self,"_scroll_dir",1)
-            r=(bottom+16) if step>0 else (top-16)
+            gap=self._spare_rows(bottom-top+1)+1
+            r=(bottom+gap) if step>0 else (top-gap)
             built=0; looked=0
             self.table.setUpdatesEnabled(False)
             try:
@@ -1958,12 +2018,19 @@ class TranscriptEditor(QDialog):
         except (RuntimeError, AttributeError):
             pass
 
-    def _materialise_visible(self,margin=15):
+    @staticmethod
+    def _spare_rows(shown):
+        """v2.83: lines built above and below the screen at once: 15 in a small window, fewer in a tall one, so a taller window
+        does not open slower (the rest are built while idle)."""
+        return max(4,min(15,(36-shown)//2))
+
+    def _materialise_visible(self,margin=None):
         n=self.table.rowCount()
         if not n or not self._staged: return
         top=max(0,self.table.rowAt(0))
         bottom=self.table.rowAt(max(0,self.table.viewport().height()-1))
         if bottom<0: bottom=min(n-1,top+40)
+        if margin is None: margin=self._spare_rows(bottom-top+1)
         self.table.setUpdatesEnabled(False)
         try:
             for r in range(max(0,top-margin),min(n-1,bottom+margin)+1):
@@ -3208,7 +3275,7 @@ class TranscriptEditor(QDialog):
         if missing:
             said=", ".join(dict.fromkeys(f"{self.mapping_table.item(r,2).text().strip()}: {role}" for r,role in missing.items()))
             self._notify(f"Speaker mapping: {len(missing)} speaker(s) have a player but no role. In your other sessions they are {said}. "
-                         "“Fill roles from other sessions” in the Speaker-to-player mapping sets them.")
+                         "“Fill roles from other sessions” in the Speaker-to-player mapping (Show speakers & tools) sets them.")
 
     def fill_roles(self):
         missing=self._missing_roles()

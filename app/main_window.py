@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from PySide6.QtCore import Qt, QThread, QTimer, QProcess, QItemSelectionModel
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget, QSizePolicy,
     QListWidgetItem, QPushButton, QLabel, QTableWidget, QTableWidgetItem,
     QFileDialog, QMessageBox, QLineEdit, QFormLayout, QGroupBox, QStatusBar,
     QHeaderView, QAbstractItemView, QPlainTextEdit, QDialog, QDialogButtonBox, QComboBox, QToolButton, QWidget, QInputDialog, QProgressBar, QProgressDialog, QScrollArea, QGridLayout
@@ -72,7 +72,7 @@ class MainWindow(QMainWindow):
         self._queue_paused = False
         self._open_editors = []
         self.setWindowTitle(f"Local SessionKeeper – v{APP_VERSION}")
-        self.resize(1180, 760)
+        from .window_state import fit_screen; fit_screen(self, 1560, 940)   # v2.83: was 1180 x 760
         self.setMinimumSize(720, 560)
         self._build_ui()
         self._gpu_proc = QProcess(self)
@@ -83,7 +83,7 @@ class MainWindow(QMainWindow):
         self.refresh_gpu_memory()
         self._gpu_refresh_timer=QTimer(self); self._gpu_refresh_timer.setInterval(10000); self._gpu_refresh_timer.timeout.connect(self.refresh_gpu_memory); self._gpu_refresh_timer.start()
         self.statusBar().showMessage("Ready · Offline-first")
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 
     notice_name = "Main window"
@@ -515,6 +515,7 @@ class MainWindow(QMainWindow):
                 else:
                     lay.addWidget(row)
             lay.addStretch()
+            box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)   # v2.83: no taller than its buttons
             return box
 
         toolbar = QHBoxLayout(); toolbar.setSpacing(8)
@@ -543,7 +544,7 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(group("Recordings", self.import_btn, self.audio_settings_btn))
         # the "Process selected" group is added once the queue buttons exist (below)
         # v2.66: Edit transcript and Compare versions are on the Selected session panel beside the list
-        toolbar.addWidget(group("Campaign knowledge", self.search_transcripts_btn, self.books_btn, self.export_btn))
+        toolbar.addWidget(group("Campaign knowledge", (self.search_transcripts_btn, self.books_btn), self.export_btn))   # v2.83: two rows, as the boxes beside it
         toolbar.addStretch()
         right_layout.addLayout(toolbar)
         # Buttons that moved to the menus stay as (hidden) objects: their greyed-out state is still worked out the same
@@ -634,6 +635,7 @@ class MainWindow(QMainWindow):
         self.clear_pending_tasks_btn.clicked.connect(self.clear_pending_tasks)
         self.gpu_memory_label=QLabel("GPU memory: not checked")
         self.gpu_memory_label.setWordWrap(True)
+        self.gpu_memory_label.setMinimumHeight(2 * self.gpu_memory_label.fontMetrics().lineSpacing() + 2)   # v2.83: room for its two lines
         self.refresh_gpu_btn=QPushButton("Refresh GPU")
         self.refresh_gpu_btn.setToolTip("Check the graphics card's memory use now (it is also checked every 10 seconds).")
         self.refresh_gpu_btn.clicked.connect(self.refresh_gpu_memory)
@@ -655,7 +657,7 @@ class MainWindow(QMainWindow):
         queue_grid.setRowStretch(3, 1)
         left.addWidget(queue_box)
         left.setStretchFactor(0, 1); left.setStretchFactor(1, 0)
-        left.setSizes([480, 240])
+        left.setSizes([2000, 100])   # v2.83: the box only as tall as its buttons, the campaign list the rest
 
         self.jobs_table.itemSelectionChanged.connect(self._update_queue_selection_controls)
         self.recording_table.itemSelectionChanged.connect(self._update_recording_queue_controls)
@@ -683,7 +685,8 @@ class MainWindow(QMainWindow):
         self._queue_body = (self.progress_label, self.progress_bar, self.jobs_table)
         self._queue_folded, self._queue_user_open, self._queue_open_sizes = False, False, [560, 220]
         splitter.addWidget(right)
-        splitter.setSizes([300, 900])
+        splitter.setStretchFactor(0, 0); splitter.setStretchFactor(1, 1)   # v2.83: a wider window goes to the sessions
+        splitter.setSizes([290, 1270])
 
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")

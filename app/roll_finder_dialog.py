@@ -185,7 +185,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.play = ctx.play
         self._init_playback(ctx.pause)
         self.setWindowTitle("Roll finder")
-        self.resize(1400, 820)
+        from .window_state import fit_screen; fit_screen(self, 1800, 1150)   # v2.83: was 1400 x 820
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         intro = QLabel("Checks, attacks, spell attacks, damage and save DCs in this session, what was said straight after, the "
@@ -252,8 +252,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.possible_btn.setToolTip("Lines with a number said soon after an ask for a roll, a declared attack or “your turn” that "
                                      "the finder did not take as a roll, best guesses first. A adds one in Add roll (Who = the "
                                      "line's speaker), D dismisses it (remembered).")
-        for w in (QLabel("Show"), self.show_filter, self.kind, self.group, self.search, open_all, close_all, again, changes, corrected, players,
-                  summary, campaign, self.possible_btn, self.help_btn):
+        for w in (QLabel("Show"), self.show_filter, self.kind, self.group, self.search, open_all, close_all, again, changes, corrected, players):
             top.addWidget(w)
         top.addStretch(); layout.addLayout(top)
         # v2.54: keyboard review and the Checked tick
@@ -277,7 +276,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.progress_bar = QProgressBar(); self.progress_bar.setRange(0, 100); self.progress_bar.setMaximumWidth(160)
         self.progress_bar.setFormat("%p% checked"); self.progress_bar.setToolTip("How much of the session you have checked "
                                                                                  "(ticked rows and stretches with no rolls).")
-        for w in (self.next_btn, self.unsure_btn, self.cover_btn, self.progress_bar, self.progress):
+        for w in (self.next_btn, self.unsure_btn, self.cover_btn, summary, campaign, self.possible_btn, self.help_btn, self.progress_bar, self.progress):   # v2.83: the windows and Help are on this row (Help wrapped alone)
             review.addWidget(w)
         review.addWidget(keys, 1); layout.addLayout(review)
         # v2.65: the explanation and the keys fold away behind ⓘ Help (remembered)
@@ -394,9 +393,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             w.setMinimumWidth(0); w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             crow.addWidget(w, n // 3, n % 3)
         bl.addLayout(crow)
-        right.addWidget(box); right.setSizes([230, 420]); right.setMinimumWidth(240)
+        right.addWidget(box); right.setStretchFactor(0, 0); right.setStretchFactor(1, 1); right.setSizes([340, 560]); right.setMinimumWidth(240)
         split.addWidget(right)
-        split.setStretchFactor(0, 3); split.setStretchFactor(1, 2); split.setSizes([800, 560])
+        split.setStretchFactor(0, 3); split.setStretchFactor(1, 2); split.setSizes([1215, 565])
         layout.addWidget(split, 1)
         QShortcut(QKeySequence("F1"), self, activated=self._show_keys)   # v2.67: the keys, in a window of their own
         QShortcut(QKeySequence("?"), self.table, activated=self._show_keys)
@@ -420,15 +419,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
         h.customContextMenuRequested.connect(self._header_menu)
         h.setToolTip("Right-click to hide or show columns. Drag a header to move it, its edge to resize it.")
         self._restore_view_prefs()
-        self.status = QLabel(); self.status.setWordWrap(True); self.status.setMinimumWidth(200); layout.addWidget(self.status)   # v2.72: wraps (it set the smallest width)
+        self.status = QLabel(); self.status.setWordWrap(True); self.status.setMinimumWidth(200)   # v2.72: wraps (it set the smallest width)
         # v2.67: one warning chip instead of a grey paragraph; the full text in its tooltip, or click it
         self.sheets = QPushButton(""); self.sheets.setFlat(True); tone(self.sheets, "warn"); self.sheets.hide()
         self.sheets.clicked.connect(self._sheets_note)
-        srow = QHBoxLayout(); srow.addWidget(self.sheets); srow.addStretch(); layout.addLayout(srow)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject)
+        buttons.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        srow = QHBoxLayout(); srow.setSpacing(12); srow.addWidget(self.status, 1); srow.addWidget(self.sheets); srow.addWidget(buttons)
+        layout.addLayout(srow)   # v2.83: one line (it was three)
         self._edits = {}; self._speaker_edits = {}
         self._reload()
-        from .window_state import remember, separate; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember, separate; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
         separate(self)   # v2.54: its own window, not always in front of the one it was opened from
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 
@@ -2248,8 +2249,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             first = min([c["start"] for c in kids] + [x["start"]])
             if first < x["start"]:
                 time = self.fmt_time(first)[:8]
-            return ("    " * self._depth(x["key"]) + ("▾ " if x["key"] in self._expanded else "▸ ") + time + f"\n     {n} more row{'s' if n != 1 else ''}"
-                    + f"\n- {self.fmt_time(end)[:8]}")   # v2.50: when the attack's rows end
+            return ("    " * self._depth(x["key"]) + ("▾ " if x["key"] in self._expanded else "▸ ") + time + f" - {self.fmt_time(end)[:8]}"   # v2.50: when the attack's rows end
+                    + f"\n     {n} more row{'s' if n != 1 else ''}")   # v2.83: two lines, not three
         if x["key"] in getattr(self, "_parent", {}):
             return "    " * self._depth(x["key"]) + "    ↳ " + time   # v2.78: deeper inside a folder in a folder
         return time
@@ -3958,7 +3959,7 @@ class PossibleRollsDialog(QDialog):
         super().__init__(finder)
         from PySide6.QtGui import QKeySequence, QShortcut
         self.finder = finder
-        self.setWindowTitle("Possible rolls"); self.resize(900, 520)
+        self.setWindowTitle("Possible rolls"); from .window_state import fit_screen; fit_screen(self, 1250, 820)
         lay = QVBoxLayout(self)
         intro = QLabel("Numbers said soon after an ask for a roll, a declared attack or a turn hand-off that the roll finder did "
                        "not take as a roll. Nothing is added by itself. A: add it in Add roll (Who = the line's speaker). "
@@ -4001,7 +4002,7 @@ class PossibleRollsDialog(QDialog):
             QShortcut(QKeySequence(key), self.table, activated=fn)
         self.table.cellDoubleClicked.connect(lambda *_: self.accept_current())
         self.refill()
-        from .window_state import remember; remember(self)
+        from .window_state import remember; remember(self, layout=283)
         from .notices import attach; attach(self)
 
     def refill(self):

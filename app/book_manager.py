@@ -200,7 +200,7 @@ class BookManagerDialog(QDialog):
         self.db, self.campaign_id, self.logger, self.categories = db, campaign_id, logger, DND_BOOK_CATEGORIES
         self.config = config if config is not None else {}
         self.setWindowTitle("D&D books")
-        self.resize(1350, 660)
+        from .window_state import fit_screen; fit_screen(self, 1760, 960)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         intro = QLabel("The books in this campaign's reference library. Check says when the file is missing, has changed since "
@@ -252,7 +252,7 @@ class BookManagerDialog(QDialog):
         self.status = QLabel(); self.status.setWordWrap(True); layout.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
         self._fill()
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 
     # ---- the list ----

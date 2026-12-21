@@ -92,9 +92,10 @@ def test_editor_transport_folds_and_tools(app, tmp_path):
     try:
         ed.show(); app.processEvents()
         bar = [ed.transport.itemAt(i).widget() for i in range(ed.transport.count()) if ed.transport.itemAt(i).widget()]
-        for w in (ed.play_segment_btn, ed.pause_btn, ed.stop_btn, ed.seek_slider, ed.speed_slider, ed.volume_slider, ed.boost_combo,
-                  ed.more_btn):
+        for w in (ed.play_segment_btn, ed.pause_btn, ed.stop_btn, ed.seek_slider, ed.more_btn):
             assert w in bar                                       # one row
+        sound = [ed.filter_row.itemAt(i).widget() for i in range(ed.filter_row.count())]   # v2.83: beside the Show list
+        assert all(w in sound for w in (ed.speed_slider, ed.volume_slider, ed.boost_combo))
         assert not ed.play_filtered_btn.isVisibleTo(ed)           # under ⋯ More
         assert [a.text() for a, _b in ed._more_actions][0] == ed.play_filtered_btn.text()
         assert ed.tool_rolls_btn.text().endswith("not opened") and ed.tool_gaps_btn.text().endswith("not opened")
@@ -103,6 +104,7 @@ def test_editor_transport_folds_and_tools(app, tmp_path):
         ed.suggestion_toggle.click(); app.processEvents()         # real click opens the column
         assert ed.suggestion_box.isVisibleTo(ed)
         assert ed._mapping_complete() and not ed.mapping_fold.is_open() and "all mapped" in ed.mapping_fold.header.text()
+        ed.panel_btn.click(); app.processEvents()                 # v2.83: the lower panel starts folded away
         ed.mapping_fold.header.click(); app.processEvents()
         assert ed.mapping_fold.is_open() and ed.mapping_table.isVisibleTo(ed)
         segments_fold = next(f for f in ed._folds if f.title == "Segments")

@@ -31,7 +31,7 @@ FIELDS = ["name", "aka", "aliases", "category", "source", "url", "refreshed"]
 class CampaignDictionaryDialog(QDialog):
     def __init__(self, db, campaign_id, parent=None):
         super().__init__(parent); self.db=db; self.campaign_id=campaign_id
-        self.setWindowTitle("Campaign names and terminology"); self.resize(1250,680)
+        self.setWindowTitle("Campaign names and terminology"); from .window_state import fit_screen; fit_screen(self, 1700, 960)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         self._sort_state = {}
         root=QVBoxLayout(self)
@@ -41,7 +41,7 @@ class CampaignDictionaryDialog(QDialog):
                      "“also known as” names are sent to Whisper. Click a column title to sort by it.")
         intro.setWordWrap(True); root.addWidget(intro)
         self.table=QTableWidget(0,len(COLUMNS)); self.table.setHorizontalHeaderLabels(COLUMNS)
-        header=self.table.horizontalHeader(); header.setSectionsClickable(True); header.sectionClicked.connect(self._sort_by)
+        header=self.table.horizontalHeader(); header.setSectionsClickable(True); header.setTextElideMode(Qt.ElideRight); header.sectionClicked.connect(self._sort_by)
         for c in (C_NAME,C_CAT,C_SRC,C_REF,C_WHISPER): header.setSectionResizeMode(c,QHeaderView.ResizeToContents)
         for c in (C_AKA,C_MIS,C_URL): header.setSectionResizeMode(c,QHeaderView.Stretch)
         self.table.horizontalHeaderItem(C_WHISPER).setToolTip(WHISPER_HELP)
@@ -84,7 +84,7 @@ class CampaignDictionaryDialog(QDialog):
             keys = e.keys() if hasattr(e, "keys") else []
             self._append(e["canonical_name"],e["aliases"],e["category"],e["source"],bool(e["approved_for_whisper"]),e["source_url"],
                          e["last_refreshed"],e["import_status"],aka=e["also_known_as"] if "also_known_as" in keys else "")
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
+        from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 
     def _append(self,name="",aliases="",category="Character",source="Manual",approved=True,url="",refreshed="",status="",aka=""):

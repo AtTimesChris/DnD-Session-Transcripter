@@ -1,4 +1,4 @@
-"""v2.83: What happened: the session as points in order, to check and put right (editor: ⋯ More → What happened…).
+"""v2.83: What happened: the session as points in order, to check and put right (editor: 📜 What happened).
 
 Points come from the transcript (session_points), from an AI's answer loaded from a file, or from a model running on this PC
 (points_ai). They are suggestions: keep, change or dismiss each. Only kept points go in the session note. The window does not

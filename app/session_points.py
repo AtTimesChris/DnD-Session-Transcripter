@@ -364,7 +364,7 @@ def points_markdown(points, events=(), icons=None):
             current = event
         out.append(f"- {clock(p['start'])} {icons.get(p['kind'], '•')} {p['text']}")
     if left:
-        out += ["", f"_{left} suggested point(s) not checked yet (editor: ⋯ More → What happened…)._"]
+        out += ["", f"_{left} suggested point(s) not checked yet (editor: 📜 What happened)._"]
     return "\n".join(out)
 
 

@@ -52,7 +52,7 @@ def _lines_shown(ed):
 def test_the_lines_get_most_of_the_editor(app, tmp_path, saved):
     ed = _editor(tmp_path, app)
     try:
-        assert not ed._bottom_scroll.isVisibleTo(ed) and not ed.suggestion_box.isVisibleTo(ed)
+        assert not ed._lower.isVisibleTo(ed) and not ed.suggestion_box.isVisibleTo(ed)
         assert _lines_shown(ed) >= 15
         # the row that wrapped: speed, volume and the listening choice are beside the Show list now (that nothing wraps was
         # looked at in pictures: the off-screen letters are twice as wide)
@@ -68,22 +68,22 @@ def test_one_button_folds_the_panel_and_brings_it_back(app, tmp_path, saved):
         assert ed.panel_btn.text().startswith("▸ Show") and ed.panel_btn.isVisibleTo(ed)
         before = _lines_shown(ed)
         ed.panel_btn.click(); _settle(app)
-        assert ed._bottom_scroll.isVisibleTo(ed) and ed.panel_btn.text().startswith("▾ Hide") and _lines_shown(ed) < before
+        assert ed._lower.isVisibleTo(ed) and ed.panel_btn.text().startswith("▾ Hide") and _lines_shown(ed) < before
         ed._left_split.setSizes([400, 330]); ed._panel_dragged()   # as if dragged
         height = ed._left_split.sizes()[1]
     finally:
         _close(ed, app)
     ed = _editor(tmp_path, app)   # open, at the height it was dragged to
     try:
-        assert ed.panel_btn.isChecked() and ed._bottom_scroll.isVisibleTo(ed)
+        assert ed.panel_btn.isChecked() and ed._lower.isVisibleTo(ed)
         assert abs(ed._left_split.sizes()[1] - height) <= 40
         ed.panel_btn.click(); _settle(app)
-        assert not ed._bottom_scroll.isVisibleTo(ed) and _lines_shown(ed) == before
+        assert not ed._lower.isVisibleTo(ed) and _lines_shown(ed) == before
     finally:
         _close(ed, app)
     ed = _editor(tmp_path, app)
     try:
-        assert not ed.panel_btn.isChecked() and not ed._bottom_scroll.isVisibleTo(ed)
+        assert not ed.panel_btn.isChecked() and not ed._lower.isVisibleTo(ed)
     finally:
         _close(ed, app)
 
@@ -91,7 +91,7 @@ def test_one_button_folds_the_panel_and_brings_it_back(app, tmp_path, saved):
 def test_the_button_says_when_a_speaker_is_not_mapped(app, tmp_path):
     ed = _editor(tmp_path, app, lines=4, smap={"SPEAKER_00": {"role": "Unknown"}, "SPEAKER_01": {"role": "Unknown"}})
     try:
-        assert "not all speakers mapped" in ed.panel_btn.text()
+        assert "not all mapped" in ed.panel_btn.text()
     finally:
         _close(ed, app)
 

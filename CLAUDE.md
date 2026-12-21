@@ -42,7 +42,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   `_row_segment`, `_row_speaker`, `_ensure_row`, never `cellWidget`. Edits go through `_schedule_draft_save`.
 - Windows opened from the editor (roll finder, Correct names, Alternatives) are non-modal, read the editor through
   callbacks, and close with it.
-- The editor's panel under the lines (speakers, tools) folds with "Show / Hide speakers & tools"; What happened is
+- The editor's speakers under the lines fold with "Show / Hide speakers"; the vocabulary suggestions are one row above the
+  buttons (beside the speakers when shown); rarer commands are in the Lines / Speakers / Transcript menus. What happened is
   `points_window` (its model on this PC: `points_ai`), and the voice workers are `voice_match_worker` and
   `talk_over_worker` (`dicow`).
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,

@@ -96,29 +96,26 @@ def test_editor_transport_folds_and_tools(app, tmp_path):
             assert w in bar                                       # one row
         sound = [ed.filter_row.itemAt(i).widget() for i in range(ed.filter_row.count())]   # v2.83: beside the Show list
         assert all(w in sound for w in (ed.speed_slider, ed.volume_slider, ed.boost_combo))
-        assert not ed.play_filtered_btn.isVisibleTo(ed)           # under ⋯ More
-        assert [a.text() for a, _b in ed._more_actions][0] == ed.play_filtered_btn.text()
+        assert not ed.play_previous_same_btn.isVisibleTo(ed)      # under ⋯ More
+        assert [a.text() for a, _b in ed._more_actions][0] == ed.play_previous_same_btn.text()
         assert ed.tool_rolls_btn.text().endswith("not opened") and ed.tool_gaps_btn.text().endswith("not opened")
         assert ed.tool_dupes_btn.text().startswith("Review duplicates · ")
         assert not ed.suggestion_box.isVisibleTo(ed) and ed.suggestion_toggle.text().startswith("💡 Suggestions (")
-        ed.suggestion_toggle.click(); app.processEvents()         # real click opens the column
+        assert ed._mapping_complete() and "not all mapped" not in ed.panel_btn.text()
+        ed.panel_btn.click(); app.processEvents()                 # v2.83: the speakers start folded away
+        assert ed.mapping_table.isVisibleTo(ed)
+        ed.suggestion_toggle.click(); app.processEvents()         # v2.84: beside the speakers (alone only when there are any)
         assert ed.suggestion_box.isVisibleTo(ed)
-        assert ed._mapping_complete() and not ed.mapping_fold.is_open() and "all mapped" in ed.mapping_fold.header.text()
-        ed.panel_btn.click(); app.processEvents()                 # v2.83: the lower panel starts folded away
-        ed.mapping_fold.header.click(); app.processEvents()
-        assert ed.mapping_fold.is_open() and ed.mapping_table.isVisibleTo(ed)
-        segments_fold = next(f for f in ed._folds if f.title == "Segments")
-        segments_fold.header.click(); assert not segments_fold.content.isVisibleTo(ed)
         assert ed.table.verticalHeader().defaultSectionSize() == 36
     finally:
         ed._discard_unsaved = True; ed.reject()
 
 
-def test_editor_mapping_stays_open_until_mapped(app, tmp_path):
+def test_editor_says_when_a_speaker_is_not_mapped(app, tmp_path):
     segs = [{"start": 0.0, "end": 1.0, "text": "Hello", "speaker_id": "SPEAKER_00", "speaker_confirmed": False}]
     ed = _editor(tmp_path, segs, {"SPEAKER_00": {"role": "Unknown"}})
     try:
-        assert not ed._mapping_complete() and ed.mapping_fold.is_open()
+        assert not ed._mapping_complete() and "not all mapped" in ed.panel_btn.text()
     finally:
         ed._discard_unsaved = True; ed.reject()
 

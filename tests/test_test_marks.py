@@ -38,3 +38,8 @@ def test_claude_only():
     assert t.mark_text("- [ ] A %%t 1 2%%\n", {}, {"1": {"result": "ok"}}).startswith("- [~] 🤖 ~ A")
     assert t.mark_text("- [ ] A %%t 1%%\n", {"1": {"result": "skip"}}, {"1": {"result": "ok"}}) == "- [ ] A %%t 1%%\n"
     assert t.mark_text("12. [x] (0.17.0) B %%t 1%%\n", {}, {"1": {"result": "ok"}}) == "12. [~] 🤖 ✅ (0.17.0) B %%t 1%%\n"
+
+
+def test_a_mark_typed_by_hand_is_never_replaced_by_claudes():
+    for line in ("- [x] by hand %%t 4%%", "- [x] - ❌ by hand %%t 4%%", "- [x] ✍️ by hand %%t 4%%", "- [~] ~ by hand %%t 4%%"):
+        assert t.mark_text(line + "\n", {}, CLAUDE) == line + "\n"

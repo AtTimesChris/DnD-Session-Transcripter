@@ -124,3 +124,12 @@ def test_a_copy_before_a_run_keeps_the_newest_three(tmp_path):
     assert [p.name for p in made[-3:]] == [n for n in left if n.startswith("localsessionkeeper_auto_")]
     assert "mine.zip" in left and "localsessionkeeper_before_v9.sqlite3" in left   # nothing else is touched
     assert copy_before_run(db, b, now=t0 + 4 * 86400 + 3600) == (None, [])   # within 12 hours: no second copy
+
+
+def test_a_test_never_copies_into_the_real_backups(tmp_path):
+    from pathlib import Path
+    from app import run_checks
+    db = tmp_path / "t.sqlite3"; db.write_bytes(b"x")
+    real = Path(__file__).resolve().parents[1] / "backups"
+    # a day far ahead: without the guard in conftest it would be due
+    assert run_checks.copy_before_run(db, real, now=4102444800) == (None, [])

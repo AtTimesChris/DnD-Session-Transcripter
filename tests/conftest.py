@@ -13,6 +13,19 @@ def _settings_are_not_saved():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_copies_in_the_real_backups():
+    """v2.83: a main window without a backups folder of its own put a copy of the test database into the real one, where only the
+    newest 3 are kept and a new copy waits 12 hours: it took the place of a copy of the real data."""
+    from pathlib import Path
+    import app.run_checks as checks
+    real, make = Path(__file__).resolve().parents[1] / "backups", checks.copy_before_run
+    patch = pytest.MonkeyPatch()
+    patch.setattr(checks, "copy_before_run", lambda db, folder, *a, **k: (None, []) if Path(folder).resolve() == real else make(db, folder, *a, **k))
+    yield
+    patch.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _windows_closed_at_the_end():
     """v2.82: tests leave windows open; Python then sometimes crashed while shutting down after every test had passed
     (access violation, about 1 run in 6), which RUN_TESTS.bat reports as a failure. Close and delete them first."""

@@ -474,7 +474,7 @@ class MissedSpeechDialog(QDialog):
         lay = QVBoxLayout(self)
         tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
                      "about two thirds of the ticked lines were speech that belonged in it; the words are often only partly right. Space or a "
-                     "double-click on the time plays it; double-click the words to change them. Added lines are not ticked Reviewed, and one Ctrl+Z in the editor takes them out."
+                     "double-click on the time plays it; double-click the words to change them. Enter adds the selected line, Delete takes it off as not needed; both play the next one. Added lines are not ticked Reviewed, and one Ctrl+Z in the editor takes them out."
                      + ("\n⇄ = said while someone else was talking, heard by a second model (DiCoW). About 4 in 10 belong in the transcript, so they are not ticked: "
                         "play them first. It writes no capitals or punctuation." if any(h.get("over") for h in heard) else ""))
         tip.setWordWrap(True); lay.addWidget(tip)
@@ -485,9 +485,12 @@ class MissedSpeechDialog(QDialog):
         self.table.cellDoubleClicked.connect(lambda r, c: self._play(r) if c < 2 else None); lay.addWidget(self.table, 1)
         from PySide6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence("Space"), self.table, activated=lambda: self._play(self.table.currentRow()), context=Qt.WidgetShortcut)
+        for key, fn in (("Return", self._add_selected), ("Enter", self._add_selected), ("Delete", self._drop)):   # v2.83; only while the list has the keys, not a cell being edited
+            QShortcut(QKeySequence(key), self.table, activated=lambda f=fn: f(key=True), context=Qt.WidgetShortcut).setAutoRepeat(False)
         row = QHBoxLayout()
         for text, tooltip, fn in (("Add the ticked lines", "Put them in the transcript at their times.", self._add),
-                                  ("Not needed", "Take the selected lines off this list.", self._drop),
+                                  ("Add this line (Enter)", "Put the selected line in the transcript, ticked or not, then go to the next one and play it.", self._add_selected),
+                                  ("Not needed (Delete)", "Take the selected lines off this list, then go to the next one and play it.", self._drop),
                                   ("▶ Play (Space)", "Play the selected stretch.", lambda: self._play(self.table.currentRow())),
                                   ("Listen again…", "Run Whisper on the stretches that still have no line.", self.listen_again.emit),
                                   ("⇄ Second voices…", "Listen for what someone said while another person was talking (DiCoW).", self.second_voices.emit)):
@@ -528,17 +531,38 @@ class MissedSpeechDialog(QDialog):
 
     def _add(self):
         rows = self._rows()
-        chosen = [x for x in rows if not x["little"] and x["text"]]
-        if chosen:
-            self.heard = [x for x in rows if x not in chosen]; self._judge(chosen, []); self._fill()
+        self._put(rows, [r for r, x in enumerate(rows) if not x["little"] and x["text"]])
+
+    def _put(self, rows, take):
+        """Rows `take` into the transcript: the editor leaves out what it has already (_add_missed)."""
+        if take:
+            chosen = [rows[r] for r in take]
+            self.heard = [x for r, x in enumerate(rows) if r not in take]; self._judge(chosen, []); self._fill()
             self.add.emit(chosen); self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
 
-    def _drop(self):
-        gone = {i.row() for i in self.table.selectedIndexes()}
+    def _add_selected(self, key=False):
+        """v2.83 (Enter): the selected line(s), ticked or not; then the next one."""
+        rows = self._rows(); take = [r for r in self._selected() if rows[r]["text"]]
+        if take:
+            self._put(rows, take); self._next(take[0], "added", len(take), key)
+
+    def _selected(self):
+        return sorted({i.row() for i in self.table.selectedIndexes()})
+
+    def _next(self, r, what, n, key):
+        """The line now in the place of the one dealt with, selected and played."""
+        from .activity_log import result
+        result("Missed speech one by one", what, f"lines={n}", "with the key" if key else "with the button")
+        self.table.setFocus()
+        if self.heard:
+            r = min(r, len(self.heard) - 1); self.table.setCurrentCell(r, 0); self.table.selectRow(r); self._play(r)
+
+    def _drop(self, key=False):
+        gone = self._selected()
         if gone:
             rows = self._rows()
             self.heard = [x for r, x in enumerate(rows) if r not in gone]; self._judge([], [x for r, x in enumerate(rows) if r in gone]); self._fill()
-            self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
+            self.dropped.emit(sorted(self.heard, key=lambda h: h["start"])); self._next(gone[0], "not needed", len(gone), key)
 
     def _play(self, r):
         if self.play is not None and 0 <= r < len(self.heard):

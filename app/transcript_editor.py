@@ -3,6 +3,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QTimer, QThread, Signal, QProcess
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QPushButton, QDialogButtonBox, QHeaderView, QLineEdit, QFormLayout,
     QGroupBox, QMessageBox, QComboBox, QInputDialog, QCheckBox, QPlainTextEdit, QSplitter, QListWidget,
@@ -56,7 +57,22 @@ def clean_time(value):
 
 class CellCheckBox(QCheckBox):
     """v2.50.3: a tick box that a click anywhere in its cell ticks, not only on the small square."""
+    shift_click=False   # v2.83: True while `clicked` is sent for a Shift+click
     def hitButton(self,pos): return self.rect().contains(pos)
+    def mouseReleaseEvent(self,event):
+        self.shift_click=bool(event.modifiers() & Qt.ShiftModifier)
+        try: super().mouseReleaseEvent(event)
+        finally: self.shift_click=False
+
+class SaidAsButton(QToolButton):
+    """v2.83: keeps a right-click to itself. Passed on to the table it selected only this line, so the list that opens
+    could not be used for several selected lines."""
+    def mousePressEvent(self,event):
+        if event.button()==Qt.RightButton: event.accept()
+        else: super().mousePressEvent(event)
+    def mouseReleaseEvent(self,event):
+        if event.button()==Qt.RightButton: event.accept()
+        else: super().mouseReleaseEvent(event)
 
 def similar(a, b, threshold):
     """Cheap-to-expensive SequenceMatcher checks; returns the ratio or 0.0 if below threshold."""
@@ -542,7 +558,8 @@ class TranscriptEditor(QDialog):
         self.set_end_btn=QPushButton("▶ Play start / set end")
         self.play_segment_btn=QPushButton("▶ Play segment")
         self.play_from_btn=QPushButton("▶ Play from here")
-        self.play_filtered_btn=QPushButton("▶ Play filtered segments")
+        self.play_filtered_btn=QPushButton("▶ Play shown lines")
+        self.play_filtered_btn.setToolTip("Play only the lines the Show filter shows, one after another, from the selected line to the last (from the first when none is selected there).")
         self.pause_btn=QPushButton("Ⅱ Pause")
         self.rewind_btn=QPushButton("↶ 1 second")
         self.stop_btn=QPushButton("■ Stop")
@@ -577,7 +594,7 @@ class TranscriptEditor(QDialog):
         for b in (self.play_filtered_btn,self.play_previous_same_btn): b.setParent(self._more_hidden)
         from PySide6.QtWidgets import QToolButton, QMenu
         self.more_btn=QToolButton(); self.more_btn.setText("⋯ More"); self.more_btn.setPopupMode(QToolButton.InstantPopup)
-        self.more_btn.setToolTip("Play filtered segments, previous line of the same speaker.")
+        self.more_btn.setToolTip("Play only the shown lines, previous line of the same speaker.")
         more=QMenu(self.more_btn); more.setToolTipsVisible(True); self._more_actions=[]
         for b in (self.play_filtered_btn,self.play_previous_same_btn):
             act=more.addAction(b.text()); act.setToolTip(b.toolTip()); act.triggered.connect(lambda _=False,btn=b: btn.click()); self._more_actions.append((act,b))
@@ -703,6 +720,9 @@ class TranscriptEditor(QDialog):
         self._fixed_filters=self.speaker_filter.count()
         self.speaker_filter.currentIndexChanged.connect(self.apply_speaker_filter)
         filter_row.addWidget(self.speaker_filter)
+        self.play_shown_btn=QPushButton("▶ Play shown"); self.play_shown_btn.setToolTip(self.play_filtered_btn.toolTip()+" ■ stops it.")   # v2.83: was only under ⋯ More
+        self.play_shown_btn.setEnabled(self.play_filtered_btn.isEnabled()); self.play_shown_btn.setVisible(False)
+        self.play_shown_btn.clicked.connect(self.play_filtered_segments); filter_row.addWidget(self.play_shown_btn)
         self.undo_btn=QPushButton("↶ Undo"); self.redo_btn=QPushButton("↷ Redo"); self.find_toggle_btn=QPushButton("🔍 Find / replace"); self.next_unreviewed_btn=QPushButton("Next unreviewed ▶")
         self.undo_btn.setToolTip("Undo the last change to the segments (Ctrl+Z when not typing in a text box)"); self.redo_btn.setToolTip("Redo (Ctrl+Y)")
         self.find_toggle_btn.setToolTip("Ctrl+F"); self.find_toggle_btn.setCheckable(True); self.next_unreviewed_btn.setToolTip("Select the next segment you have not ticked Reviewed (Ctrl+J, Ctrl+Shift+J for previous)")
@@ -781,12 +801,14 @@ class TranscriptEditor(QDialog):
         # v2.77 (N23): what the line is, guessed (grey) or set by you (click to change)
         self.table.horizontalHeaderItem(6).setToolTip("🎭 in character · 🗨 an NPC speaking (the DM in a role) · 🎲 about the game. "
                                                       "Grey = a guess from the words; click to set it (click again to move on; "
-                                                      "after 🎲 it goes back to the guess). Only shown and counted: the line is not changed.")
+                                                      "after 😂 it goes back to the guess), or right-click to choose from a list. With several "
+                                                      "lines selected, all of them get it. Only shown and counted: the line is not changed.")
         self.table.horizontalHeader().setSectionResizeMode(6,QHeaderView.ResizeToContents)
         # v2.47: short headers; the details are in each header's tooltip
         for col,tip in ((0,"Start time, HH:MM:SS.mmm"),(1,"End time, HH:MM:SS.mmm"),
                         (4,"Speaker confirmed: you listened and the speaker is right. Locked: Identify / re-check speakers never changes "
-                           "the line and uses it to correct the others. Ctrl+Enter ticks it and moves to the next unreviewed line."),
+                           "the line and uses it to correct the others. Ctrl+Enter ticks it and moves to the next unreviewed line. Tick or untick one line, then Shift+click another: the shown "
+                           "lines between get the same (when ticking, not the lines without a speaker). One Ctrl+Z undoes it."),
                         (5,"Use this line as a voice sample (clean, single-speaker speech, ideally 10-20 seconds).")):
             self.table.horizontalHeaderItem(col).setToolTip(tip)
         self.table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Stretch)
@@ -856,7 +878,7 @@ class TranscriptEditor(QDialog):
                   "Reset…":"Reset speaker assignments","Restore raw":"Restore the original Whisper transcript",
                   "Correct names…":"Find possible misspelled campaign names and fix the ones you tick (nothing changes until you apply; Reviewed segments are never changed)",
                   "Re-transcribe range…":"Run Whisper again on the selected rows' time range (or a range you type), then compare row by row and pick what to use. Reviewed segments are always kept.",
-                  "Split at | …":"Split lines where people talk over each other. Type | where a new speaker starts and {name} for who said it, e.g. {Sam} Okay! | {Alex} Yay! | {Kit} Let's go. The name can be a player, nickname or character, or just an initial ({S} for Sam, {DM}); when an initial fits two people you are asked which. Shows what will change first; lines given a name are marked Reviewed. Ctrl+Z undoes it.",
+                  "Split at | …":"Split lines where people talk over each other. Type | where a new speaker starts and {name} for who said it, e.g. {Sam} Okay! | {Alex} Yay! | {Kit} Let's go. The name can be a player, nickname or character, or just an initial ({S} for Sam, {DM}); when an initial fits two people you are asked which. With more than one such line it shows what will change first; lines given a name are marked Reviewed. Ctrl+Z undoes it.",
                   "Alternatives…":"Re-transcribe the selected rows' stretch (up to 2 minutes) three ways: a more careful search (beam size 10), with your campaign names as a prompt, and looser (a little randomness, quieter speech kept). Shows the versions side by side; the one you pick opens in the compare window. Reviewed segments are always kept.",
                   "Roll finder…":"Find the checks asked for in this session and what people said they rolled, next to the bonus on their character's D&D Beyond snapshot. Read-only.",
                   "Mark roll at line…":"For the selected line: add a roll the roll finder missed (who, kind, number), or show this line's roll in the roll finder. Kept with your roll finder choices.",
@@ -1422,8 +1444,8 @@ class TranscriptEditor(QDialog):
         text=QPlainTextEdit(); text.setPlainText(seg.get('text','')); text.setMinimumHeight(30); text.setMaximumHeight(TEXT_ROW_MAX)
         text.setToolTip("The text area grows with its contents. You can also resize the row.")
         text.setProperty("table_row",row)
-        text.installEventFilter(self)   # v2.44: Enter on a line with | offers to split it
-        confirmed=CellCheckBox(); confirmed.setChecked(bool(seg.get('speaker_confirmed',False))); confirmed.setToolTip("You listened and confirmed the speaker is correct. Locked: Identify / re-check speakers never changes this segment, and uses it to correct the others.")
+        text.installEventFilter(self)   # v2.44: Enter on a line with | splits it
+        confirmed=CellCheckBox(); confirmed.setChecked(bool(seg.get('speaker_confirmed',False))); confirmed.setToolTip("You listened and confirmed the speaker is correct. Locked: Identify / re-check speakers never changes this segment, and uses it to correct the others. Tick or untick one line, then Shift+click another: the shown lines between get the same.")
         sample=QCheckBox(); sample.setChecked(bool(seg.get('confirmed_voice_sample',False))); sample.setToolTip(self._voice_sample_tooltip(seg.get("start",0),seg.get("end",0)))
         speaker.setProperty("initial_speaker",sid)
         widgets=(start,end,speaker,text,confirmed,sample)
@@ -1437,14 +1459,16 @@ class TranscriptEditor(QDialog):
         text.textChanged.connect(lambda w=text: self._schedule_text_resize(w))
         self._queue_fit(text)   # v2.68: a row is as tall as its text from the moment it is built
         text.textChanged.connect(self._schedule_draft_save)
+        confirmed.clicked.connect(lambda _=False,b=confirmed: self._reviewed_clicked(b))   # v2.83: your own click only
         confirmed.toggled.connect(self._schedule_draft_save); sample.toggled.connect(self._schedule_draft_save)
         # v2.47: a Reviewed line gets a faint tint, so what is left to check stands out (set once per row, only when it changes)
         confirmed.toggled.connect(lambda on,w=text: w.setStyleSheet(REVIEWED_TINT if on else ""))
         if confirmed.isChecked(): text.setStyleSheet(REVIEWED_TINT)
         if getattr(self,"_underline_doubt",False): self._mark_doubt(text,seg)
-        from PySide6.QtWidgets import QToolButton
-        talk=QToolButton(); talk.setAutoRaise(True); talk.setProperty("edit_id",edit_id)
+        talk=SaidAsButton(); talk.setAutoRaise(True); talk.setProperty("edit_id",edit_id)
         self._show_talk(talk,seg); talk.clicked.connect(lambda _=False,b=talk: self._cycle_talk(b))
+        talk.setContextMenuPolicy(Qt.CustomContextMenu)   # v2.83
+        talk.customContextMenuRequested.connect(lambda pos,b=talk: self._talk_menu(b).popup(b.mapToGlobal(pos)))
         self.table.setCellWidget(row,6,talk)
         return widgets
 
@@ -1468,16 +1492,34 @@ class TranscriptEditor(QDialog):
         button.setStyleSheet("" if yours else "color:#8a8a8a;")
         button.setToolTip((("Set by you: " if yours else "Guess: ")+LABEL[kind]) if kind else
                           "Not guessed (too short, or narration). Click to set: 🎭 → 🗨 → 📜 → 🎲 → 😂 → back to the guess.")
+        button.setToolTip(button.toolTip()+" Right-click: choose from a list.")
+
+    def _talk_menu(self,button):
+        """v2.83: right-click on Said as: the five kinds and back to the guess."""
+        from PySide6.QtWidgets import QMenu
+        from .talk_kind import KINDS, chosen
+        menu=QMenu(self); menu.aboutToHide.connect(menu.deleteLater)
+        row=self._row_for_edit_id(button.property("edit_id"))
+        mine=chosen(self._talk_choices(),self._row_segment(row)["start"]) if row>=0 else ""
+        for kind,label in [(k,f"{icon} {text}") for k,icon,text in KINDS]+[("","Back to the guess")]:
+            if not kind: menu.addSeparator()
+            act=menu.addAction(label); act.setCheckable(True); act.setChecked(kind==mine); act.setData(kind)
+            act.triggered.connect(lambda _=False,k=kind,e=button.property("edit_id"): self._set_talk(e,k,listed=True))
+        return menu
 
     def _cycle_talk(self,button):
-        from .talk_kind import chosen, next_kind, set_choice, LABEL
+        from .talk_kind import chosen, next_kind
         row=self._row_for_edit_id(button.property("edit_id"))
+        if row>=0: self._set_talk(button.property("edit_id"),next_kind(chosen(self._talk_choices(),self._row_segment(row)["start"])))
+
+    def _set_talk(self,edit_id,kind,listed=False):
+        from .talk_kind import set_choice, LABEL
+        row=self._row_for_edit_id(edit_id)
         if row<0: return
-        seg=self._row_segment(row)
-        kind=next_kind(chosen(self._talk_choices(),seg["start"]))
         # v2.79: clicked on one of several selected lines (Ctrl / Shift-click): every selected line gets the same choice
         picked=sorted({i.row() for i in self.table.selectionModel().selectedRows()})
         rows=picked if row in picked and len(picked)>1 else [row]
+        if listed: rows=[r for r in rows if r==row or not self.table.isRowHidden(r)]   # v2.83: not the lines a filter hides
         choices=self._talk_choices()
         for r in rows:
             choices=set_choice(choices,self._row_segment(r)["start"],kind)
@@ -1487,10 +1529,10 @@ class TranscriptEditor(QDialog):
         except Exception:
             if self.logger: self.logger.exception("Could not save Said as")
         for r in rows:
-            b=button if r==row else self._cw(r,6)
+            b=self._cw(r,6)
             if b is not None and hasattr(b,"setText"): self._show_talk(b,self._row_segment(r))
         from .activity_log import result
-        result("Said as",kind or "guess",f"lines={len(rows)}")
+        result("Said as",kind or "guess",f"lines={len(rows)}",*(["from the list"] if listed else []))
         n=f" ({len(rows)} lines)" if len(rows)>1 else ""
         self._notify((f"Said as: {LABEL[kind]}." if kind else "Said as: back to the guess.")+n)
 
@@ -2249,7 +2291,7 @@ class TranscriptEditor(QDialog):
         super().keyPressEvent(event)
 
     def eventFilter(self,obj,event):
-        """v2.44: Enter (without Shift) in a line that has | or {name} offers to split that line. Elsewhere Enter
+        """v2.44: Enter (without Shift) in a line that has | or {name} splits that line (v2.83: without asking). Elsewhere Enter
         works as before (a new line in the text)."""
         try:
             from PySide6.QtCore import QEvent
@@ -2288,6 +2330,7 @@ class TranscriptEditor(QDialog):
 
     def split_markup(self,only=None):
         """v2.41: apply | and {name} typed into the lines (all lines that have them), after showing what will change.
+        v2.83: one line is split without a question.
         v2.44: only = [edit_id]: just that line (Enter in a line with |)."""
         if not isinstance(only,(list,tuple,set)): only=None   # a button's clicked(bool)
         rows=range(self.table.rowCount()) if only is None else [r for r in (self._row_for_edit_id(e) for e in only) if r>=0]
@@ -2301,7 +2344,7 @@ class TranscriptEditor(QDialog):
             QMessageBox.warning(self,"Split at |","These names are not a player, nickname, character or speaker in this transcript:\n\n"
                                 +", ".join(unknown)+"\n\nCorrect them (or add the nickname in the Speaker-to-player mapping), then try again. Nothing was changed."); return
         parts=sum(len(p) for _e,p,_s in plan); named=sum(1 for _e,_p,ss in plan for x in ss if x)
-        if QMessageBox.question(self,"Split at |",f"{len(plan)} line(s) will become {parts} line(s). {named} of them get the speaker you named "
+        if len(plan)>1 and QMessageBox.question(self,"Split at |",f"{len(plan)} line(s) will become {parts} line(s). {named} of them get the speaker you named "
                                 "and are marked Reviewed. Split times come from Whisper's word timings where the line still has them, "
                                 "otherwise from the length of each part: listen to the new lines.\n\nGo ahead? (Ctrl+Z undoes it.)",
                                 QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
@@ -2310,6 +2353,13 @@ class TranscriptEditor(QDialog):
         self.apply_speaker_filter()
         self.history.addItem(f"Split at | · {len(plan)} line(s) into {len(plan)+added}")
         self._schedule_draft_save(); self._undo_capture()
+        if len(plan)==1:
+            row=self._row_for_edit_id(plan[0][0])
+            if row>=0 and not self.table.isRowHidden(row):
+                self.table.setCurrentCell(row,3); self.table.setFocus()   # not another line's text box: Ctrl+Z there undoes typing only
+            from .activity_log import result
+            result("Split at | without a question",f"1 line into {parts}")
+            self._notify(f"Split into {parts} lines"+(f", {named} with the speaker you named (Reviewed)" if named else "")+". Listen to the new times. Ctrl+Z undoes it.")
 
     # ---- v2.30: name-correction pass ----
     def _row_for_edit_id(self,edit_id):
@@ -2887,6 +2937,7 @@ class TranscriptEditor(QDialog):
         self._notify("Stopping… (it finishes the piece it is working on first, at most a few seconds)")
 
     def _play_range(self,start,end):
+        self._filtered_playback_queue=[]   # v2.83: Play shown does not go on after it
         self.segment_stop_ms=int(end*1000)+250
         self.player.setPosition(max(0,int(start*1000)-250)); self.player.play()
 
@@ -3723,6 +3774,33 @@ class TranscriptEditor(QDialog):
         self._notify(f"Reviewed ticked on {done} line(s) by {self._speaker_label(self._row_speaker(row))}, to {fmt_time(float(self._row_segment(last).get('start',0)))[:8]}. Ctrl+Z undoes it."
                      if done else "These lines were already Reviewed.")
 
+    def _reviewed_clicked(self,box):
+        """v2.83: a click on a Reviewed box. Shift+click gives the shown lines from the box clicked before to this one that
+        box's tick, as one undo step; when ticking, lines without a speaker are left."""
+        edit_id=box.property("edit_id"); last=getattr(self,"_reviewed_last",None); on=box.isChecked()
+        self._reviewed_last=(edit_id,on)
+        if not box.shift_click or last is None or last[0]==edit_id: return
+        first,here=self._row_for_edit_id(last[0]),self._row_for_edit_id(edit_id)
+        if first<0 or here<0 or self.table.isRowHidden(first) or self._row_reviewed(first)!=last[1]: return   # gone, filtered out or undone since: an ordinary click
+        want=last[1]; self._reviewed_last=(edit_id,want)
+        box.setChecked(not on); self._undo_capture()   # as it was before this click: the whole stretch is one step
+        done=left=0
+        self.table.setUpdatesEnabled(False)
+        try:
+            for r in range(min(first,here),max(first,here)+1):
+                if self.table.isRowHidden(r) or self._row_reviewed(r)==want: continue
+                if want and not self._row_speaker(r): left+=1; continue
+                staged=self._staged_segment(r); done+=1   # a line not built yet: in its segment (building one takes 3 ms)
+                if staged is not None: staged['speaker_confirmed']=want
+                else: self._cw(r,4).setChecked(want)
+        finally:
+            self.table.setUpdatesEnabled(True)
+        self._schedule_draft_save(); self._undo_capture(); self._schedule_visible_rows()
+        from .activity_log import result
+        result("Reviewed with Shift+click","ticked" if want else "unticked",f"lines={done}",f"no speaker={left}")
+        self._notify(f"Reviewed {'ticked' if want else 'unticked'} on {done} line(s)."+(f" {left} without a speaker left as they are." if left else "")
+                     +(" Ctrl+Z undoes it." if done else ""))
+
     def _repeated_rows(self):
         from .talk_time import repeated_lines
         segs=[]
@@ -3770,10 +3848,12 @@ class TranscriptEditor(QDialog):
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
-              ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Offer to split that line"),
+              ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Split that line there (Ctrl+Z undoes it)"),
               ("Ctrl+G","Go to a time (1:22:14, 82:14 or seconds)"),
               ("Ctrl+B / Ctrl+Shift+B","Bookmark the selected line (again: take it off) / list the bookmarks to go to one"),
               ("Ctrl+Shift+Enter","Tick Reviewed on the selected line and the lines after it by the same speaker, up to the next speaker"),
+              ("Shift+click on Reviewed","After ticking or unticking one line: the shown lines from there to this one get the same tick"),
+              ("Right-click on Said as","Choose from a list (all selected lines, when it is one of them)"),
               ("Ctrl+Shift+Q","Keep the selected line as a quote (❝ Quotes lists them)"),("Ctrl+Shift+A / R / D / T / O","With the roll finder's Add roll window open: the selected line goes to its Asked / Roll / Damage / Target / What came of it list"),("F1","This list")]
         html="<table cellspacing='0' cellpadding='4'>"+"".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k,v in rows)+"</table>"
         box=QMessageBox(self); box.setWindowTitle("Keyboard shortcuts"); box.setTextFormat(Qt.RichText); box.setText(html)
@@ -3838,6 +3918,7 @@ class TranscriptEditor(QDialog):
     @_log_if_slow()
     def apply_speaker_filter(self):
         mode=self.speaker_filter.currentData(); shown=0
+        self.play_shown_btn.setVisible(mode!="all")   # v2.83
         flagged=self._duplicate_sets()[0] if mode=="dupes" else set()
         if mode=="split": flagged=self._split_sets()
         if mode=="stacked":   # v2.80.3: lines lying on top of another line (a leftover original beside your corrected copy?)
@@ -3906,27 +3987,33 @@ class TranscriptEditor(QDialog):
         self._schedule_visible_rows()
 
     def play_filtered_segments(self):
-        start_row=self._selected_row()
-        if start_row < 0:
-            self._notify("Select the segment where playback should begin first."); return
-        queue=[]
-        for row in range(start_row,self.table.rowCount()):
+        """The shown lines one after another, from the selected line to the last; v2.83: from the first shown line when none
+        is selected, or no shown line is left from there on."""
+        self._end_capture_row=None; self.set_end_btn.setText("▶ Play start / set end")
+        shown=[]
+        for row in range(self.table.rowCount()):
             if self.table.isRowHidden(row): continue
             try: seg=self._row_segment(row)
             except Exception: continue
-            if float(seg["end"])>float(seg["start"]): queue.append((row,int(float(seg["start"])*1000),int(float(seg["end"])*1000)))
-        if not queue:
-            self._notify("There are no playable visible segments from the selected row downward."); return
-        self._filtered_playback_queue=queue
+            if seg["end"]>seg["start"]: shown.append((row,seg["_edit_id"]))
+        if not shown:
+            self._notify("No line is shown that can be played."); return
+        at=self._selected_row()
+        self._filtered_playback_queue=[e for r,e in shown if r>=at] or [e for _r,e in shown]
+        from .activity_log import result
+        result("Play shown",self.speaker_filter.currentData(),f"lines={len(self._filtered_playback_queue)}")
         self._play_next_filtered_segment()
 
     def _play_next_filtered_segment(self):
-        if not self._filtered_playback_queue:
-            self.segment_stop_ms=None; self.playback_label.setText("Finished filtered segments"); return
-        row,start_ms,end_ms=self._filtered_playback_queue.pop(0)
-        self.segment_stop_ms=end_ms
-        self.player.setPosition(start_ms); self.player.play()
-        self.playback_label.setText(f"Playing filtered segment · row {row+1}")
+        """v2.83: by line id, read when its turn comes: a line removed or no longer shown meanwhile is skipped."""
+        while self._filtered_playback_queue:
+            row=self._row_for_edit_id(self._filtered_playback_queue.pop(0))
+            if row<0 or self.table.isRowHidden(row): continue
+            try: seg=self._row_segment(row)
+            except Exception: continue
+            self.segment_stop_ms=int(seg["end"]*1000)
+            self.player.setPosition(int(seg["start"]*1000)); self.player.play()
+            self.playback_label.setText(f"Playing shown line · row {row+1} · {len(self._filtered_playback_queue)} to go"); return
 
     def play_from_selected(self):
         self._filtered_playback_queue=[]

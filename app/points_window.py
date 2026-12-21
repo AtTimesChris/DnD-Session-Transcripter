@@ -104,6 +104,9 @@ class PointsDialog(QDialog):
         self.table.setItemDelegateForColumn(KIND, _ListDelegate(lambda: KIND_NAMES, False, self.table))
         self.table.setItemDelegateForColumn(WHO, _ListDelegate(self._names, True, self.table))
         self.table.itemChanged.connect(self._edited); lay.addWidget(self.table, 1)
+        # v2.83: heights measured while the words column was still narrow left empty space in the rows: again once it has its width
+        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(120); self._fit_timer.timeout.connect(self._fit_rows)
+        h.sectionResized.connect(lambda c, *_: self._fit_timer.start() if c in (WHO, TEXT) else None)
         self._build_buttons(lay)
         for key, fn in (("K", lambda: self.set_state("kept")), ("D", lambda: self.set_state("dismissed")), ("Space", self._play)):
             QShortcut(QKeySequence(key), self.table, activated=fn, context=Qt.WidgetShortcut)
@@ -114,6 +117,15 @@ class PointsDialog(QDialog):
         attach(self)
         if not self.points:   # the first time: start with what the transcript gives
             QTimer.singleShot(0, self, self._first_look)
+
+    def showEvent(self, event):
+        super().showEvent(event); self._fit_timer.start()
+
+    def _fit_rows(self):
+        from .activity_log import once
+        self.table.resizeRowsToContents()
+        if self.rows:
+            once("What happened row heights", f"{len(self.rows)} rows fitted to a column of {self.table.columnWidth(TEXT)} px")
 
     def _first_look(self):
         if not self.db.session_points(self.recording_id):

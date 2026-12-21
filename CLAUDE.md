@@ -79,6 +79,6 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 
 ## Working with the user
 
-The general rules (cause first, how changes are shown, data safety, what was not tested, no local LLMs) are in the
+The general rules (cause first, how changes are shown, data safety, what was not tested) are in the
 global `~/.claude/CLAUDE.md`. For this project also: Reviewed segments are never changed by any automatic pass, and
 an off-screen run on a database copy is a check, not the user's test.

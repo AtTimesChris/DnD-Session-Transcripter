@@ -1252,7 +1252,7 @@ class TranscriptEditor(QDialog):
                 # Compatibility fallback for older integrations without a DB path.
                 self.draft_path.parent.mkdir(parents=True, exist_ok=True)
                 temp=self.draft_path.with_suffix(".json.tmp")
-                temp.write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding="utf-8")
+                temp.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
                 temp.replace(self.draft_path)
                 if self.autosave_callback:
                     events=self.autosave_callback(payload["text"],json.dumps(payload["segments"],ensure_ascii=False),json.dumps(payload["speaker_map"],ensure_ascii=False)) or []
@@ -1349,7 +1349,7 @@ class TranscriptEditor(QDialog):
             if self.logger: self.logger.info("Transcript final autosave flushed for run %s",self.run["id"])
         else:
             self.draft_path.parent.mkdir(parents=True,exist_ok=True)
-            self.draft_path.write_text(json.dumps(latest,ensure_ascii=False,indent=2),encoding="utf-8")
+            self.draft_path.write_text(json.dumps(latest,ensure_ascii=False),encoding="utf-8")
             if self.autosave_callback:
                 self.autosave_callback(latest["text"],json.dumps(latest["segments"],ensure_ascii=False),json.dumps(latest["speaker_map"],ensure_ascii=False))
         self._final_autosave_flushed=True

@@ -377,6 +377,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_stage ON processing_jobs(stage);
 -- v2.80.2: every autosave looks up the run's last snapshot and edit events; without these each lookup read the whole table
 CREATE INDEX IF NOT EXISTS idx_edit_history_run ON transcript_edit_history(run_id);
 CREATE INDEX IF NOT EXISTS idx_edit_events_run ON transcript_edit_events(run_id);
+-- the word counts per book read every book name without it: about 1.6 s on each editor and roll finder opening
+CREATE INDEX IF NOT EXISTS idx_reference_terms_source ON reference_terms(source_id, approved_for_whisper);
 """
 
 # Campaign-specific review candidates come from real sessions, so they live in a local file

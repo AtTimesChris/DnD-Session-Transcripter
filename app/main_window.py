@@ -1951,7 +1951,7 @@ class MainWindow(QMainWindow):
             export_data = {"recording_id": rid, "run_id": run_id, "language": language,
                            "model": model_name, "device": device, "compute_type": compute_type,
                            "metadata": metadata, "segments": data['segments']}
-            json_path.write_text(json.dumps(export_data, ensure_ascii=False, indent=2), encoding='utf-8')
+            json_path.write_text(json.dumps(export_data, ensure_ascii=False), encoding='utf-8')
             metadata['text_export'] = str(txt_path)
             metadata['json_export'] = str(json_path)
             self.db.update_transcript_metadata(run_id, json.dumps(metadata, ensure_ascii=False))
@@ -2053,7 +2053,7 @@ class MainWindow(QMainWindow):
                        "raw_text":row['raw_text_content'] if 'raw_text_content' in row.keys() else text_content,
                        "raw_segments":json.loads(row['raw_segments_json'] or "[]") if 'raw_segments_json' in row.keys() else segments,
                        "edit_history_count":self.db.transcript_edit_history_count(run_id)}   # v2.80.2: counted, not loaded (was up to 1.6 GB)
-            Path(json_path).write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
+            Path(json_path).write_text(json.dumps(payload,ensure_ascii=False),encoding='utf-8')
 
     @staticmethod
     def _safe_name(value):

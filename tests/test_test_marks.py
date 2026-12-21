@@ -43,3 +43,10 @@ def test_claude_only():
 def test_a_mark_typed_by_hand_is_never_replaced_by_claudes():
     for line in ("- [x] by hand %%t 4%%", "- [x] - ❌ by hand %%t 4%%", "- [x] ✍️ by hand %%t 4%%", "- [~] ~ by hand %%t 4%%"):
         assert t.mark_text(line + "\n", {}, CLAUDE) == line + "\n"
+
+def test_a_placeholder_in_a_note_is_wrapped_in_backticks():
+    """Obsidian hides a bare <word> as an HTML tag: a note's <device> becomes `<device>`; code and a second run stay as they are."""
+    auto = {"1": {"result": "ok", "note": "Log said <device> and `<keep>`"}}
+    out = t.mark_text("- [ ] A %%t 1%%\n", {}, auto)
+    assert "Log said `<device>` and `<keep>`" in out
+    assert t.mark_text(out, {}, auto) == out

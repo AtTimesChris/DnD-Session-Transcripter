@@ -64,7 +64,9 @@ class CampaignDictionaryDialog(QDialog):
                             "for characters set to Public, or from a saved character file) and tick which to add."}
         actions=QHBoxLayout(); self.menu_buttons={}
         add_btn=QPushButton("＋ Add entry"); add_btn.clicked.connect(self.add_row); actions.addWidget(add_btn)
-        for title,items in (("Names ▾",[("Bulk import names",self.bulk_import),("Set category of selected…",self.set_category),
+        TIPS[self.names_from_points]=("People, places and items in the points you kept in What happened (all sessions) that this list does not have yet, "
+                            "to tick, correct and add. Nothing is saved until Save.")
+        for title,items in (("Names ▾",[("Bulk import names",self.bulk_import),("From What happened…",self.names_from_points),("Set category of selected…",self.set_category),
                                         ("Make “also known as” of…",self.make_aka),("Merge near-duplicates…",self.merge_near_duplicates),
                                         ("Remove selected",self.remove_rows)]),
                             ("Characters ▾",[("Import character sheet (PDF / JSON)",self.import_sheet),("Import D&&D Beyond URL",self.import_ddb),
@@ -121,6 +123,30 @@ class CampaignDictionaryDialog(QDialog):
             try: out[character_id_from_url(self._text(r,C_URL))]=self._text(r,C_NAME)
             except Exception: pass
         return out
+
+    def names_from_points(self):
+        """v2.83: names in the kept points of every session that this list (as it is now, saved or not) does not have."""
+        from .activity_log import result as log_result
+        from .notices import notify
+        from .points_window import NewNamesDialog
+        from .session_points import new_names
+        points=[p for r in self.db.recordings(self.campaign_id) for p in self.db.session_points(r["id"]) if p["state"]=="kept"]
+        if not points:
+            notify("No points are kept yet (editor: 📜 What happened).",self); return
+        have=[{"canonical_name":self._text(r,C_NAME),"also_known_as":self._text(r,C_AKA)+","+self._text(r,C_MIS)} for r in range(self.table.rowCount())]
+        pc=self.db.player_characters(self.campaign_id) or {}
+        found=new_names(points,have,[*pc,*[c for c in pc.values() if c]])
+        if not found:
+            notify("No names in the kept points that are not in the list.",self); return
+        dlg=NewNamesDialog(found,self)
+        if dlg.exec()!=QDialog.Accepted: return
+        known={self._text(r,C_NAME).casefold() for r in range(self.table.rowCount())}; added=0
+        for name,cat in dlg.chosen():
+            if name.casefold() not in known:
+                known.add(name.casefold()); self._append(name,category=cat,source="What happened"); added+=1
+        log_result("Names from What happened",f"{len(found)} found",f"{added} added")
+        if added: self.table.scrollToBottom()
+        notify(f"{added} name(s) added at the end of the list. Press Save to keep them." if added else "Nothing was added.",self)
 
     # ---- sorting (on demand, by clicking a column title) ----
     def _row_values(self,r):

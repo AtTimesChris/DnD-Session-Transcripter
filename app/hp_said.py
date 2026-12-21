@@ -8,7 +8,7 @@ _NUMW = r"(\d{1,3}|[a-z]+(?:[- ][a-z]+)?)"
 _HP = r"(?:hp|h\.p\.|hit points?|health)"
 _READ = [
     re.compile(r"\b(?:i'?m|i am|i'm now|i'm still|we're|you're|he's|she's)\s+(?:on|at|down to|up to|back (?:up )?to)\s+" + _NUMW + r"\s*" + _HP + r"?\b", re.I),
-    re.compile(r"\b(?:i(?:'ve| have)|i've got|i got)\s+" + _NUMW + r"\s+" + _HP + r"\b", re.I),
+    re.compile(r"\b(?:i(?:'ve| have) got|i(?:'ve| have)|i got)\s+" + _NUMW + r"\s+" + _HP + r"\b", re.I),
     re.compile(r"\b(?:down to|up to|back to|left with|on)\s+" + _NUMW + r"\s+" + _HP + r"\b", re.I),
     re.compile(r"\b" + _NUMW + r"\s+" + _HP + r"\s+(?:left|remaining)\b", re.I),
 ]
@@ -26,11 +26,12 @@ def hp_in(text):
         return None   # v2.81.2: "I had full health, but now I don't": not where they are now
     if _FULL.search(text):
         return "full"
-    for i, rx in enumerate(_READ):
+    was = re.search(r"\b(?:i|you|we) had\b", text, re.I)   # v2.83: "I had two HP left, so I'm on nine": nine
+    for i, rx in enumerate(_READ[:1] if was else _READ):
         m = rx.search(text)
         if not m:
             continue
-        if i == 0 and not re.search(_HP, text[m.start():m.end() + 12], re.I):
+        if i == 0 and not re.search(_HP, text if was else text[m.start():m.end() + 12], re.I):
             continue   # "I'm on 12" alone is too often something else
         n = number(m.group(1))
         if n is not None and 0 <= n <= 300:

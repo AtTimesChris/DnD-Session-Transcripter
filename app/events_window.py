@@ -127,17 +127,19 @@ class EventsDialog(QDialog):
 
 
 class QuestsDialog(QDialog):
-    """Quests of one campaign, with suggestions from this session's DM lines."""
+    """Quests of one campaign, with suggestions from this session's DM lines and its points (What happened)."""
 
     def __init__(self, db, campaign_id, recording_id, lines_fn, dm_ids, names, go_to_time=None, session="", parent=None):
         super().__init__(parent)
         self.db, self.campaign_id, self.recording_id = db, campaign_id, recording_id
+        self.session = session
         self.lines_fn, self.dm_ids, self.names, self.go_to_time = lines_fn, set(dm_ids or ()), list(names or ()), go_to_time
-        self.setWindowTitle("Quests"); self.resize(1000, 600)
+        self.setWindowTitle("Quests"); from .window_state import fit_screen; fit_screen(self, 1150, 820)
         lay = QVBoxLayout(self)
         intro = QLabel("The campaign's quests. A quest started and finished in one session shows only in that session's note; "
                        "open ones are listed in every session note. Suggestions are lines where the DM asks for something and "
-                       "names a Campaign name; nothing is added by itself.")
+                       "names a Campaign name, and points of What happened. Points you kept that speak of an open quest are listed as news of it; "
+                       "nothing is added or changed by itself.")
         intro.setWordWrap(True); tone(intro, "dim"); lay.addWidget(intro)
         box = QGroupBox("Quests"); bl = QVBoxLayout(box)
         self.table = QTableWidget(0, 5); self.table.setHorizontalHeaderLabels(["Quest", "Given by", "Status", "Started", "Notes"])
@@ -158,8 +160,80 @@ class QuestsDialog(QDialog):
         sl.addWidget(self.sug, 1)
         b = QPushButton("Add as a quest…"); b.clicked.connect(self.add_from_suggestion); sl.addWidget(b, 0, Qt.AlignLeft)
         lay.addWidget(sbox, 1)
+        # v2.83: kept points that speak of an open quest
+        self.news_box = QGroupBox("News of your quests (points you kept)"); nl = QVBoxLayout(self.news_box)
+        self.news_table = QTableWidget(0, 4); self.news_table.setHorizontalHeaderLabels(["Time", "Quest", "Looks", "Point"])
+        nh = self.news_table.horizontalHeader(); nh.resizeSection(1, 260); nh.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.news_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.news_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.news_table.cellDoubleClicked.connect(lambda r, _c: self._go_news(r))
+        nl.addWidget(self.news_table, 1)
+        nrow = QHBoxLayout()
+        for label, fn, tip in (("Add to its notes", lambda: self.accept_news(False), "Adds the selected points to their quest's notes. The status stays as it is."),
+                               ("Add and set the status", lambda: self.accept_news(True), "Adds the selected points to the notes, and sets the quest to Done or "
+                                                                                       "Dropped where Looks says so. You can change it back under Status."),
+                               ("Not about this quest", self.refuse_news, "Takes the selected points out of this list; they are not offered for that quest again.")):
+            b = QPushButton(label); b.setToolTip(tip); b.setAutoDefault(False); b.clicked.connect(lambda _=False, f=fn: f()); nrow.addWidget(b)
+        nrow.addStretch(); nl.addLayout(nrow)
+        lay.addWidget(self.news_box, 1)
         self.refill()
         _finish(self)
+
+    def _refused(self):
+        import json
+        try:
+            return list(json.loads(self.db.meta_get(f"quest_news_no|{self.campaign_id}") or "[]"))
+        except (AttributeError, ValueError):
+            return []
+
+    def _find_news(self):
+        from .quest_news import quest_news
+        if not self.quests or not hasattr(self.db, "session_points"):
+            return []
+        points = self.db.session_points(self.recording_id)
+        if not any(p["state"] == "kept" for p in points):
+            return []
+        order = [r["id"] for r in self.db.recordings(self.campaign_id)]
+        pc = self.db.player_characters(self.campaign_id) or {}
+        texts = [p["text"] for rid in order for p in self.db.session_points(rid) if p["state"] != "dismissed"]
+        return quest_news(points, self.quests, self.recording_id, [*pc, *pc.values()], order, self._refused(), texts)
+
+    def _picked_news(self):
+        rows = sorted({i.row() for i in self.news_table.selectedIndexes()})
+        return [self.news[r] for r in rows if r < len(self.news)]
+
+    def accept_news(self, with_status):
+        from .activity_log import result as log_result
+        from .notices import notify
+        from .quest_news import note_with
+        picked = self._picked_news()
+        if not picked:
+            notify("Select the points to add first.", self); return
+        ended = 0
+        for n in picked:
+            q = next((q for q in self.db.quests(self.campaign_id) if q["id"] == n["quest_id"]), None)   # read again: two points of one quest
+            if q is None:
+                continue
+            here = q["started_recording"] == self.recording_id
+            fields = {"notes": note_with(q["notes"], n["start"], n["text"], "" if here else self.session)}
+            if with_status and n["looks"] != "Open":
+                fields.update(status=n["looks"], finished_recording=self.recording_id); ended += 1
+            self.db.update_quest(q["id"], **fields)
+        log_result("Quest news", f"{len(picked)} added to notes", f"{ended} status set")
+        self.refill()
+        notify(f"{len(picked)} point(s) added to the notes" + (f", {ended} quest status(es) set." if ended else "."), self)
+
+    def refuse_news(self):
+        import json
+        from .quest_news import refusal
+        picked = self._picked_news()
+        if picked:
+            no = [*self._refused(), *(refusal(n["quest_id"], n["text"]) for n in picked)]
+            self.db.meta_set(f"quest_news_no|{self.campaign_id}", json.dumps(list(dict.fromkeys(no))))
+            self.refill()
+
+    def _go_news(self, r):
+        if 0 <= r < len(self.news) and self.go_to_time:
+            self.go_to_time(self.news[r]["start"])
 
     def refill(self):
         self._filling = True
@@ -185,6 +259,10 @@ class QuestsDialog(QDialog):
         for i, s in enumerate(self.hints):
             for c, v in enumerate((clock(s["start"]), s["name"], s["text"])):
                 self.sug.setItem(i, c, QTableWidgetItem(v))
+        self.news = self._find_news(); self.news_table.setRowCount(len(self.news)); self.news_box.setVisible(bool(self.news))
+        for i, n in enumerate(self.news):
+            for c, v in enumerate((clock(n["start"]), n["quest"], {"Open": "moved on"}.get(n["looks"], n["looks"]), n["text"])):
+                it = QTableWidgetItem(v); it.setToolTip(v); self.news_table.setItem(i, c, it)
         self._filling = False
 
     def _status(self, qid, status):
@@ -210,7 +288,12 @@ class QuestsDialog(QDialog):
         r = self.sug.currentRow()
         if 0 <= r < len(self.hints):
             s = self.hints[r]
-            self.add_quest(name=s["name"], start=s["start"], notes=f"{clock(s['start'])}: {s['text'][:200]}")
+            if s.get("point"):   # v2.83: a point reads as a quest: its words are the name to shorten, its person the giver
+                pc = self.db.player_characters(self.campaign_id) or {} if hasattr(self.db, "player_characters") else {}
+                giver = "" if s["name"] in ("?", "Party", "DM", *pc.values()) else s["name"]
+                self.add_quest(name=s["text"].rstrip(".")[:90], giver=giver, start=s["start"], notes=f"{clock(s['start'])}: {s['text']}")
+            else:
+                self.add_quest(name=s["name"], start=s["start"], notes=f"{clock(s['start'])}: {s['text'][:200]}")
 
     def _go_sug(self, r):
         if 0 <= r < len(self.hints) and self.go_to_time:

@@ -282,8 +282,12 @@ _DESCRIBES = re.compile(
     rf"|(?:counts?|counted|treat(?:s|ed)?\s+(?:it|that|them)?)\s*as\s+an?\s+nat(?:ural)?\s+(?:20|twenty|1|one))\b", re.I)
 
 
+# v2.83: an amount of something, not a roll: "it is a 5%", "I got one person", "you got two more goes", "not 20 minutes"
+_HOW_MANY = re.compile(rf"\b{_NUM}\s*(?:%|percent\b|(?:more\s+)?(?:person|people|goes|go down|minutes?|hours?|feet|foot|ft|in my (?:\w+ )?speed)\b)", re.I)
+
+
 def _nat_said(text):
-    return _NAT.search(_DESCRIBES.sub(" … ", text or ""))
+    return _NAT.search(_HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", text or "")))
 
 
 def read_results(text):
@@ -295,7 +299,7 @@ def read_results(text):
         return []   # v2.46: counting squares of movement, not a roll
     if _STAT_BLOCK.search(text):
         return []   # v2.74: a stat block read out ("an average of 6 damage a hit, two attacks, +5 to hit")
-    text = _DESCRIBES.sub(" … ", text or "")   # v2.82
+    text = _HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", text or ""))   # v2.82, v2.83
     out, used = [], []
     for m in _DC.finditer(text or ""):
         out.append({"kind": "dc", "die": None, "bonus": None, "total": number(m.group("n")), "nat": None, "said": m.group(0)})
@@ -366,6 +370,41 @@ def read_results(text):
             if n is not None and 1 <= n <= 45:
                 out.append({"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": clean.strip()})
     return out + damage
+
+
+# v2.83: only while a skill check, ability check or save still waits for its number
+_STAT_TALK = re.compile(r"\b(?:stats?|scores?|modifiers?|passive|AC|armou?r class|DC)\b", re.I)
+_ALONE = re.compile(rf"(?:(?:um+|uh+|er+|oh|ah|so|okay|ok|well|nah|no|yeah|yes|just|only|like|sorry|a|an|dirty|total(?: of)?|"
+                    rf"it'?s|it is|that'?s|that is|that (?:one|was)(?: is| was|'?s)?|i(?:'?m| am) (?:on|at|going with)|we(?:'re| are)|high on|i (?:got|have))\s+)*"
+                    rf"(?P<n>{_NUM})(?:\s+(?:that (?:was|is)|total|sorry|then|okay|yeah))?", re.I)
+
+
+# v2.83: a question about a bonus or hit points; the number after it is the answer to that, not to the check
+_SIDE_Q = re.compile(r"\bwhat(?:'?s| is| are) (?:your|my|his|her|the|their) (?:\w+ )?(?:plus(?:es)?|bonus|proficiency|modifier|mod)\b"
+                     r"|\bhow (?:much|many) (?:health|hp|hit points?)\b", re.I)
+_BARE_OR_HAVE = re.compile(rf"\W*(?:i(?:'ve| have)?(?: got)?\s+|it'?s\s+(?:a\s+)?|plus\s+)?{_NUM}\W*", re.I)
+_NOT_ALONE = re.compile(r"\bplus\b|\bminus\b|\+|\bd\s?\d|\d\.\d|\b(?:what|was it|how)\b[^.!]*\?", re.I)
+_OWN_ROLL = re.compile(r"\bI(?:'?m| am|'?ll| will)? (?:gonna |going to |just )*roll\b", re.I)   # the DM rolling for a creature
+
+
+def alone_number(text):
+    """The one number standing on its own between other words in a line: "Sorry, 22.", "11. No.", "Not very good. Seven.",
+    "Well, that one is a 17." -> [d20 result] or []. Loose on purpose: find_rolls uses it only for a check that is
+    still waiting for its number. Two different numbers, a measure, dice or "plus" on the line: nothing."""
+    text = text or ""
+    if (_MEASURE.search(text) or _WOULD_HAVE.search(text) or counting(text) or _NOT_ALONE.search(text)
+            or len({number(w) for w in _COUNT_NUM.findall(text)} - {None, 1}) > 1):   # "One, two, three." ("that one is a 17" is fine)
+        return []
+    said = {}
+    for part in re.split(r"[.,!?;:\u2026]+|\s-+\s", text):
+        m = _ALONE.fullmatch(part.strip())
+        n = number(m.group("n")) if m else None
+        if n is not None and 1 <= n <= 40 and m.group("n").lower() not in ("one", "two"):   # "Yeah, one.": too often a count
+            said.setdefault(n, part.strip())
+    if len(said) != 1:
+        return []
+    n, words = next(iter(said.items()))
+    return [{"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": words, "alone": True}]
 
 
 # ---------- rolls nobody asked for, the DM's attacks, names (v2.40) -------------------------------
@@ -803,6 +842,19 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                            "said": text.strip(), "faces": [n], "open_bonus": True}] if n and 1 <= n <= 12 else [])
             else:
                 found = read_results(text)
+                waits = kind in ("skill", "check", "save")
+                if waits and _STAT_TALK.search(text):
+                    current["stat_talk"] = True
+                if (waits and t - current.get("_side_q", -99) <= 8 and _BARE_OR_HAVE.fullmatch(text.strip())
+                        and any(r.get("total") is not None for r in found)):
+                    found = []; current["_side_q"] = -99   # v2.83: "What's your plus?" … "5.": the answer, not the roll
+                if waits and not found and _SIDE_Q.search(text):
+                    current["_side_q"] = t
+                if (not found and waits and speaker not in dm and not current.get("stat_talk")
+                        and not (current["asked_by"] in dm and _OWN_ROLL.search(current["ask_text"]))
+                        and not any(x["kind"] == "d20" and not (x.get("alone") and x["speaker"] == speaker and t - x["start"] <= 8)
+                                    for x in current["results"])):   # the second die of an advantage: "Eight, that was." "Nah, twenty."
+                    found = alone_number(text)   # v2.83: "Sorry, 22.", "Not very good. Seven.": the number the check waits for
             if long_only:
                 found = _strong_results(found)
             if kind in ("skill", "check") and dm and speaker in dm:
@@ -912,6 +964,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
     for e in events:
         e.pop("_pending", None)
         e.pop("_asked_roll", None)
+        e.pop("_side_q", None)
         # v2.41: the lines from 30 s before the roll to its end, to spot the spell cast and a critical hit
         lo = bisect.bisect_left(starts, e["start"] - wide_lead)
         hi = bisect.bisect_right(starts, e["end"])

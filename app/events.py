@@ -86,10 +86,13 @@ def quest_hints(segments, dm_ids, names, taken=()):
 
 def quest_points(points, taken=()):
     """v2.83: the points of What happened that can be a quest: somebody (not the party) asks, or wants something done, or a
-    plan is made (asked for first). [{start, text, name}] as quest_hints; left out: dismissed ones and ones already in a quest's notes."""
-    have = " ".join(str(t or "") for t in taken).casefold()
-    return [{"start": p["start"], "text": p["text"], "name": p["who"] or "?"} for p in sorted(points or (), key=lambda p: (not _WANTED.search(p["text"]), p["start"]))
-            if p["state"] != "dismissed" and p["text"].casefold() not in have
+    plan is made (asked for first, the ones you kept before the others). [{start, text, name, point: True}] as quest_hints; left out:
+    dismissed ones and ones already in a quest's notes."""
+    from .quest_news import in_notes
+    have = " ".join(str(t or "") for t in taken)
+    return [{"start": p["start"], "text": p["text"], "name": p["who"] or "?", "point": True}
+            for p in sorted(points or (), key=lambda p: (not _WANTED.search(p["text"]), p["state"] != "kept", p["start"]))
+            if p["state"] != "dismissed" and not in_notes(p["text"], have)
             and (_WANTED.search(p["text"]) or (p["kind"] == "Plan" and p["source"] != "transcript"))]
 
 

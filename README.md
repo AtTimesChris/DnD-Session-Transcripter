@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.83
+# Local SessionKeeper — v2.84
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,11 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.83 (current)
+## v2.84 (current)
 
-What happened: each session as points in order with who did what, which you keep, put right or dismiss; kept points go into the Obsidian session note and a "Story so far" note. Points come from the transcript, from an AI's answer you load from a file, or from a small language model running on the same PC (optional). Match voices can go through one player at a time and runs by itself after speaker identification. Missed speech finds talk the transcript has no line for. New filters list the lines whose words are most likely wrong first, and the lines where people talk over each other. Second voices (optional, a 3.8 GB model downloaded after you say yes) offers what someone said while another person was talking; it uses [DiCoW](https://huggingface.co/BUT-FIT/DiCoW_v3_2) by BUT Speech@FIT (CC BY 4.0).
+The windows open faster and show far more lines (the panel under the transcript folds away), the review keys can follow the line you hear, Missed speech can add lines and match their voices, the roll finder reads more skill check numbers, and the Quests window brings news of your quests from the points you kept. Details in CHANGELOG.md.
 
-Later in v2.83: the windows open faster and show far more lines (the panel under the transcript folds away), the review keys can follow the line you hear, Missed speech can add lines and match their voices, the roll finder reads more skill check numbers, the Quests window brings news of your quests from kept points, a second start of the app brings the open one to the front, and a damaged recording says why. Details in CHANGELOG.md.
+## v2.83
+
+What happened: each session as points in order with who did what, which you keep, put right or dismiss; kept points go into the Obsidian session note and a "Story so far" note. Points come from the transcript, from an AI's answer you load from a file, or from a small language model running on the same PC (optional). Match voices can go through one player at a time and runs by itself after speaker identification. Missed speech finds talk the transcript has no line for. New filters list the lines whose words are most likely wrong first, and the lines where people talk over each other. Second voices (optional, a 3.8 GB model downloaded after you say yes) offers what someone said while another person was talking; it uses [DiCoW](https://huggingface.co/BUT-FIT/DiCoW_v3_2) by BUT Speech@FIT (CC BY 4.0). A second start of the app brings the open one to the front, and a damaged recording says why. Details in CHANGELOG.md.
 
 ## v2.82
 

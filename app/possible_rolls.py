@@ -3,6 +3,7 @@ attack or a turn hand-off, ranked by how much they look like a roll. Qt-free; te
 
 Nothing is added by itself: the roll finder lists them (greyed) for you to accept into Add roll or dismiss."""
 import re
+from collections import defaultdict
 
 from .roll_finder import _ANY_NUMBER, _DECLARE, _MEASURE, _NUM, check_label, detect_check, number
 
@@ -135,6 +136,18 @@ _SKILL = re.compile(r"\b(acrobatics|animal handling|arcana|athletics|deception|h
 _ROLL_TOLD = re.compile(r"\b(?:rolls?|rolled|hits?|damage|saves?|checks?|miss(?:es)?|crit\w*|natural|heals?|gets)\b", re.I)
 
 
+# v2.84 (N33): a number someone else asks back ("is it a 13?", "did you get a 20?", "you got 16?")
+_ASKED_BACK = re.compile(rf"\b(?:(?:is|was) (?:it|that) (?:a |an )?|(?:did|do|didn'?t) you (?:\w+ )?(?:get|roll|have) (?:a |an )?|"
+                         rf"(?:you|he|she|they) (?:got|rolled|get) (?:a |an )?|what,? (?:a |an )?)(?P<n>{_NUM})\b(?!\s*(?:d\s?\d|plus|or\b|of\b|to\b|more|left|damage))[^.!?]{{0,20}}\?", re.I)
+
+
+def asked_back(text):
+    """The number (5-30) of a question that asks a roller for their number, or None. Smaller ones are "did you get two?"."""
+    m = _ASKED_BACK.search(text or "")
+    n = number(m.group("n")) if m and not _NOT_A_ROLL.search(text) and not _MEASURE.search(text) else None
+    return n if n and 5 <= n <= 30 else None
+
+
 def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW, points=()):
     """segments: the transcript lines (dicts with start, end, speaker_id, text, _edit_id, speaker_confirmed).
     taken_starts: start times of lines the roll finder already uses (rounded to 0.1 s; those are skipped).
@@ -146,6 +159,11 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
     gone = set(dismissed or ())
     segs = sorted((s for s in segments if str(s.get("text") or "").strip()), key=lambda s: float(s.get("start") or 0))
     out, seen = [], set()
+    taken_near = defaultdict(list)   # v2.84: when each number was said in a line already used
+    for s in segs:
+        if round(float(s.get("start") or 0), 1) in taken:
+            for m in _NUMBER_WORD.finditer(str(s.get("text") or "")):
+                taken_near[number(m.group("n"))].append(float(s["start"]))
     triggers = []
     for s in segs:
         why = _trigger(s, dm)
@@ -154,12 +172,17 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
     ti = 0
     for i, s in enumerate(segs):
         t = float(s.get("start") or 0)
-        if s.get("speaker_id") in dm or round(t, 1) in taken:
+        if round(t, 1) in taken:
             continue
         text = str(s.get("text") or "")
         if not _ANY_NUMBER.search(text):
             continue
-        n = _number_in(text)
+        asked = asked_back(text)
+        if s.get("speaker_id") in dm and asked is None:
+            continue
+        if asked is not None and any(abs(a - t) <= 15 for a in taken_near[asked]):
+            continue   # the number itself is a row already
+        n = asked if asked is not None else _number_in(text)
         if n is None:
             continue
         while ti < len(triggers) and triggers[ti][0] < t - window:
@@ -167,7 +190,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         near = [(t - a, why, said) for a, why, said in triggers[ti:] if 0 <= t - a <= window]
         told = in_points(points, t, n) if n >= 3 else ""
         back = n >= 5 and len(text.split()) <= 6 and said_back(segs, i, n, dm)
-        if not near and not told and not back:
+        if not near and not told and not back and asked is None:
             continue
         gap, why, said = min(near) if near else (window, "", "")
         key = key_of(s)
@@ -178,6 +201,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         if words > TOO_LONG:
             continue
         score = 3.0 - gap / window
+        score -= 2.0 if asked is not None else 0.0   # v2.84: below a number the roller said
         score += {"ask": 1.5, "attack": 1.0, "turn": 0.5, "": 0.0}[why]
         score += (3.0 if told else 0.0) + (2.0 if back else 0.0)   # v2.83
         score += 1.0 if words <= 4 else (0.5 if words <= 8 else 0.0)
@@ -186,10 +210,11 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         out.append({"key": key, "start": t, "end": float(s.get("end") or t), "edit_id": s.get("_edit_id"),
                     "speaker_id": s.get("speaker_id") or "", "text": text, "number": n, "score": round(score, 2),
                     "why": "; ".join(x for x in ("What happened: " + told if told else "", "the DM says it back" if back else "",
+                                                 "asked back by someone else: set Who" if asked is not None else "",
                                                  {"ask": "after an ask for a roll", "attack": "after a declared attack",
                                                   "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)" if why else "") if x),
                     "reviewed": bool(s.get("speaker_confirmed")), "probably": (told_kind(told, n) if told else "") or probably(why, said, text),
-                    "trigger_text": said, "trigger_start": t - gap, "told": bool(told), "back": back})
+                    "trigger_text": said, "trigger_start": t - gap, "told": bool(told), "back": back, "asked_back": asked is not None})
     out.sort(key=lambda c: (not c["told"], not c["back"], -c["score"], c["start"]))   # as the score only, a told one could come later
     return out
 

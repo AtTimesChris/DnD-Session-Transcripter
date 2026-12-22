@@ -26,7 +26,7 @@ ABILITIES = {"strength": "STR", "str": "STR", "dexterity": "DEX", "dex": "DEX", 
 _WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
           "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
           "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30}
-_NUM = r"(?:\d{1,2}|twenty[- ](?:one|two|three|four|five|six|seven|eight|nine)|" + "|".join(sorted(_WORDS, key=len, reverse=True)) + r")"
+_NUM = r"(?:\d{1,2}|(?:twenty|thirty)[- ](?:one|two|three|four|five|six|seven|eight|nine)\b|" + "|".join(sorted(_WORDS, key=len, reverse=True)) + r")"
 
 _SKILL_RX = "|".join(sorted((re.escape(k) for k in SKILLS), key=len, reverse=True))
 _ABIL_RX = "|".join(sorted((re.escape(k) for k in ABILITIES), key=len, reverse=True))
@@ -43,11 +43,61 @@ _CHECK = re.compile(
 _DAMAGE_TYPE_Q = re.compile(r"\b(?:what|which)\s+(?:kind|type|sort)s?\s+of\s+damage\b|\bdamage type\b|\btype of damage\b", re.I)
 _ASK = re.compile(r"\b(roll|rolling|rolled|make|give me|do|does|did|deal|deals|check|save|saving|saving throw|fail|pass|initiative|attack roll|spell attack|how much)\b", re.I)
 _DC = re.compile(rf"\bDC\s*(?:of\s*|is\s*|=\s*)?(?:a\s*)?(?P<n>{_NUM})\b", re.I)
+_DC_SAID = re.compile(rf"\bDC(?:'?s)?\s*[-,=:]?\s*(?:(?:of|is|now|at|a)\s+)*(?P<n>{_NUM})\b", re.I)   # v2.84: "DC-12", "DC, 15", "DC's now 20" too
 
 _NAT = re.compile(r"\bnat(?:ural)?\s*(?P<n>20|twenty|1|one)\b", re.I)
 _PLUS = re.compile(rf"(?<![dD\w])(?P<die>{_NUM})\s*(?:plus|\+)\s*(?P<bonus>{_NUM})\b(?:\s*(?:=|is|equals|makes)\s*(?P<total>{_NUM}))?", re.I)
-_MINUS = re.compile(rf"(?<![dD\w])(?P<die>{_NUM})\s*(?:minus|-)\s*(?P<bonus>{_NUM})\b", re.I)
-_SAID = re.compile(rf"\b(?:rolled|got|that's|that is|it's|it is|total(?: of)?|makes|for|going to be|gonna be|(?:max(?:imum)? )?roll of)\s+(?:a |an )?(?P<n>{_NUM})\b(?![.,]\d)(?!\s*(?:plus|\+|minus)\s*\w)(?!\s*(?:feet|foot|ft|gold|damage|hit points|hp|d\d|ones|twos|times|of|in a row|more|left|people|turns?|rounds?|sides?|days?|hours?|minutes?|weeks?|months?|years?|miles?))", re.I)
+# v2.84: a hyphen is a minus between digits only ("14-1"): "Twenty-two." was read as 20 - 2 = 18, and "6-1-2-2" is a list
+_MINUS = re.compile(rf"(?<![dD\w])(?P<die>{_NUM})\s*minus\s*(?P<bonus>{_NUM})\b|(?<![dD\w-])(?P<die2>\d{{1,2}})\s*-\s*(?P<bonus2>\d{{1,2}})\b(?!-\d)", re.I)
+# v2.84 (N44): what follows "14 plus 4": more bonuses ("plus 1"), then the sum said aloud (", 18", "so that's 18")
+_PLUS_MORE = re.compile(rf"\s*,?\s*(?:and\s+)?(?:plus|\+)\s*(?P<n>{_NUM})\b(?!\s*d\s?\d)", re.I)
+_SUM_SAID = re.compile(rf"(?P<link>[\s,.?!=]*(?:(?:so|and|is|that|that'?s|that'?ll be|it'?s|equals|makes|which|for|a|an|total|of|oh|yeah|okay|then|i got)\b[\s,.]*)*)"
+                       rf"(?P<n>{_NUM})\b(?!\s*(?:plus|\+|minus|damage|points?|d\s?\d|of|feet|foot|ft|more)\b)(?!\s*\+)", re.I)
+_SAYS_SUM = re.compile(r"\b(?:so|is|that'?s|that'?ll be|it'?s|equals|makes)\b|=", re.I)
+# v2.84 (N43): a number taken back in the same breath ("19, sorry, 16", "It's a 14. No, 12."): the last one is meant
+_CORRECTED = re.compile(rf"(?<![\w+-])(?P<a>{_NUM})(?P<unit>\s+points?)?\W+(?:(?:oh|uh|um|no|sorry|wait|actually)\W+)*(?:no|sorry|wait|actually|i mean|make that)\W+"
+                        rf"(?:(?:it'?s|that'?s|a|an|minus (?:one|two|three|[1-5]))\W+)*(?P<b>{_NUM})\b(?=\W*$|\s*[.,!?](?!\d)|\s+points?\b)", re.I)
+
+
+def corrected(text):
+    """-> (the text without the number that was taken back, that number) or (text, None)."""
+    m = _CORRECTED.search(text or "")
+    if not m or re.search(r"\b(?:plus|minus|not|level|dc|ac)\s+(?:a\s+|an\s+)?$", text[:m.start()], re.I):
+        return text, None
+    a, b = number(m.group("a")), number(m.group("b"))
+    if a is None or b is None or a == b or "one" in (m.group("a").lower(), m.group("b").lower()):
+        return text, None   # "that one, no, 12" is not a number taken back
+    return text[:m.start("a")] + text[m.start("b"):], a
+
+
+def said_faces(text):
+    """v2.84: "6-1-2-2" alone on a line: the faces of three dice or more. A count ("3-2-1", "1-2-3-4") is not."""
+    if not re.fullmatch(r"\W*(?:1?\d\s*-\s*){2,}1?\d\W*", text or ""):
+        return []
+    n = [int(x) for x in re.findall(r"\d+", text)]
+    return n if all(1 <= x <= 12 for x in n) and len({b - a for a, b in zip(n, n[1:])}) > 1 else []
+
+
+def _one_number(out):
+    """v2.84 (N44): one line, one roll: the die or the total said beside "15 plus 1" ("It's 15. It's 15 plus one.",
+    "14 plus 4, that's 18") and the same sum said twice are one result. Two different numbers stay two."""
+    full = [r for r in out if r.get("kind") == "d20" and r.get("die") is not None and r.get("bonus") is not None]
+    if not full:
+        return out
+    seen, keep = [], []
+    for r in out:
+        if r.get("kind") == "d20" and not r.get("nat"):
+            if r.get("bonus") is not None:
+                mark = (r["die"], r["bonus"], r["total"])
+                if mark in seen:
+                    continue
+                seen.append(mark)
+            elif any(r.get("total") in (f["total"], f["die"]) for f in full):
+                next(f for f in full if r["total"] in (f["total"], f["die"])).update({k: r[k] for k in ("to_hit", "hit_me") if r.get(k)})
+                continue
+        keep.append(r)
+    return keep
+_SAID = re.compile(rf"\b(?:rolled|got|that's|that is|it's|it is|total(?: of)?|makes|for|going to be|gonna be|(?:max(?:imum)? )?roll of)\s+(?:a |an )?(?P<n>{_NUM})\b(?![.,-]\d)(?!\s*(?:plus|\+|minus)\s*\w)(?!\s+or\s+{_NUM}\b)(?!\s*(?:feet|foot|ft|gold|damage|hit points|hp|d\d|ones|twos|times|of|in a row|more|left|people|turns?|rounds?|sides?|days?|hours?|minutes?|weeks?|months?|years?|miles?))", re.I)
 # v2.55: "6 to hit", "19 plus to hit", "23 to hit me" (the DM's roll said back by the player attacked)
 _TO_HIT = re.compile(rf"\b(?P<n>{_NUM})\s*(?:\+|plus)?\s*to hit\b(?P<me>\s+me\b)?", re.I)
 # v2.55: "11, is that 16?", "12, so that's 17": the die and the total
@@ -72,8 +122,8 @@ def number(text):
     if t in _WORDS:
         return _WORDS[t]
     parts = t.split()
-    if len(parts) == 2 and parts[0] == "twenty" and parts[1] in _WORDS:
-        return 20 + _WORDS[parts[1]]
+    if len(parts) == 2 and parts[0] in ("twenty", "thirty") and 1 <= _WORDS.get(parts[1], 0) <= 9:
+        return _WORDS[parts[0]] + _WORDS[parts[1]]
     return None
 
 
@@ -283,7 +333,7 @@ _DESCRIBES = re.compile(
 
 
 # v2.83: an amount of something, not a roll: "it is a 5%", "I got one person", "you got two more goes", "not 20 minutes"
-_HOW_MANY = re.compile(rf"\b{_NUM}\s*(?:%|percent\b|(?:more\s+)?(?:person|people|goes|go down|minutes?|hours?|feet|foot|ft|in my (?:\w+ )?speed)\b)", re.I)
+_HOW_MANY = re.compile(rf"\b{_NUM}\s*(?:%|percent\b|(?:more\s+)?(?:person|people|dice|goes|go down|minutes?|hours?|feet|foot|ft|in my (?:\w+ )?speed)\b)", re.I)
 
 
 def _nat_said(text):
@@ -300,12 +350,13 @@ def read_results(text):
     if _STAT_BLOCK.search(text):
         return []   # v2.74: a stat block read out ("an average of 6 damage a hit, two attacks, +5 to hit")
     text = _HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", text or ""))   # v2.82, v2.83
+    text, taken_back = corrected(text)   # v2.84
     out, used = [], []
     for m in _DC.finditer(text or ""):
         out.append({"kind": "dc", "die": None, "bonus": None, "total": number(m.group("n")), "nat": None, "said": m.group(0)})
     damage = read_damage(text)
     clean = _COUNTED_DIE.sub(" ", text or "")   # v2.61: "three D6" whole (it was "three" left as a number)
-    clean = _DC.sub(" ", clean)
+    clean = _DC_SAID.sub(" ", clean)
     clean = re.sub(rf"\b{_NUM}\s*(?:points? of\s*)?(?:\w+\s)?damage\b", " ", clean, flags=re.I)
     clean = _DMG_IS.sub(" ", clean)   # v2.83
     if any(r.get("no_word") for r in damage):   # v2.78: "13 lightning" is damage, not a d20 total of 13
@@ -331,21 +382,42 @@ def read_results(text):
         if free(m) and n is not None and 1 <= n <= 45:
             out.append({"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": m.group(0),
                         "to_hit": True, "hit_me": bool(m.group("me"))}); used.append(m.span())
+    for rx, sign in ((_PLUS, 1), (_MINUS, -1)):
+        for m in rx.finditer(clean):
+            if not free(m):
+                continue
+            glued = sign < 0 and m.group("die2") is not None
+            die, bonus = number(m.group("die2" if glued else "die")), number(m.group("bonus2" if glued else "bonus"))
+            if die is None or bonus is None or bonus > 15 or glued and not (die <= 20 and bonus <= 5 and die > bonus):
+                continue   # v2.84: "1-11", "6-6", "40-10": a range or a score, not a minus
+            if sign > 0 and re.search(r"(?:\bplus|\+)\s*$", clean[:m.start()], re.I):
+                continue   # v2.84: "1d8 plus 3 plus 2": bonuses of the dice, not a d20
+            end, total, odd = m.end(), None, ""
+            if sign > 0:
+                if m.group("total"):
+                    end = m.end("bonus")
+                more = _PLUS_MORE.match(clean, end)
+                while more and bonus + number(more.group("n")) <= 20:   # v2.84: "7 plus 4, plus 1"
+                    bonus += number(more.group("n")); end = more.end()
+                    more = _PLUS_MORE.match(clean, end)
+                said = None if more else _SUM_SAID.match(clean, end)
+                n = number(said.group("n")) if said else None
+                if n is not None and n == die + bonus:
+                    end = said.end()
+                elif n is not None and _SAYS_SUM.search(said.group("link")):
+                    # the sum said does not add up: a number was misheard. The total said, when a d20 can give it
+                    end, odd = said.end(), f"{die} + {bonus} is {die + bonus}, but {n} was said"
+                    total = n if n > die and 1 <= n - bonus <= 20 else None
+            out.append({"kind": "d20", "die": die, "bonus": sign * bonus, "total": total if total is not None else die + sign * bonus,
+                        "nat": None, "said": clean[m.start():end].strip()})
+            if odd:
+                out[-1]["sum_odd"] = odd
+            used.append((m.start(), end))
     for m in _IS_THAT.finditer(clean):   # v2.55
         die, total = number(m.group("die")), number(m.group("total"))
         if free(m) and die is not None and total is not None and 1 <= die <= 20 and 0 < total - die <= 15:
             out.append({"kind": "d20", "die": die, "bonus": total - die, "total": total, "nat": None, "said": m.group(0)})
             used.append(m.span())
-    for rx, sign in ((_PLUS, 1), (_MINUS, -1)):
-        for m in rx.finditer(clean):
-            if not free(m):
-                continue
-            die, bonus = number(m.group("die")), number(m.group("bonus"))
-            if die is None or bonus is None or bonus > 15:
-                continue
-            total = number(m.group("total")) if m.groupdict().get("total") else None
-            out.append({"kind": "d20", "die": die, "bonus": sign * bonus, "total": total if total is not None else die + sign * bonus,
-                        "nat": None, "said": m.group(0)}); used.append(m.span())
     for m in _SAID.finditer(clean):
         if not free(m):
             continue
@@ -369,6 +441,22 @@ def read_results(text):
             n = number(" ".join(words))
             if n is not None and 1 <= n <= 45:
                 out.append({"kind": "d20", "die": None, "bonus": None, "total": n, "nat": None, "said": clean.strip()})
+    if not out and not damage:   # v2.84: "Uh, yeah, twenty-three.", "we're like twenty-two": over 20 said alone is a total
+        m = re.fullmatch(rf"\W*(?:(?:uh|um|oh|yeah|okay|so|like|we'?re|i'?m|it'?s)\W+)+(?P<n>{_NUM})\W*", clean, re.I)
+        if m and 21 <= (number(m.group("n")) or 0) <= 30:
+            out.append({"kind": "d20", "die": None, "bonus": None, "total": number(m.group("n")), "nat": None, "said": m.group("n")})
+    faces = said_faces(text)
+    if faces and not out and not damage:
+        damage.append({"kind": "damage", "dice": [], "die": None, "bonus": None, "total": sum(faces), "nat": None, "said": text.strip()})
+    out = _one_number(out)
+    pair = _PAIR.search(clean)
+    if pair and len(out) == 1 and out[0]["total"] == number(pair.group("a")) and out[0]["bonus"] is None and out[0]["total"] <= 20 and 1 <= number(pair.group("b")) <= 20:
+        out[0]["pair"] = (out[0]["total"], number(pair.group("b")))
+    if taken_back is not None:
+        for r in out + damage:
+            if r.get("kind") != "dc" and r.get("total") is not None:
+                r["corrected_from"] = taken_back
+                break
     return out + damage
 
 
@@ -467,6 +555,8 @@ def unasked_roll(text):
     if _ROLLED.search(text) and any(r["kind"] == "d20" for r in rs):
         return ("unknown", None)
     damage = [r for r in rs if r["kind"] == "damage"]
+    if damage and said_faces(text):
+        return ("damage", None)
     if any(r["dice"] and (len(r["dice"]) > 1 or r["bonus"] is not None or r["dice"][0][0] > 1) for r in damage):
         return ("damage", None)
     if any(r["total"] is not None for r in damage) and re.search(r"\bdamage\b", text, re.I) and not _TAKEN.search(text):
@@ -641,6 +731,11 @@ def contest_outcome(event):
     return ("pass" if own["total"] > theirs else "fail"), what
 
 
+_ASK_TAIL = re.compile(r"\W*(?:check|save|saving throw)\b", re.I)
+# v2.84 (N45): "I rolled a two and a three": two dice, for advantage or disadvantage
+_PAIR = re.compile(rf"\b(?:rolled|got)\s+(?:a |an )?(?P<a>{_NUM})\s+and\s+(?:then\s+)?(?:a |an )(?P<b>{_NUM})\b(?!\s*(?:d\s?\d|plus|\+|damage|of|on))", re.I)
+
+
 def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=30.0, wide_lead=30.0):
     """Roll requests and the results said after them.
     -> [{'start','end','edit_id','asked_by','check','ask_text','context','results':[...],'target','target_sid','ac_said'}]
@@ -697,6 +792,10 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             check = None                # "does that hit?" inside a roll already found belongs to it
         if not check:
             check = detect_check(text)
+        if not check and i and speaker == ordered[i - 1].get("speaker_id", "") and t - float(ordered[i - 1]["start"]) <= 10 and _ASK_TAIL.match(text):
+            # v2.84: an ask cut in two lines: "…you need a strength" "check."
+            joined = detect_check(" ".join(str(ordered[i - 1].get("text") or "").split()[-4:]) + " " + " ".join(text.split()[:3]))
+            check = joined if joined and joined[0] in ("skill", "check", "save") and joined[1] else None
         if not check and speaker in dm:
             m = _ONLY_SKILL.fullmatch(skill_text(text).strip())
             if m:   # v2.57: the DM saying only "Perception." is asking for it
@@ -991,6 +1090,8 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 if x.get("speaker_id", "") not in dm and _SHIELD.search(str(x.get("text") or "")):
                     e["shield"] = {"t": float(x["start"]), "speaker": x.get("speaker_id", ""), "text": str(x.get("text")).strip()}
                     break
+        if e["check"][0] == "dm_attack" and e.get("shield") and not e.get("target") and (not e.get("target_sid") or e.get("target_guess")):
+            e["target_sid"], e["target_guess"], e["target_shield"] = e["shield"]["speaker"], False, True   # v2.84: who casts Shield is attacked
         # v2.44: "What is your AC?" answered with a bare number ("16."): offered as the AC, never used on its own
         if e["check"][0] == "dm_attack" and e.get("ac_said") is None and _AC_ASKED.search(e["ask_text"]):
             lo = bisect.bisect_right(starts, e["start"])

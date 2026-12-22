@@ -20,6 +20,7 @@ from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, ch
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
                           intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later, against_with_adv,
                           against_each_adv)
+from . import roll_hints   # v2.84
 from .theme import tone   # v2.46.1: shared colours
 from .roll_eval import answers_from_checked   # v2.54: rows ticked ✓ Checked saved as answers
 
@@ -31,7 +32,7 @@ WIDGET_COLS = (C_CHECK, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT)
 # v2.54: keyboard review (the table must have the focus; typing in a list or a line is never taken as a key)
 KEYS_HELP = ("Keys: J / K next / previous row · P pass · F fail · N no roll · I ignore this number · C or Enter checked as "
              "shown · U next row to check · Shift+U next unsure · Space play / pause · Ctrl+F search · Ctrl+G go to a time · Ctrl+Z undo your last change · Ctrl+= / Ctrl+- text size")
-ROLE_LABELS = {"askgroup": "Same ask", "person": "One person","intent": "What for","ask": "Asked", "against": "Against", "result": "Result", "target": "Target"}   # v2.57 (v2.61: Target)
+ROLE_LABELS = {"askgroup": "Same ask", "person": "One person","intent": "What for","ask": "Asked", "against": "Against", "result": "Result", "target": "Target", "missing": "Not heard"}   # v2.57 (v2.61: Target)
 DONE_TIP = ("✓ Checked: you listened and this row is right. Ticking it keeps what the row shows now as your choices "
             "(Pass / fail, Asked for, Adv / Dis, Who), so a later change to how rolls are found cannot change it. Ticking a "
             "closed attack ticks its damage rows too; any other number folded under it is shown for you to check. The rows you tick are saved as answers (data\\roll_answers\\checked), "
@@ -45,7 +46,7 @@ DM_EFFECTS = [("", ""), ("Went down", "down"), ("Died", "died")]
 ADV = [("Normal", ""), ("Advantage", "adv"), ("Disadvantage", "dis"), ("Both (straight)", "both")]   # v2.44: "Normal" when nothing was said
 DAMAGE_OUTCOMES = [("Count", ""), ("Ignore this number", "ignore")]
 FLAG = "⚑ "   # v2.44: something for you to check; never acted on by itself
-INFO_NOTES = ("Natural", "includes", "spell damage", "critical hit", "✎")
+INFO_NOTES = ("temporary bonus", "against DC", "two dice", "re-rolled: first", "said again", "Natural", "includes", "spell damage", "critical hit", "✎")
 # (a spell note that does not fit starts "said …" or "… is outside …" and is shown as a possible mix-up)   # shown in yellow: information, not a mix-up
 # v2.56: why a number is not counted (right-click a row set to Ignore this number or No roll)
 IGNORE_REASONS = ["a joke or talk, not a real roll", "not a roll (another number)", "said again (counted on another row)",
@@ -737,6 +738,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if e.get("target"):
                 return "", e["target"], ""
             sid = e.get("target_sid") or ""
+            if sid and e.get("target_shield"):
+                return sid, "", f"{self.ctx.who(sid)} cast Shield, so they are taken as the one attacked"   # v2.84
             if sid and e.get("target_guess") and not (r and r.get("kind") == "damage"):
                 # v2.58: nobody said who; the player who answered (first, or with "It hits") was taken
                 # v2.59: worded so it is not read as being about the line before it in the Note
@@ -827,7 +830,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             adv_auto, adv_evidence = detect_advantage(e)
             dm_attack = e["check"][0] == "dm_attack"
             for i, r in enumerate(results):
-                key = keys[i]
+                key, pair_note = keys[i], ""
+                if r and r.get("pair") and e["check"][0] != "damage":   # v2.84 (N45): "a two and a three": the higher or the lower, by Adv / Dis
+                    r, pair_note = roll_hints.pair_used(r, str(self.overrides.get((key, "adv"), adv_auto) or "").strip("-"))
                 # v2.50.1: Asked for / Used set on a row under the first one change that row only (they changed the whole
                 # roll). On the first row they still apply to the whole roll.
                 own = check_from_label(self.overrides.get((key, "check"), "")) if i and not dm_attack else None
@@ -920,6 +925,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 info_only = kind == "roll" and dm_attack and not (r and r.get("kind") == "damage") and not check_me and not credit_note
                 if credit_note:
                     odd = f"{odd}; {credit_note}" if odd else credit_note
+                said_odd = [pair_note, (r or {}).get("sum_odd") or "",
+                            f"said {r['corrected_from']} first, then corrected" if (r or {}).get("corrected_from") is not None else ""]
+                if any(said_odd):   # v2.84 (N43, N44, N45)
+                    odd = "; ".join(p for p in [odd] + said_odd if p)
                 if e.get("added_key"):
                     odd = "; ".join(p for p in ("added by you" + (f": {e['added_note']}" if e.get("added_note") else ""), odd) if p)
                 mine = self.overrides.get((key, "note")) or (self.overrides.get((key0, "note")) if i == 0 else "")
@@ -985,6 +994,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     x["outcome"] = x["auto"] = "reroll"   # a re-rolled die has no Pass / fail of its own (v2.59: shown as Re-rolled)
                 x["odd"] = "; ".join(p for p in (f"re-rolled: the roll at {self.fmt_time(times[kept[x['key']]])[:8]} is the one kept "
                                                  "(this one counts only as a natural 20 / 1)", x["odd"]) if p)
+        self._hint_rows(out)   # v2.84: what the lines around a roll say about it
         self._ac_from_table(out)
         self._turn_flags(out)   # v2.62: whose turn it is, as evidence for Who
         self._bonus_flags(out)   # v2.62: the bonus said fits another character's sheet
@@ -997,6 +1007,61 @@ class RollFinderDialog(QDialog, _RowPlayback):
         out.extend(self._ask_groups(out))   # v2.78: two people rolling for one ask: their folders in one folder
         out.sort(key=lambda x: x["start"])
         return out
+
+    def _hint_rows(self, out):
+        """v2.84: notes, flags and guesses from the lines around each roll (app/roll_hints): the first number of a re-roll
+        (N51), two dice for advantage (N45), a die named before the number (N41), a total out of reach (N42), temporary
+        bonuses (#17) and a DC said earlier (N46). Your own choices are never changed."""
+        dm = self._dm_sids()
+        if getattr(self, "_hint_lines_for", None) is not self.segments:
+            self._hint_lines, self._hint_lines_for = roll_hints.Lines(self.segments, dm), self.segments
+        lines, by_key = self._hint_lines, {x["key"]: x for x in out}
+        note = lambda x, text: x.update(odd="; ".join(p for p in (x["odd"], text) if p))
+        for main in {x["reroll"] for x in out if x.get("reroll")}:
+            if main in by_key:
+                first = [x for x in out if x.get("reroll") == main and not x.get("repeat")]
+                faces = [str(read_as(x["result"]) or "?").replace(" (die or total?)", "") for x in sorted(first, key=lambda x: x["start"])]
+                if faces:
+                    note(by_key[main], f"re-rolled: first {', then '.join(faces)}")
+        for low, high in roll_hints.second_dice(out, lines).items():
+            x, y = by_key[low], by_key[high]
+            x["other_die"] = x["fold_under"] = high
+            x["repeat"] = True   # one roll: only the die that counts is counted
+            how = "advantage" if y["adv"] == "adv" else "disadvantage"
+            note(x, f"the other die of a roll with {how}: {y['result']['total']} counts")
+            note(y, f"two dice with {how}: {x['result']['total']} and {y['result']['total']}")
+        for x in out:
+            if x["type"] != "roll" or x["dm_attack"] or x["kind"] != "roll" or not x.get("result") or x["event"].get("added_key"):
+                continue
+            die = roll_hints.die_flag(x, lines)
+            if die:
+                x["flags"].append(die)
+                continue
+            near = roll_hints.temp_near(x, lines)
+            temp = roll_hints.temp_note(x, near)
+            if temp:   # instead of "said +7, sheet +3"
+                said = assess(x["result"], x["info"])
+                x["odd"] = "; ".join(p for p in (f"{temp} (said at {self.fmt_time(near[2])[:8]})", x["odd"].replace(said, "").strip("; ") if said else x["odd"]) if p)
+            far = roll_hints.reach_flag(x, near)
+            if far:
+                x["flags"].append(far)
+            dc = roll_hints.dc_for(x, lines)
+            fits = dc and x["outcome"] in ("", "pass" if x["result"]["total"] >= dc[0] else "fail")   # not against what was said
+            if fits and not x.get("reroll") and not x.get("repeat"):
+                text = f"against DC {dc[0]} (the DM at {self.fmt_time(dc[1])[:8]})"
+                note(x, text)
+                if not x["outcome"] and not x["manual"] and not x["event"].get("opposed"):
+                    x["outcome"] = x["auto"] = "pass" if x["result"]["total"] >= dc[0] else "fail"
+                    x["evidence"] = text
+
+    def _present(self, t, within=900.0):
+        """The players' characters with a line within 15 minutes of this time (who can have rolled)."""
+        dm, names = self._dm_sids(), []
+        for sid in {s.get("speaker_id") for s in self.segments if s.get("speaker_id") and abs(float(s["start"]) - t) <= within}:
+            who = "" if sid in dm else str(self.ctx.lookup(sid)[0] or "")
+            if who and who not in names:
+                names.append(who)
+        return sorted(names, key=str.casefold)
 
     def _ask_groups(self, out):
         """v2.78 (your choice: folder in a folder): check folders of two or more people answering the same ask line go
@@ -1247,7 +1312,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if rolls or e.get("against") or added:
                 mains.append((e["check"][1] not in AGAINST_SKILLS, e["start"], k0, rows, rolls))
         mains.sort(key=lambda m: (m[0], m[1]))
-        used, extra = set(), []
+        used, extra, asked_all = set(), [], set()
         for _later, _st, k0, rows, rolls in mains:
             if k0 in used:
                 continue
@@ -1291,6 +1356,21 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 row.update(against_row=True, adv=a.get("adv") or "", adv_set=bool(a.get("adv_set")),
                            vs=self.overrides.get((f"against|{k0}|{n}", "target"), ""))
                 extra.append(row)
+            theirs = [(y.get("result") or {}).get("total") for y in against_rows]
+            won, words = roll_hints.contest_winner((main.get("result") or {}).get("total"), theirs)
+            if won and not main.get("manual") and not main.get("auto") and main["kind"] == "roll":   # v2.84 (N49)
+                main["outcome"] = main["auto"] = won
+                main["evidence"] = words
+            if roll_hints.everyone_asked(e["ask_text"]) and e.get("asked_by") in dm and e.get("edit_id") not in asked_all:
+                asked_all.add(e.get("edit_id"))   # v2.84 (N47): a row for each player present with no answer heard
+                heard = [y.get("character") for y in out if y["type"] == "roll" and not y["dm_attack"] and y.get("result")
+                         and 0 <= y["start"] - e["start"] <= 90 and y["check"][0] in (e["check"][0], "unknown")]
+                nameless = len([h for h in heard if not h])
+                hint = f"; {nameless} number(s) by a speaker without a name can be theirs" if nameless else ""
+                for n, name in enumerate(roll_hints.not_heard(self._present(e["start"]), heard)):
+                    extra.append(self._line_row(f"missing|{k0}|{name}", "missing", hk, max([e["end"]] + [y["end"] for y in rows]) + 0.01 * n, e["end"],
+                                                e.get("edit_id"), name, f"{name}: no number heard", e,
+                                                note="everyone was asked: listen, and use Add roll here… if it was said" + hint))
             # what it was for
             chosen = self.overrides.get((k0, "intent"))
             first_t = min([e["start"]] + [y["event"]["start"] for y in against_rows])
@@ -2500,6 +2580,30 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._possible_win = win; win.show()
         return win
 
+    def _open_asks(self):
+        """v2.84 (N36): the asks with no answer in one list (Possible rolls → Asks with no answer…)."""
+        open_one = getattr(self, "_asks_win", None)
+        try:
+            if open_one is not None and open_one.isVisible():
+                open_one.refill(); open_one.raise_(); open_one.activateWindow(); return open_one
+        except RuntimeError:
+            pass
+        win = OpenAsksDialog(self); win.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._asks_win = win; win.show()
+        return win
+
+    def _never_rolled(self, x):
+        """v2.84 (N36): No roll with the reason "never rolled", without asking for the reason."""
+        self._set_choice(x["key"], "outcome", "none")
+        self._set_choice(x["key"], "reason", "never rolled")
+        self.overrides = self.ctx.overrides()
+        for y in self.all_rows:
+            if y["key"] == x["key"]:
+                y["outcome"], y["manual"], y["reason"] = "none", True, "never rolled"
+        self._fill(); self._save_log()
+        from .activity_log import result
+        result("Ask set to never rolled")
+
     def _accept_possible(self, cand):
         seg = next((s for s in getattr(self, "segments", []) if s.get("_edit_id") == cand.get("edit_id")), None)
         if seg is None:
@@ -2507,7 +2611,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             notify("That line is no longer in the transcript.", self); return
         # v2.73: Add roll opens with what the roll is believed to be, its number and the line's speaker
         who = ""
-        if cand.get("speaker_id"):
+        if cand.get("speaker_id") and not cand.get("asked_back"):   # v2.84: asked by someone else: Who is left for you
             try:   # the speaker's character when they have one (stats are per character), else their name
                 who = (self.ctx.lookup(cand["speaker_id"]) or ("",))[0] or ""
             except Exception:
@@ -3961,7 +4065,7 @@ class PossibleRollsDialog(QDialog):
         self.finder = finder
         self.setWindowTitle("Possible rolls"); from .window_state import fit_screen; fit_screen(self, 1250, 820)
         lay = QVBoxLayout(self)
-        intro = QLabel("Numbers said soon after an ask for a roll, a declared attack or a turn hand-off that the roll finder did "
+        intro = QLabel("Numbers said soon after an ask for a roll, a declared attack or a turn hand-off (or asked back: “is it a 13?”) that the roll finder did "
                        "not take as a roll. Nothing is added by itself. A: add it in Add roll (Who = the line's speaker). "
                        "D: dismiss it (remembered). Space or ▶ plays the line.\n"
                        "First come, in bold under Why: “What happened: …” (a point of What happened tells of this roll) and “the DM says it back”.")
@@ -3995,10 +4099,17 @@ class PossibleRollsDialog(QDialog):
                                    "Those heard twice are right more often than not; those heard once usually are not. "
                                    "The transcript is not changed.")
         self.listen_btn.setVisible(callable(getattr(finder.ctx, "listen_numbers", None)))
-        for w in (self.add_btn, self.dismiss_btn, play, self.listen_btn, self.count):
+        # v2.84 (N31): what was asked is said before the number
+        self.ask_btn = QPushButton("▶ From the ask (Shift+Space)"); self.ask_btn.clicked.connect(self.play_from_ask)
+        self.ask_btn.setToolTip("Play from the ask, attack or “your turn” line before the number up to the number's line.")
+        self.asks_btn = QPushButton("Asks with no answer…"); self.asks_btn.clicked.connect(self.finder._open_asks)
+        self.asks_btn.setToolTip("Every roll that was asked for with no number found after it, in one list: play it, add the roll, "
+                                 "link a number said later, or say it was never rolled.")
+        for w in (self.add_btn, self.dismiss_btn, play, self.ask_btn, self.listen_btn, self.asks_btn):
             row.addWidget(w)
         row.addStretch(); lay.addLayout(row)
-        for key, fn in (("A", self.accept_current), ("D", self.dismiss_current), ("Space", self.play_current)):
+        lay.addWidget(self.count)
+        for key, fn in (("A", self.accept_current), ("D", self.dismiss_current), ("Space", self.play_current), ("Shift+Space", self.play_from_ask)):
             QShortcut(QKeySequence(key), self.table, activated=fn)
         self.table.cellDoubleClicked.connect(lambda *_: self.accept_current())
         self.refill()
@@ -4053,6 +4164,102 @@ class PossibleRollsDialog(QDialog):
         c = self._current()
         if c and self.finder.play:
             self.finder.play(c["start"], c["end"])
+
+    def play_from_ask(self):
+        """v2.84 (N31): from the line that set it off (the ask, the attack, the turn) to the end of the number's line."""
+        c = self._current()
+        if c and self.finder.play:
+            t = c.get("trigger_start")
+            self.finder.play(min(float(t), c["start"]) if t is not None else max(0.0, c["start"] - 10), c["end"])
+
+
+class OpenAsksDialog(QDialog):
+    """v2.84 (N36): the rolls that were asked for with no number found after them. Never rolled = No roll with that reason
+    (a choice of yours: Your changes… takes it back)."""
+
+    def __init__(self, finder):
+        super().__init__(finder)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self.finder = finder
+        self.setWindowTitle("Asks with no answer"); from .window_state import fit_screen; fit_screen(self, 1050, 700)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Rolls that were asked for with no number found after them. Play listens from the ask for 30 seconds. "
+                       "Nothing is changed until you press a button; Never rolled can be undone in Your changes….")
+        intro.setWordWrap(True); tone(intro, "dim"); lay.addWidget(intro)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Time", "Asked by", "Who", "Check", "Line"])
+        h = self.table.horizontalHeader()
+        for c in range(4):
+            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.setWordWrap(True); self.table.setTextElideMode(Qt.ElideNone)
+        self._row_timer = QTimer(self); self._row_timer.setSingleShot(True); self._row_timer.setInterval(60)   # heights once the width is known
+        self._row_timer.timeout.connect(self.table.resizeRowsToContents)
+        h.sectionResized.connect(lambda c, *_: self._row_timer.start() if c == 4 else None)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        self.play_btn = QPushButton("▶ Play (Space)"); self.play_btn.clicked.connect(self.play_current)
+        self.add_btn = QPushButton("Add roll… (A)"); self.add_btn.clicked.connect(self.add_current)
+        self.link_btn = QPushButton("Link a number said later… (L)"); self.link_btn.clicked.connect(self.link_current)
+        self.never_btn = QPushButton("Never rolled (N)"); self.never_btn.clicked.connect(self.never_current)
+        self.never_btn.setToolTip("Sets this ask to No roll with the reason “never rolled”: it leaves this list and is not counted.")
+        self.count = QLabel()
+        for w in (self.play_btn, self.add_btn, self.link_btn, self.never_btn, self.count):
+            row.addWidget(w)
+        row.addStretch(); lay.addLayout(row)
+        for key, fn in (("A", self.add_current), ("L", self.link_current), ("N", self.never_current), ("Space", self.play_current)):
+            QShortcut(QKeySequence(key), self.table, activated=fn)
+        self.table.cellDoubleClicked.connect(lambda *_: self.play_current())
+        self.refill()
+        from .window_state import remember, separate; remember(self); separate(self)
+        from .notices import attach; attach(self)
+
+    def refill(self):
+        keep = self.table.currentRow()
+        self.items = sorted((x for x in self.finder.all_rows if open_ask(x)), key=lambda x: float(x["start"]))
+        self.table.setRowCount(len(self.items))
+        for i, x in enumerate(self.items):
+            asked = x["event"].get("asked_by") or ""
+            for k, v in enumerate((self.finder.fmt_time(x["start"])[:8], self.finder.ctx.who(asked) if asked else "",
+                                   x.get("character") or x.get("player") or "", check_label(x["check"]), str(x["event"].get("ask_text") or ""))):
+                self.table.setItem(i, k, QTableWidgetItem(v))
+        self.table.resizeRowsToContents()
+        if self.items:
+            self.table.selectRow(min(max(keep, 0), len(self.items) - 1))
+        for b in (self.play_btn, self.add_btn, self.link_btn, self.never_btn):
+            b.setEnabled(bool(self.items))
+        self.count.setText(f"{len(self.items)} ask(s) with no answer")
+        from .activity_log import once
+        once("Asks with no answer", f"{len(self.items)} rows")
+
+    def _current(self):
+        r = self.table.currentRow()
+        return self.items[r] if 0 <= r < len(self.items) else None
+
+    def play_current(self):
+        x = self._current()
+        if x and self.finder.play:
+            a = float(x["event"]["start"]); self.finder.play(a, a + 30)
+
+    def add_current(self):
+        x = self._current()
+        seg = next((s for s in self.finder.segments if x and s.get("_edit_id") == x["edit_id"]), None)
+        if seg is not None:
+            guess = {"check": check_label(x["check"]) if x["check"][0] != "unknown" else "", "who": x.get("character") or x.get("player") or ""}
+            self.finder._add_roll(seg, guess={k: v for k, v in guess.items() if v})
+            QTimer.singleShot(300, self.refill)
+
+    def link_current(self):
+        x = self._current()
+        if x:
+            self.finder._link_later(x); self.refill()
+
+    def never_current(self):
+        x = self._current()
+        if x:
+            self.finder._never_rolled(x); self.refill()
 
 
 # v2.50.5: long titles on two lines ("\n"), so the columns are only as wide as their numbers need

@@ -458,6 +458,25 @@ def unkept_fields(a, before):
     return out
 
 
+def read_back(a, row):
+    """v2.84 (N75): (what the row shows now, [names of the things filled in that it does not show]). a: what was saved;
+    row: the same fields as the row shows them (None: no row)."""
+    names = {"check": "Asked for", "total": "Number", "who": "Who", "adv": "Adv / Dis", "outcome": "Pass / fail", "target": "Target / by",
+             "effect": "Result", "used": "Used", "nat": "Natural"}
+    if row is None:
+        return "", [n for k, n in names.items() if a.get(k) not in (None, "")]
+    same = lambda x, y: str(x).strip().casefold() == str(y if y is not None else "").strip().casefold()
+    missing = []
+    for k, name in names.items():
+        want = a.get(k)
+        if want in (None, "") or same(want, row.get(k)) or (k == "adv" and want == "-"):
+            continue
+        if k == "effect" or (k == "check" and check_from_label(want) == check_from_label(row.get(k) or "") is not None):
+            continue   # Result is on the damage row under it; the same check under another name
+        missing.append(name)
+    return fields_text({k: row.get(k) for k in names}), missing
+
+
 def fields_text(added):
     """v2.82 (N74): every field you filled in an added roll, for Your changes ("save · 14 (die 12) · Who: Mira · …").
     Times, line ids and the tick are left out: they are not choices about the roll."""

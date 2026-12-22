@@ -11,8 +11,10 @@ MIN_ROLLS = 5                              # fewer than this: shown, but never c
 
 def d20_faces(rows, checked_only=True, from_sheet=True):
     """{who: [(start, face, key)]} in time order: the known d20 faces of each character's own rolls."""
-    out = {}
-    for r in sorted(rows, key=lambda r: float(r.get("start") or 0)):
+    out, order = {}, {}
+    for r in rows:   # v2.84: a campaign's sessions one after the other (their times overlap)
+        order.setdefault(str(r.get("session") or ""), len(order))
+    for r in sorted(rows, key=lambda r: (order[str(r.get("session") or "")], float(r.get("start") or 0))):
         if r.get("kind") != "roll" or r.get("role") == "DM" or (checked_only and not r.get("checked")):
             continue
         face, who = r.get("die"), r.get("character") or r.get("player")

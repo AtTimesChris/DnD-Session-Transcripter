@@ -67,12 +67,17 @@ def achievements(rows, seed="", names=None, checked_only=True):
     """-> [{"award", "name", "title", "who": [names], "reason", "start": time or None, "keys": [row keys]}] in a fixed
     order. Only ticked rows count (checked_only). An award nobody earned is left out."""
     used = _counted(rows, checked_only)
+    order = {}   # the sessions of a campaign's rows, in the order they come
+    for r in used:
+        order.setdefault(str(r.get("session") or ""), len(order))
+    many = len(order) > 1
     stats = session_stats(used)
     players = {w: s for w, s in stats.items() if w not in (DM, "(not set)", "")}
     out = []
 
     def add(award, who, reason, start=None, keys=()):
-        out.append({"award": award, "name": TITLES[award][0], "title": title_for(award, seed, names), "who": list(who),
+        session = next((r.get("session") for r in used if start is not None and r.get("key") in keys and float(r.get("start") or 0) == start), "") or ""
+        out.append({"award": award, "session": session, "name": TITLES[award][0], "title": title_for(award, seed, names), "who": list(who),
                     "reason": reason, "start": start, "keys": [k for k in keys if k]})
 
     def plural(n, one, many=None):
@@ -134,7 +139,7 @@ def achievements(rows, seed="", names=None, checked_only=True):
     # ---- v2.72 ----
     first = [r for r in sorted(used, key=lambda r: float(r.get("start") or 0)) if r.get("kind") == "damage" and r.get("damage") is not None
              and r.get("role") != "DM" and (r.get("character") or r.get("player"))]
-    if first:
+    if first and not many:   # v2.84: over a whole campaign it is not "of the session"
         r = first[0]
         add("first_blood", [r.get("character") or r.get("player")], f"{int(r['damage'])} damage" + (f" on {r['vs']}" if r.get("vs") else ""),
             float(r.get("start") or 0), [r.get("key")])
@@ -146,7 +151,7 @@ def achievements(rows, seed="", names=None, checked_only=True):
             add("high_roll", [r.get("character") or r.get("player")], f"{r['total']} on a {r.get('check') or 'roll'}",
                 float(r.get("start") or 0), [r.get("key")])
     runs = {}
-    for r in sorted(own, key=lambda r: float(r.get("start") or 0)):
+    for r in sorted(own, key=lambda r: (order[str(r.get("session") or "")], float(r.get("start") or 0))):   # v2.84: one session after the other
         who = r.get("character") or r.get("player")
         cur, best_run = runs.get(who, (0, 0))
         cur = cur + 1 if r.get("outcome") == "pass" else (0 if r.get("outcome") == "fail" else cur)

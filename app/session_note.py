@@ -130,8 +130,42 @@ def character_of(speaker_map, characters=None):
     return who
 
 
+def stats_names(rows):
+    return sorted({r["character"] for r in rows or () if r.get("character") and r.get("role") != "DM"})
+
+
+def fight_bars(rows, ends=(), blocks=10):
+    """v2.84 (N136): per fight, what each character dealt and took, as bars in a table (the longest bar in the session is
+    `blocks` long). [] when no fight has a figure."""
+    from .fight_log import damage_to
+    from .stats_more import fights
+    rows = [r for r in rows or () if not r.get("contest")]
+    party = sorted({r["character"] for r in rows if r.get("character") and r.get("role") != "DM"})
+    found = []
+    for f in fights(rows, ends=ends):
+        inside = [r for r in rows if f["start"] <= float(r.get("start") or 0) <= f["end"]]
+        dealt, taken = {}, {}
+        for r in inside:
+            if r.get("kind") == "damage" and r.get("damage") is not None and r.get("character") in party and r.get("role") != "DM":
+                dealt[r["character"]] = dealt.get(r["character"], 0) + int(r["damage"])
+        for _t, who, n, _r in damage_to(inside, party):
+            taken[who] = taken.get(who, 0) + n
+        if dealt or taken:
+            found.append((f, dealt, taken))
+    top = max((n for _f, d, t in found for n in list(d.values()) + list(t.values())), default=0)
+    if not top:
+        return []
+    bar = lambda n: f"{'█' * max(1, round(blocks * n / top))} {n}" if n else ""
+    out = ["Damage per fight (totals said):", "", "| Fight | Character | Dealt | Taken |", "|---|---|:---|:---|"]
+    for i, (f, dealt, taken) in enumerate(found, 1):
+        for k, who in enumerate(sorted(set(dealt) | set(taken), key=lambda w: (-dealt.get(w, 0), w))):
+            out.append(f"| {str(i) + ' at ' + clock(f['start']) if not k else ''} | {who} | {bar(dealt.get(who, 0))} | {bar(taken.get(who, 0))} |")
+    return out
+
+
 def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
-                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None, carried=None, points=None):
+                   segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None, carried=None, points=None,
+                   award_names=None):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
     from .events import events_markdown, quests_markdown
     rows = list(roll_rows or ())
@@ -167,7 +201,7 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
                        + "\n\n_Lines that say something is to be remembered. Listed only: check them against the recording._"
                        if notes else "_Nothing said to remember was found._")
     has_ticks = any("checked" in r for r in rows)
-    awards = achievements(rows, seed=title, checked_only=checked_only) if has_ticks else []
+    awards = achievements(rows, seed=title, names=award_names, checked_only=checked_only) if has_ticks else []
     ticked, total = coverage(rows) if has_ticks else (0, 0)
     if awards:
         out["achievements"] = as_text(awards, "DM", clock) + f"\n\n_From the {ticked} of {total} roll finder rows ticked ✓._"
@@ -196,6 +230,18 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         combat += ["", "Damage dealt (totals said):"]
     for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
         combat.append(f"- {who} dealt {n} damage to {'a target not set' if target == '(target not set)' else target}")
+    ends = ()
+    if segments:   # v2.84: conditions said by the DM; each fight's damage as bars
+        from .conditions_said import condition_lines, conditions_said
+        from .fight_log import fight_ends
+        dms = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+        ends = fight_ends(segments, dms)
+        said = condition_lines(conditions_said(segments, dms, stats_names(rows)), clock)
+        if said:
+            combat += ["", "Conditions said by the DM:"] + [f"- {x}" for x in said]
+    bars = fight_bars(rows, ends)
+    if bars:
+        combat += [""] + bars
     out["combat"] = "\n".join(combat) if combat else "_No kills, falls or damage totals recorded._"
     stats = {w: s for w, s in session_stats(rows).items() if w and w != "(not set)"}
     if stats:

@@ -1236,6 +1236,9 @@ class TranscriptEditor(QDialog):
         self._suggestion_timer.start()   # v2.67: also while hidden, for the count on the button
         if hasattr(self,"voice_guess_btns"): self._show_voice_guesses()
         if self._ear_on(): self._refresh_key_mark()
+        rf=getattr(self,"_roll_finder",None)   # v2.84 (#35): the roll finder follows (not when it moved the editor itself)
+        if rf is not None and not getattr(self,"_moved_by_rolls",False) and self.table.currentRow()>=0:
+            rf.editor_line_changed(self._row_edit_id(self.table.currentRow()))
 
     def _rows_shared(self):
         """v2.82: every line as last read, when nothing was edited since: after a pause in typing the undo step, the
@@ -3233,9 +3236,10 @@ class TranscriptEditor(QDialog):
         worker.stop()
         self._notify("Stopping… (it finishes the piece it is working on first, at most a few seconds)")
 
-    def _play_range(self,start,end):
+    def _play_range(self,start,end,again=False):
         self._filtered_playback_queue=[]   # v2.83: Play shown does not go on after it
         self._ear_forget(); self.segment_stop_ms=int(end*1000)+250
+        self._again=(max(0,int(start*1000)-250),self.segment_stop_ms) if again else None   # v2.84 (#36): over and over until paused
         self.player.setPosition(max(0,int(start*1000)-250)); self.player.play()
 
     def _range_result(self,payload):
@@ -3764,6 +3768,18 @@ class TranscriptEditor(QDialog):
             # v2.54: Go to line brings the editor to the front (it stayed behind the roll finder)
             if self.isMinimized(): self.showNormal()
             self.raise_(); self.activateWindow()
+        def follow(edit_id):   # v2.84 (#35): the line selected here, with the roll finder still in front
+            row=self._row_for_edit_id(edit_id)
+            if row<0 or row==self.table.currentRow(): return
+            self._moved_by_rolls=True
+            try: self._go_to_row(row)
+            finally: self._moved_by_rolls=False
+        def speed(step):
+            self._nudge_speed(step); return self._speed()
+        def stat_blocks(names):   # v2.84 (N131): from the campaign's books that are not set to Off
+            from .stat_blocks import find_blocks
+            books=[s for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]
+            return find_blocks(((str(s["source_name"]).rsplit(".",1)[0].replace("_",":"),self.name_db.reference_content(s["id"])) for s in books),names)
         run_id=self.run["id"]
         def targets():   # v2.53: Target / by: the campaign's NPCs, creatures and groups (not spells, items or places)
             keep=("npc","monster","creature","group","character / campaign name")
@@ -3793,6 +3809,7 @@ class TranscriptEditor(QDialog):
                         spells=lambda: spells_from_books(self.name_db.reference_texts(self.campaign_id)) if hasattr(self.name_db,"reference_texts") else {},
                         overrides=lambda: self.name_db.roll_overrides(run_id),
                         set_override=lambda key,field,value: self.name_db.set_roll_override(run_id,key,field,value),
+                        put_back=lambda key,field,value,when: self.name_db.set_roll_override(run_id,key,field,value,when=when),   # v2.84
                         copy_override=(lambda old,new,field: self.name_db.copy_roll_override(run_id,old,new,field)) if hasattr(self.name_db,"copy_roll_override") else None,
                         override_times=lambda: self.name_db.roll_override_times(run_id) if hasattr(self.name_db,"roll_override_times") else {},
                         edit_line=self._edit_line_from_roll_finder,
@@ -3804,6 +3821,9 @@ class TranscriptEditor(QDialog):
                         campaign_logs=lambda: self.name_db.campaign_roll_logs(self.campaign_id),
                         apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
+                        follow=follow,speed=speed,play_again=lambda a,b: self._play_range(a,b,again=True),
+                        last_log=(lambda: self.name_db.roll_log(run_id)) if hasattr(self.name_db,"roll_log") else None,
+                        stat_blocks=stat_blocks if hasattr(self.name_db,"reference_source_list") else None,
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)
@@ -3821,7 +3841,7 @@ class TranscriptEditor(QDialog):
         if self.logger: self.logger.info("Roll finder | run=%s | rolls=%s | opened in %d ms",run_id,len(d["events"]),(_time.perf_counter()-opened)*1000)
         # v2.45: not modal, so the editor can be used at the same time (it was blocked while the roll finder was open)
         self._roll_finder=dlg
-        dlg.finished.connect(lambda *_: setattr(self,"_roll_finder",None))
+        dlg.finished.connect(lambda *_: (setattr(self,"_roll_finder",None),setattr(self,"_again",None)))
         dlg.setModal(False); dlg.show()
 
     def _select_edit_id(self,edit_id):
@@ -4377,7 +4397,9 @@ class TranscriptEditor(QDialog):
         if self._requested_seek_ms is not None and abs(pos-self._requested_seek_ms) <= 180:
             self._requested_seek_ms=None
         if self._ear_on() and not self._audio_recovery_pending: self._ear_moved(pos)   # v2.83
-        if self.segment_stop_ms is not None and pos>=self.segment_stop_ms:
+        again=getattr(self,"_again",None)
+        if again and self.segment_stop_ms==again[1] and pos>=again[1]: self.player.setPosition(again[0])   # v2.84
+        elif self.segment_stop_ms is not None and pos>=self.segment_stop_ms:
             self._clip_done=True
             if self._filtered_playback_queue: self._ear.clip_ended(time.monotonic())
             self.player.pause(); self.segment_stop_ms=None

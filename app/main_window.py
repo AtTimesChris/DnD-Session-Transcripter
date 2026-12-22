@@ -3271,7 +3271,8 @@ class MainWindow(QMainWindow):
                               "title": shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"]),
                               "played_on": (rec["played_on"] if "played_on" in keys else "") or "", "speaker_map": smap,
                               "quotes": self.db.quotes(rec["id"]) if hasattr(self.db, "quotes") else [],
-                              "roll_rows": self.db.roll_log(best["id"]), "characters": characters,
+                              "roll_rows": self.db.roll_log(best["id"]),
+                              "award_names": {k[6:]: v for (k, f), v in self.db.roll_overrides(best["id"]).items() if f == "title" and k.startswith("award|") and v}, "characters": characters,
                               "segments": segments,   # v2.75: speaking time and "to remember" lines
                               "talk_choices": self._talk_choices_for(best["id"]),   # v2.77: Said as, for the talk split
                               "events": self.db.session_events(rec["id"]), "recording_id": rec["id"],   # v2.77

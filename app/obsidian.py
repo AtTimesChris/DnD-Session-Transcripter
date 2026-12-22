@@ -183,7 +183,7 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
             carried = before + ([""] + carried if carried else [])
         before = left_off(it.get("points"), title)
         state = next_state(state, it.get("segments") or (), who, dm, title)
-        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript, carried=carried,
+        sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript, carried=carried, award_names=it.get("award_names"),
                                   characters=it.get("characters"), segments=it.get("segments"),
                                   talk_choices=it.get("talk_choices"), events=it.get("events"), quests=it.get("quests"),
                                   recording_id=it.get("recording_id", ""), titles=it.get("titles"), points=it.get("points"))

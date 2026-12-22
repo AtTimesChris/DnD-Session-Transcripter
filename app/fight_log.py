@@ -294,6 +294,9 @@ def details_html(f, i, clock):
         lines.append(text)
     if lines:
         out.append("<p><b>Down and back up</b><br>" + "<br>".join(lines) + "</p>")
+    if f.get("conditions"):
+        from .conditions_said import condition_lines
+        out.append("<p><b>Conditions said by the DM</b><br>" + "<br>".join(e(x) for x in condition_lines(f["conditions"], clock)) + "</p>")
     if f["enemies"]:
         out.append("<p><b>The DM on enemies</b><br>" + "<br>".join(f"{e(at(t))} {e(w)}" for t, w in f["enemies"]) + "</p>")
     known = {w: d for w, d in f["hp"].items() if d["taken"] or d["healed"] or d["left"] < d["max"] or d["from"] == "what was said"}

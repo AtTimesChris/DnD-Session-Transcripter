@@ -1308,7 +1308,8 @@ class Database:
         return {(r["row_key"], r["field"]): r["value"] for r in
                 self.conn.execute("SELECT row_key, field, value FROM roll_overrides WHERE run_id=?", (run_id,))}
 
-    def set_roll_override(self, run_id, row_key, field, value):
+    def set_roll_override(self, run_id, row_key, field, value, when=None):
+        """when (v2.84): the time to keep with it, for a choice put back by Ctrl+Z ("" = it had none)."""
         with self.conn:
             if value in (None, ""):
                 self.conn.execute("DELETE FROM roll_overrides WHERE run_id=? AND row_key=? AND field=?", (run_id, row_key, field))
@@ -1317,7 +1318,9 @@ class Database:
                 self.conn.execute("INSERT OR REPLACE INTO roll_overrides(run_id,row_key,field,value) VALUES(?,?,?,?)",
                                   (run_id, row_key, field, str(value)))
                 self.conn.execute("INSERT OR REPLACE INTO roll_override_times(run_id,row_key,field,changed_at) VALUES(?,?,?,?)",
-                                  (run_id, row_key, field, now_iso()))
+                                  (run_id, row_key, field, now_iso() if when is None else when))
+                if when == "":
+                    self.conn.execute("DELETE FROM roll_override_times WHERE run_id=? AND row_key=? AND field=?", (run_id, row_key, field))
         log_result("Roll choice", row_key, field, "set" if field == "added" and value else value if value not in (None, "") else "cleared")
 
     def copy_roll_override(self, run_id, old_key, new_key, field):

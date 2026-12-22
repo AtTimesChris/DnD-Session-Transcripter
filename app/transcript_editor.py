@@ -794,7 +794,7 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+Space",self.toggle_play_segment),("Alt+Left",self.play_previous_segment),("Alt+Right",self.play_next_segment),
                         ("Ctrl+Return",lambda: self._on_heard_line(self.review_and_next)),("Ctrl+Enter",lambda: self._on_heard_line(self.review_and_next)),("F1",self.show_shortcuts),
                         # v2.85 (N71): the next line whose words are most likely wrong
-                        ("Alt+J",self.next_to_check),("Alt+Return",lambda: self._on_heard_line(self.review_and_check_next)),("Alt+Enter",lambda: self._on_heard_line(self.review_and_check_next)),
+                        ("Alt+J",self.next_to_check),("Alt+Return",self.review_and_check_next),("Alt+Enter",self.review_and_check_next),
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
                         (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
                         ("Ctrl+G",self.go_to_time_ask),   # v2.65: go to a time
@@ -1141,9 +1141,11 @@ class TranscriptEditor(QDialog):
         self._notify("No line left to check first or next in the lines shown.")
 
     def review_and_check_next(self):
-        """v2.85 (N71, Alt+Enter): tick the selected line Reviewed and go to the next line to check (one Ctrl+Z undoes the tick)."""
-        if self._selected_row()<0: return
-        self._tick_selected(); self.next_to_check()
+        """v2.85 (N71, Alt+Enter): tick the line the review keys act on Reviewed and go to the next line to check (one Ctrl+Z undoes the tick)."""
+        row=self._key_row()
+        if row<0: return
+        self._on_heard_line(self._tick_selected)
+        if not self.table.isRowHidden(row): self.next_to_check()   # else the note says the line you hear is not in the list; apart from the tick: that takes the cursor out of the text
 
     def _tick_selected(self):
         box=self._cw(self._selected_row(),4)

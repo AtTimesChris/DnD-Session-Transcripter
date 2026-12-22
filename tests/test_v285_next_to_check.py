@@ -105,3 +105,14 @@ def test_ctrl_z_in_a_line_you_typed_in_is_for_the_typing(ed):
     assert ed._row_text(1) == "hello there line 1" and _ticked(ed) == [0]     # the typing only
     _press(ed, Qt.Key_Z, Qt.ControlModifier)
     assert _ticked(ed) == [0]                                                  # and pressing on does not go further back unseen
+
+
+def test_with_keys_follow_the_sound_the_line_heard_is_ticked_and_the_cursor_is_in_the_next(ed):
+    ed.ear_box.setChecked(True); ed.table.setFocus()                          # as after a click on the switch: not in a text
+    ed._ear.row = 2; ed._ear_sel = ed._selected_id()                          # line 2 was heard last, line 0 is selected
+    assert ed._key_row() == 2
+    _press(ed, Qt.Key_Return)
+    assert _ticked(ed) == [2] and ed._selected_row() == 4 and ed.played == [4]
+    box = ed._cw(4, 3)
+    assert box.hasFocus() and box.textCursor().position() == len("hello ") and not ed._typing()
+    ed.ear_box.setChecked(False)

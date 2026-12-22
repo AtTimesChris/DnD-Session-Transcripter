@@ -722,7 +722,11 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.addItem("⚠ Possible split sentences (same speaker, with context rows)", "split")
         # v2.51: short lines first (most wrong speakers are there), and Reviewed lines whose words nobody corrected
         self.speaker_filter.addItem(f"⚠ Short lines not yet Reviewed (under {SHORT_LINE_SECONDS:g} s)", "short")
+        self.speaker_filter.addItem("⚠ Reviewed for the speaker, words probably wrong", "words")   # v2.87
         self.speaker_filter.addItem("⚠ Reviewed, words as Whisper heard them", "heard")
+        self.speaker_filter.setItemData(self.speaker_filter.findData("words"),
+            "Reviewed lines whose words are still Whisper's and are among the 30% it was least sure of: ticked for the speaker, the words "
+            "perhaps never checked. Alt+J plays the next one; put it right, or press Alt+Enter when the words are right: it leaves the list.",Qt.ToolTipRole)
         self.speaker_filter.setItemData(self.speaker_filter.findData("short"),
             "Lines shorter than 1.5 seconds that are not Reviewed yet. Most wrong speakers are on short lines. "
             "Ctrl+J and Ctrl+Enter walk only these while this is chosen.", Qt.ToolTipRole)
@@ -1122,7 +1126,9 @@ class TranscriptEditor(QDialog):
         """v2.85 (N71, Alt+J): the next shown line of ① Check first (when none is left, ② Check next), with every other line still there
         to read: it plays, and the cursor stands before the word Whisper was least sure of. Nothing is changed."""
         from .doubt import doubtful_words
-        n=self.table.rowCount(); cur=self._selected_row(); groups=self._check_groups()
+        n=self.table.rowCount(); cur=self._selected_row()
+        ticked=self.speaker_filter.currentData()=="words"   # v2.87: the ticked lines whose words nobody checked
+        groups={"first":self._words_to_check(),"next":set()} if ticked else self._check_groups()
         shown=[(r,self._row_edit_id(r)) for r in list(range(cur+1,n))+list(range(0,cur+1)) if not self.table.isRowHidden(r)]
         for name in ("first","next"):
             left=[r for r,eid in shown if eid in groups[name]]
@@ -1136,14 +1142,35 @@ class TranscriptEditor(QDialog):
             from .activity_log import once
             once("Next line to check","Check first" if name=="first" else "Check next")
             self.play_selected_segment()
-            self._notify(f"Line {row+1}: {len(left)} left of {'① Check first' if name=='first' else '② Check next'} in the lines shown.")
+            self._notify(f"Line {row+1}: {len(left)} left with words to check. Alt+Enter: these words are right." if ticked else
+                         f"Line {row+1}: {len(left)} left of {'① Check first' if name=='first' else '② Check next'} in the lines shown.")
             return
         self._notify("No line left to check first or next in the lines shown.")
+
+    def _words_ok(self):
+        """v2.87: the ids of Reviewed lines whose words you checked and left as they are (app_metadata, per version)."""
+        try: return set(json.loads(self.name_db.meta_get(f"words_ok|{self.run['id']}") or "[]"))
+        except Exception: return set()
+
+    def _words_to_check(self):
+        """v2.87: ids of Reviewed lines (often ticked for the speaker only) whose words are still Whisper's and are among the 30% it
+        doubts most. A line leaves when its words are changed or marked right (Alt+Enter while this list is shown)."""
+        from .doubt import check_order
+        from .compare_logic import heard_words_index,words_as_heard
+        old={x.get("_edit_id"):x for x in self.segments}; rows=[self._row_segment(r) for r in range(self.table.rowCount())]
+        words=lambda s: old.get(s["_edit_id"],{}).get("words") if old.get(s["_edit_id"],{}).get("text","").strip()==s["text"] else []
+        first=check_order([dict(s,speaker_confirmed=False,words=words(s)) for s in rows])["first"]-self._words_ok()
+        heard=heard_words_index(self.raw_segments)
+        return {s["_edit_id"] for s in rows if s["speaker_confirmed"] and s["_edit_id"] in first and words_as_heard(s,heard)}
 
     def review_and_check_next(self):
         """v2.85 (N71, Alt+Enter): tick the line the review keys act on Reviewed and go to the next line to check (one Ctrl+Z undoes the tick)."""
         row=self._key_row()
         if row<0: return
+        if self.speaker_filter.currentData()=="words":   # v2.87: ticked already: this line's words are right as they are
+            if hasattr(self.name_db,"meta_set") and self._row_reviewed(row):
+                self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
+            self.next_to_check(); return
         self._on_heard_line(self._tick_selected)
         if not self.table.isRowHidden(row): self.next_to_check()   # else the note says the line you hear is not in the list; apart from the tick: that takes the cursor out of the text
 
@@ -4346,6 +4373,7 @@ class TranscriptEditor(QDialog):
         if str(mode).startswith("check:"):   # v2.83: the words live in self.segments; the ticks are the editor's as they are now
             checks=self._check_groups()[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
+        if mode=="words": checks=self._words_to_check()   # v2.87
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
             mapping=self.speaker_map.get(sid,{})
@@ -4369,7 +4397,7 @@ class TranscriptEditor(QDialog):
                 from .doubt import is_least_sure
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and is_least_sure({"words":words.get(seg["_edit_id"]) or []})
-            elif str(mode).startswith("check:"):   # v2.83
+            elif mode=="words" or str(mode).startswith("check:"):   # v2.83
                 visible=self._row_edit_id(row) in checks
             elif mode=="voice":   # v2.82 (B1)
                 from .line_voice import is_unsure

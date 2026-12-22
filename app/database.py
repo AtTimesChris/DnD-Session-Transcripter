@@ -819,7 +819,7 @@ class Database:
         for r in self.conn.execute("SELECT * FROM transcript_runs WHERE recording_id=? ORDER BY created_at", (recording_id,)).fetchall():
             run = dict(r)
             run["edit_events"] = [dict(x) for x in self.conn.execute("SELECT * FROM transcript_edit_events WHERE run_id=?", (r["id"],))]
-            run["edit_history"] = [dict(x) for x in self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=?", (r["id"],))]
+            run["edit_history"] = self._unpacked(self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=?", (r["id"],)))
             run["diarization_turns"] = self.diarization_turns(r["id"])
             run["name_review_run_skips"] = self.name_review_run_skips(r["id"])
             runs.append(run)
@@ -882,6 +882,7 @@ class Database:
             raise ValueError("Transcript run not found.")
         stamp = now_iso()
         from .json_parts import loads_list   # v2.82: in pieces, so the editor's window is not held up by its own save
+        from .packed import pack   # v2.87
         old_segments = loads_list(row["segments_json"])
         new_segments = loads_list(segments_json)
         old_map = json.loads(row["speaker_map_json"] or "{}")
@@ -895,7 +896,7 @@ class Database:
                 if force_snapshot or self._history_snapshot_due(run_id):
                     self.conn.execute(
                         "INSERT INTO transcript_edit_history(id,run_id,text_content,segments_json,speaker_map_json,edited_at) VALUES(?,?,?,?,?,?)",
-                        (str(uuid.uuid4()),run_id,row["text_content"],row["segments_json"],row["speaker_map_json"] or "{}",stamp)
+                        (str(uuid.uuid4()),run_id,row["text_content"],pack(row["segments_json"]),row["speaker_map_json"] or "{}",stamp)
                     )
                 def log_event(kind, sid="", before="", after=""):
                     self.conn.execute("INSERT INTO transcript_edit_events(id,run_id,event_type,segment_id,before_value,after_value,edited_at) VALUES(?,?,?,?,?,?,?)",
@@ -942,7 +943,12 @@ class Database:
         return self.conn.execute("SELECT * FROM transcript_edit_events WHERE run_id=? AND rowid>? ORDER BY rowid", (run_id, int(after_rowid))).fetchall()
 
     def transcript_edit_history(self, run_id):
-        return self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=? ORDER BY edited_at DESC, rowid DESC", (run_id,)).fetchall()
+        return self._unpacked(self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=? ORDER BY edited_at DESC, rowid DESC", (run_id,)))
+
+    @staticmethod
+    def _unpacked(rows):
+        from .packed import unpack   # v2.87: the kept copies are packed in the database, plain text for everyone who asks
+        return [{**dict(x), "segments_json": unpack(x["segments_json"])} for x in rows]
 
     def transcript_edit_history_count(self, run_id):
         """v2.80.2: how many full-copy snapshots a run has, without reading them (each is a whole transcript)."""

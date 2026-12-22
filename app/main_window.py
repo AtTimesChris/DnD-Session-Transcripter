@@ -147,6 +147,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "Free disk space…", self.free_disk_space,
             tip="Listening copies (louder copies made for playback) and checkpoints of finished transcriptions: sizes shown, removed only if you say yes.")
+        add(m, "Pack older copies…", self.pack_older_copies,
+            tip="The copies of your transcripts kept while you edit take most of the database. Packed they take about a sixth; nothing is removed.")
 
         m = bar.addMenu("&View")
         add(m, "Colours…", self.choose_colours, tip="Light or dark theme, speaker colour scheme and speaker symbols.")
@@ -2062,6 +2064,34 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _safe_name(value):
         return re.sub(r'[<>:"/\\|?*]', "_", str(value)).strip(" .") or "Untitled"
+
+    def pack_older_copies(self):
+        """v2.87: pack the copies kept while editing (packed.py). A backup first; the transcripts themselves are not touched."""
+        from .activity_log import result
+        from .background import run_blocking_in_thread
+        from .cleanup import size_text
+        from .local_model import card_in_use
+        from .packed import pack_copies, waiting
+        title = "Pack older copies"
+        if self._open_editors or card_in_use():
+            self._notify_main("Close the transcript editors and let a transcription or speaker run finish first."); return
+        n, size = waiting(self.db.conn)
+        if not n:
+            QMessageBox.information(self, title, "All kept copies are packed already."); return
+        path = self.db.conn.execute("PRAGMA database_list").fetchone()[2]
+        if QMessageBox.question(self, title, f"While you edit, a copy of the transcript is kept every few minutes. {n} of them are not packed yet: "
+                                f"{size_text(size)}. Packed they take about a sixth.\n\nNothing is removed, and every transcript, also the versions with other "
+                                "settings, stays as it is. A backup of the whole database is made first and every copy is compared after packing. "
+                                "It takes a minute or two.\n\nPack them now?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            done = run_blocking_in_thread(pack_copies, path, self.config.get("backups_dir", "backups"), parent=self, label="Making a backup and packing the older copies…")
+        except Exception as exc:
+            self.logger.exception("Pack older copies failed")
+            QMessageBox.warning(self, title, f"Not done: {exc}"); return
+        result("Older copies packed", f"{done['copies']} copies", f"{size_text(done['before'])} to {size_text(done['after'])}")
+        QMessageBox.information(self, title, f"{done['copies']} copies packed and compared. The database went from {size_text(done['before'])} to {size_text(done['after'])}.\n\n"
+                                f"The backup from before: {done['backup']}\nWhen all is well you can move or delete it yourself.")
 
     def free_disk_space(self):
         """v2.73: show what the app left behind that can be made again, and remove it only on your yes."""

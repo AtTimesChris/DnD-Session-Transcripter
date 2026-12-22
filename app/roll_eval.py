@@ -153,7 +153,8 @@ def score(answers, rows, start, end, characters=None):
     inside = [a for a in answers if start <= a["t"] <= end]
     real = [a for a in inside if a["kind"] != "npc"]
     npc = [a for a in inside if a["kind"] == "npc"]
-    pool = [r for r in rows if r.get("type") == "roll" and start - 2 <= float(r.get("start") or 0) <= end + 2]
+    pool = [r for r in rows if r.get("type") == "roll" and start - NEAR <= float(r.get("start") or 0) <= end + NEAR]
+    inside_it = lambda r: start - 2 <= float(r.get("start") or 0) <= end + 2
     used, matched = set(), {}
     # best pairs first: same family, then same total, then nearest
     pairs = []
@@ -179,7 +180,10 @@ def score(answers, rows, start, end, characters=None):
                              "pass/fail missing", "target wrong", "target missing", "result wrong", "result missing")}
     by_kind, items = {}, []
     hidden = folded(pool)
-    counts["answers"] = len(real); counts["rows"] = len(pool); counts["rows shown"] = len(pool) - len(hidden)
+    # v2.86: a checked stretch can be 2 seconds long and a row starts at its ask, 3 seconds before: such a row can be the answer's,
+    # but outside the stretch nothing was checked, so it never counts as "not a roll"
+    counted = [r for ri, r in enumerate(pool) if ri in used or inside_it(r)]
+    counts["answers"] = len(real); counts["rows"] = len(counted); counts["rows shown"] = sum(id(r) not in hidden for r in counted)
     for ai, a in enumerate(real):
         k = by_kind.setdefault(a["kind"], {"found": 0, "missed": 0})
         label = f"{a['who']} {a['kind']} {a.get('total') if a.get('total') is not None else ''}".strip()
@@ -220,7 +224,7 @@ def score(answers, rows, start, end, characters=None):
     tops = _tops(pool)   # v2.55: a shown row whose own number is folded under it stands for that roll
     matched_tops = {tops.get(id(pool[ri])) for ri in used}
     for ri, r in enumerate(pool):
-        if ri in used:
+        if ri in used or not inside_it(r):
             continue
         t = float(r.get("start") or 0)
         if id(r) not in hidden and r.get("key") and r["key"] in matched_tops and not rejected(r):

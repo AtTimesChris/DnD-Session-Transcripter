@@ -806,7 +806,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 45]
             if plain:   # v2.46: "I attack the wolf." … "So, that's a 13."
                 check = ("attack", None); unasked = True
-        turn_guess = False
+        turn_guess, dm_alone = False, []
         if (not check and not in_window and turn and turn[1] == speaker and 0 < t - turn[0] <= 90 and speaker not in dm
                 and _BARE_NUMBER.fullmatch(text.strip()) and not counting(text)):
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 30]
@@ -824,6 +824,15 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 40]
             if plain and (_hit_reply(ordered, i, t, dm) or _taken_after(ordered, i, t, dm)):
                 check = ("dm_attack", None)   # v2.58: "Okay, that's a 17+." "It hits." (v2.61: or "You take six damage.")
+            elif not plain and any(5 <= r["total"] <= 40 for r in alone_number(text)) and _hit_reply(ordered, i, t, dm):
+                dm_alone = alone_number(text)
+                check = ("dm_attack", None)   # v2.86: "That one is a... 15." "Yeah, it hits.": only with a player's answer
+        if (not check and in_window and dm and speaker in dm and current["check"][0] in ("damage", "dm_attack") and current["results"]
+                and t - current["results"][-1]["start"] > 8 and not counting(text) and _hit_reply(ordered, i, t, dm)):
+            plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 40]
+            alone = [] if plain else [r for r in alone_number(text) if 5 <= r["total"] <= 40]
+            if plain or alone:   # v2.86: the damage of the first swing is known, and the DM's next number hits too: a new attack
+                check = ("dm_attack", None); dm_alone = alone
         if not check:
             heal_n = _heal_line(ordered, i, t)
             if heal_n is not None and last_heal and last_heal[1] == heal_n and t - last_heal[0] <= 30:
@@ -954,6 +963,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                         and not any(x["kind"] == "d20" and not (x.get("alone") and x["speaker"] == speaker and t - x["start"] <= 8)
                                     for x in current["results"])):   # the second die of an advantage: "Eight, that was." "Nah, twenty."
                     found = alone_number(text)   # v2.83: "Sorry, 22.", "Not very good. Seven.": the number the check waits for
+                found = found or dm_alone
             if long_only:
                 found = _strong_results(found)
             if kind in ("skill", "check") and dm and speaker in dm:

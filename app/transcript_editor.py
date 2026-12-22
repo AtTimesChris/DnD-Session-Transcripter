@@ -3468,6 +3468,19 @@ class TranscriptEditor(QDialog):
         segs=[self._row_segment(r) for r in rows if 0<=r<self.table.rowCount()]
         return (min(s["start"] for s in segs),max(s["end"] for s in segs)) if segs else None
 
+    def _name_fight(self,parent,fight):
+        """v2.84: a title for a fight, asked for in the Fights tab and kept as an event of the session."""
+        rid=self.run.get("recording_id")
+        if self.name_db is None or not rid or not hasattr(self.name_db,"add_session_event"):
+            self._notify("Naming a fight needs the session's database (open the transcript from the main window)."); return None
+        old=fight.get("event")
+        text,ok=QInputDialog.getText(parent,"Name this fight","Title:",text=(old or {}).get("title") or "")
+        text=text.strip()
+        if not ok or not text: return None
+        if old: self.name_db.update_session_event(old["id"],title=text); return dict(old,title=text)
+        eid=self.name_db.add_session_event(rid,fight["start"],fight["end"],text)
+        return {"id":eid,"start":fight["start"],"end":fight["end"],"title":text,"note":""}
+
     def events_window(self):
         db=self._quotes_db()
         if db is None or not hasattr(db,"session_events"):
@@ -3794,6 +3807,8 @@ class TranscriptEditor(QDialog):
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)
+                        events=lambda: self.name_db.session_events(self.run["recording_id"]) if hasattr(self.name_db,"session_events") and self.run.get("recording_id") else [],   # v2.84: named fights
+                        name_fight=self._name_fight,
                         points=lambda: self.name_db.session_points(self.run["recording_id"]) if hasattr(self.name_db,"session_points") and self.run.get("recording_id") else [],
                         open_session=getattr(self.parent(),"open_transcript_at",None),run_id=run_id,
                         session_name=Path(str(self.run.get("recording_name") or "")).stem)

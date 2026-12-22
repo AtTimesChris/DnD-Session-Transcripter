@@ -1189,6 +1189,8 @@ def healing_said(text, before=""):
     """v2.58: a healing amount said, or None: "I heal you for 7", "regain 5", "8 hit points back", and "You get seven."
     when healing was talked about in the lines before (before: the text of the last 40 s)."""
     text = text or ""
+    if re.search(rf"\b{_NUM}\s*(?:points? of\s*)?temp(?:orary)?\b", text, re.I):
+        return None   # v2.84: temporary hit points are a kind of their own, never healing
     m = _HEAL_POINTS.search(text)
     give = None if m else _HEAL_GIVE.search(text)
     if m:
@@ -2051,6 +2053,8 @@ def ac_outcome(total, ac):
 def contributions(r):
     """v2.44: what one roll-log row adds to the summary: [(who, column, amount)]. session_stats adds these up;
     stat_rows lists the rows behind one number (double-click in the summary)."""
+    if r.get("contest"):   # v2.84: a contest or game you marked: its rolls count, its attacks, damage, kills and falls do not
+        return [c for c in contributions(dict(r, contest=False)) if c[1] not in COMBAT_KEYS]
     who = r.get("character") or r.get("player")
     kind = r.get("kind")
     effect = combat_contributions(r)
@@ -2121,6 +2125,8 @@ def contributions(r):
 
 
 DM_ROW = "DM"   # v2.46
+COMBAT_KEYS = {"attacks", "hits", "misses", "damage_dealt", "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm",
+               "missed_by_dm", "kills", "downs", "deaths"}
 
 STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hits", "misses", "damage_dealt",
              "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage",
@@ -2191,7 +2197,7 @@ def combat_log(rows):
     out = {"kills": [], "falls": [], "damage_by_target": {}, "damage_from": {}, "keys": {}}   # keys: v2.60, the rows behind each
     for r in sorted(rows, key=lambda r: (str(r.get("session") or ""), float(r.get("start") or 0))):
         kind = r.get("kind")
-        if kind in ("ignored", "cancelled"):
+        if kind in ("ignored", "cancelled") or r.get("contest"):
             continue
         base = {"start": float(r.get("start") or 0), "session": r.get("session", "")}
         who = r.get("target") if kind == "taken" else (r.get("character") or r.get("player") or "")
@@ -2208,7 +2214,7 @@ def combat_log(rows):
             k = (who, vs or "(not set)")
             out["damage_from"][k] = out["damage_from"].get(k, 0) + int(r.get("amount") or 0)
             out["keys"].setdefault(("taken",) + k, []).append(r.get("key"))
-        if kind == "dm_damage" and who and r.get("damage") is not None:
+        if kind == "dm_damage" and who and r.get("damage") is not None and not r.get("twice"):
             k = (who, vs or "(not set)")
             out["damage_from"][k] = out["damage_from"].get(k, 0) + int(r["damage"])
             out["keys"].setdefault(("taken",) + k, []).append(r.get("key"))
@@ -2611,7 +2617,7 @@ def enemy_tally(rows):
     out, index = [], {}
     for r in sorted(rows, key=lambda r: (str(r.get("session") or ""), float(r.get("start") or 0))):
         kind, vs = r.get("kind"), (r.get("vs") or "").strip()
-        if not vs or kind in ("ignored", "cancelled", "taken", "dm_attack", "dm_attack_repeat", "dm_damage",
+        if not vs or r.get("contest") or kind in ("ignored", "cancelled", "taken", "dm_attack", "dm_attack_repeat", "dm_damage",
                               "damage_repeat", "roll_repeat"):
             continue
         is_attack = kind == "roll" and _r_check(r) in _ATTACK_KINDS

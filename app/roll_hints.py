@@ -35,6 +35,61 @@ class Lines:
         return items[bisect.bisect_left(times, a):bisect.bisect_right(times, b)]
 
 
+# ---- N63: damage halved, resisted or not taken ------------------------------------------------------------------
+_HALVED = re.compile(r"\bhal(?:f|ve|ved) (?:the |that |of (?:the|that) )?(?:\w+ )?(?:damage|hit)\b|\bdamage is halved\b|\btakes? half\b|\bso half\b"
+                     r"|\b(?:is|are|you|he|she|it|they)(?:'re|'s)? resist(?:s|ant)?\b|\bha(?:s|ve) resistance\b", re.I)
+_NONE = re.compile(r"\bno damage\b|\btakes? none\b|\b(?:don'?t|doesn'?t|do not) take (?:any|the) damage\b|\bimmune\b", re.I)
+LESS_WITHIN = 8.0
+
+
+def less_damage(text, nxt=()):
+    """'half damage or resistance' | 'no damage' | '' said after a damage number: in its own line behind the number, or in
+    the lines of the next 8 seconds. nxt: those lines."""
+    own = str(text or "")
+    m = re.search(rf"\b{_NUM}\b", own, re.I)
+    for part in ([own[m.end():]] if m else []) + list(nxt):
+        if "?" in part:
+            continue   # asked, not told
+        if _NONE.search(part):
+            return "no damage"
+        if _HALVED.search(part):
+            return "half damage or resistance"
+    return ""
+
+
+def less_note(start, text, lines):
+    """(what, time) of less_damage for a damage row, or None."""
+    after = Lines.between(lines.all, start + 0.01, start + LESS_WITHIN)
+    own = less_damage(text)
+    if own:
+        return own, start
+    for t, said, _s in after:
+        if said.strip() == str(text or "").strip():
+            continue   # its own line
+        what = less_damage("", [said])
+        if what:
+            return what, t
+    return None
+
+
+# ---- where healing came from (N65) ----------------------------------------------------------------------------------
+HEAL_SOURCES = (("Lay on Hands", r"\blay(?:s|ing)?[- ]on[- ]hands\b"), ("Healing Word", r"\bhealing word\b"), ("Mass Healing Word", r"\bmass healing word\b"),
+                ("Cure Wounds", r"\bcure wounds\b"), ("Prayer of Healing", r"\bprayer of healing\b"), ("Aura of Vitality", r"\baura of vitality\b"),
+                ("Second Wind", r"\bsecond wind\b"), ("Goodberry", r"\bgoodberr(?:y|ies)\b"), ("Potion of Healing", r"\b(?:healing|health) potions?\b|\bpotions? of (?:greater |superior )?healing\b"),
+                ("Hit dice", r"\bhit di(?:ce|e)\b"), ("Healer's Kit", r"\bhealer'?s kit\b"))
+_HEAL_RX = [(name, re.compile(rx, re.I)) for name, rx in HEAL_SOURCES]
+
+
+def heal_source(start, lines, before=45.0, after=6.0):
+    """(source, time) of a healing amount: the spell, feature, hit dice or item named nearest to it, or None."""
+    best = None
+    for t, text, _s in Lines.between(lines.all, start - before, start + after):
+        for name, r in _HEAL_RX:
+            if r.search(text) and (best is None or abs(t - start) <= abs(best[1] - start)):
+                best = (name, t)
+    return best
+
+
 # ---- N41: a die named before the number -------------------------------------------------------------------------
 _DIE_ASKED = re.compile(r"\b(?:roll|rolls|rolling|give me|need|grab)\b[^.?!]{0,24}?\b(?:(?P<n>\d|a|an|one|two|three|four)\s*)?d\s?(?P<s>4|6|8|10|12|100)\b(?P<rest>[^.?!]*)", re.I)
 DIE_WITHIN = 20.0

@@ -231,6 +231,7 @@ def test_events_and_quests_in_the_database_and_the_session_note(tmp_path):
     db.add_quest("camp", "Map the marsh", "", "rec0")
     db.update_quest(q1, status="Done", finished_recording="rec1")
     rows = [dict(role="Player", character="Mira", kind="roll", check_kind="attack", start=150.0, outcome="pass", nat=20),
+            dict(role="Player", character="Mira", kind="roll", check_kind="initiative", start=890.0, total=12),   # v2.84: a fight needs initiative or three numbers
             dict(role="Player", character="Mira", kind="roll", check_kind="attack", start=900.0, outcome="fail"),
             dict(kind="dm_attack", character="Mira", start=950.0, outcome="pass")]
     assert len(fights_to_name(rows, db.session_events("rec1"))) == 1        # the fight at 900 s is not named yet

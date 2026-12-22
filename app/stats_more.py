@@ -14,7 +14,7 @@ def _who(r):
 
 
 def _rows(rows):
-    return [r for r in rows if r.get("kind") not in SKIP]
+    return [r for r in rows if r.get("kind") not in SKIP and not r.get("contest")]   # v2.84: nor a contest or game you marked
 
 
 def _party(rows):
@@ -51,33 +51,44 @@ def by_weapon(rows):
     return sorted(res, key=lambda x: (-x[2], x[0].casefold(), x[1].casefold()))
 
 
-def fights(rows, gap=300.0):
+def fights(rows, gap=300.0, ends=()):
     """[{start, end, minutes, attacks, hits, damage_dealt, damage_taken, downs, session}] for each fight: rolls of the
-    fight kinds no more than `gap` seconds apart (5 minutes: 2 minutes split one combat into several on Session 6)."""
+    fight kinds no more than `gap` seconds apart (5 minutes: 2 minutes split one combat into several on Session 6).
+    v2.84: initiative is asked or at least three numbers are said in it (one blow or a joke is no fight), and it stops where the DM said
+    the fight was over (ends: those times)."""
     out = []
     by_session = {}
     for r in _rows(rows):   # a campaign summary has several sessions: their times overlap, so each is apart
         by_session.setdefault(str(r.get("session") or ""), []).append(r)
     party = _party(rows)
     for session, rr in sorted(by_session.items()):
-        for f in _fights_in(rr, gap, party):
+        for f in _fights_in(rr, gap, party, ends):
             out.append(dict(f, session=session))
     return out
 
 
-def _fights_in(rr, gap, party=frozenset()):
+def _fights_in(rr, gap, party=frozenset(), ends=()):
     ours = lambda name: not party or str(name or "").casefold() in party
     out = []
     times = [float(r["start"]) for r in rr if r.get("check_kind") in FIGHT_KINDS or r.get("kind") in ("taken", "dm_attack", "dm_damage")]
+    spans = []
     for a, b in fight_spans(times, gap=gap):
+        for t in sorted(ends or ()):
+            if a < t < b - 5:
+                spans.append((a, t)); a = t + 0.01
+        spans.append((a, b))
+    for a, b in spans:
         inside = [r for r in rr if a <= float(r.get("start") or 0) <= b]
         players = [r for r in inside if r.get("role") != "DM" and r.get("kind") in ("roll", "damage")]
         attacks = [r for r in players if r.get("kind") == "roll" and r.get("check_kind") in ("attack", "spell_attack")]
         if not attacks and not any(r.get("kind") == "dm_attack" for r in inside):
             continue   # an initiative or a damage figure on its own is not a fight
+        if not any(r.get("check_kind") == "initiative" for r in inside) and len({r["start"] for r in inside if (r.get("check_kind") in FIGHT_KINDS or r.get("kind") in ("taken", "dm_attack", "dm_damage"))
+                and any(r.get(k) is not None for k in ("total", "damage", "amount", "nat"))}) < 3:
+            continue   # v2.84: one blow, or words without numbers
         dealt = sum(int(r["damage"]) for r in players if r.get("kind") == "damage" and r.get("damage") is not None)
         taken = sum(int(r.get("amount") or 0) for r in inside if r.get("kind") == "taken" and ours(r.get("target"))) + \
-            sum(int(r["damage"]) for r in inside if r.get("kind") == "dm_damage" and r.get("damage") is not None and ours(_who(r)))
+            sum(int(r["damage"]) for r in inside if r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice") and ours(_who(r)))
         downs = sum(1 for r in inside if r.get("effect") in ("down", "died"))
         out.append({"start": a, "end": b, "minutes": round((b - a) / 60.0, 1), "attacks": len(attacks),
                     "hits": sum(1 for r in attacks if r.get("outcome") == "pass"), "damage_dealt": dealt,
@@ -96,6 +107,19 @@ def checks_by_character(rows):
     return sorted(((w, c, *v) for (w, c), v in out.items()), key=lambda x: (-x[2], x[0].casefold(), x[1]))
 
 
+def healing_by_source(rows):
+    """v2.84: [(source, times, total, how much of it is an estimate)], most healing first. All of it is counted: a row
+    with no source is "Not known"."""
+    out = {}
+    for r in _rows(rows):
+        if r.get("kind") != "healing" or r.get("total") is None:
+            continue
+        what = r.get("used") or (f"{r['used_suggest']}?" if r.get("used_suggest") else "Not known")
+        d = out.setdefault(what, [0, 0, 0])
+        d[0] += 1; d[1] += int(r["total"]); d[2] += int(r["total"]) if r.get("estimated") else 0
+    return sorted(((w, *v) for w, v in out.items()), key=lambda x: (-x[2], x[0].casefold()))
+
+
 def dm_targets(rows):
     """[(character, DM attacks on them, hits, damage taken)], most attacked first. Damage taken is from "damage taken"
     rows (Target) and the DM's damage rows (Who)."""
@@ -110,7 +134,7 @@ def dm_targets(rows):
             d = out.setdefault(_who(r), [0, 0, 0]); d[0] += 1; d[1] += r.get("outcome") == "pass"
         elif r.get("kind") == "taken" and r.get("target"):
             out.setdefault(r["target"], [0, 0, 0])[2] += int(r.get("amount") or 0)
-        elif r.get("kind") == "dm_damage" and r.get("damage") is not None:
+        elif r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice"):
             out.setdefault(_who(r), [0, 0, 0])[2] += int(r["damage"])
     return sorted(((w, *v) for w, v in out.items()), key=lambda x: (-x[1], -x[3], x[0].casefold()))
 
@@ -149,6 +173,11 @@ def report(rows, clock):
         lines.append(f"  {who} · {check}: {n} rolled, {ok} passed, {bad} failed" + (f" ({pct(ok, ok + bad)} passed)" if ok + bad else ""))
     if not cs:
         lines.append("  None yet.")
+    hs = healing_by_source(rows)
+    if hs:
+        lines += ["", "Healing by source (Used on a healing row; ? is a guess from the lines around it)"]
+        for what, n, total, est in hs:
+            lines.append(f"  {what}: {total} in {n} time(s)" + (f", {est} of it an estimate" if est else ""))
     lines += ["", "Who the DM attacks"]
     ts = dm_targets(rows)
     for who, n, hits, dmg in ts:

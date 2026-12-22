@@ -16,7 +16,7 @@ Speaker identification also needs a free Hugging Face account: accept the terms 
 
 ## v2.84 (current)
 
-The windows open faster and show far more lines (the panel under the transcript folds away), the review keys can follow the line you hear, Missed speech can add lines and match their voices, the roll finder reads more skill check numbers, and the Quests window brings news of your quests from the points you kept. Details in CHANGELOG.md.
+The windows open faster and show far more lines (the panel under the transcript folds away), the review keys can follow the line you hear, Missed speech can add lines and match their voices, the roll finder reads more skill check numbers, the Session summary has a Fights tab, and the Quests window brings news of your quests from the points you kept. Details in CHANGELOG.md.
 
 ## v2.83
 

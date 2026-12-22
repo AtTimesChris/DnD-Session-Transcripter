@@ -1030,6 +1030,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
             how = "advantage" if y["adv"] == "adv" else "disadvantage"
             note(x, f"the other die of a roll with {how}: {y['result']['total']} counts")
             note(y, f"two dice with {how}: {x['result']['total']} and {y['result']['total']}")
+        for x in out:   # v2.84: damage said to be halved or none, and where healing came from
+            if x["type"] == "taken" or (x["type"] == "roll" and x["kind"] == "damage" and x.get("result") and not x["event"].get("added_key")):
+                text = x["taken"]["text"] if x["type"] == "taken" else x["result"].get("text")
+                less = roll_hints.less_note(float(x["start"]), text, lines)
+                if less:
+                    note(x, f"{less[0]} said at {self.fmt_time(less[1])[:8]}: " + ("was this taken at all?" if less[0] == "no damage" else "is this number already halved?"))
+            elif x["type"] == "roll" and x["kind"] == "healing" and x.get("result") and not x["used"]:
+                source = roll_hints.heal_source(float(x["start"]), lines)
+                if source:
+                    x["used_suggest"] = source[0]
+                    note(x, f"healing from {source[0]}? (said at {self.fmt_time(source[1])[:8]})")
         for x in out:
             if x["type"] != "roll" or x["dm_attack"] or x["kind"] != "roll" or not x.get("result") or x["event"].get("added_key"):
                 continue
@@ -1793,7 +1804,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "die": ((r or {}).get("die") or (r or {}).get("nat")) if (r or {}).get("kind") == "d20" else None,
                          "die_sheet": _sheet_face(r, x.get("info")),   # v2.72
                          "estimated": bool((r or {}).get("estimated")),   # v2.73: healing not said aloud
-                         "used": x.get("used", "") or ""})   # v2.77: the weapon or spell (Used), for hit rate by weapon
+                         "used": x.get("used", "") or "",   # v2.77: the weapon or spell (Used), for hit rate by weapon
+                         "used_suggest": x.get("used_suggest", "")})   # v2.84: the source of healing, guessed
             if x["kind"] == "damage" and rows[-1]["damage"] is not None and last_damage.get((e["start"], x["character"] or x["player"])) != x["key"]:
                 rows[-1]["kind"] = "damage_repeat"   # an earlier figure for the same roll: shown, not added up
             if x.get("repeat") and not x["dm_attack"]:   # v2.55: the same roll is counted on another row
@@ -1811,7 +1823,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 rows[-1]["reason"] = cancelled[e["start"]]
             if x["outcome"] == "ignore":
                 rows[-1]["kind"] = "ignored"   # v2.44: Ignore this number: shown, never counted
-        return rows
+        # v2.84: one line read as the DM's damage and as damage taken is one hit; a stretch you marked as a contest or game
+        told = {(round(float(r["start"])), r["amount"]) for r in rows if r["kind"] == "taken" and r.get("target")}
+        for r in rows:
+            if r["kind"] == "dm_damage" and (round(float(r["start"])), r.get("damage")) in told:
+                r["twice"] = True
+        from .fight_log import mark_contests
+        return mark_contests(rows, self.overrides)
 
     def _save_log(self):
         try:
@@ -2072,7 +2090,19 @@ class RollFinderDialog(QDialog, _RowPlayback):
             _set_widget(self.table, i, C_CHECK, None)
         # v2.44: Used: the weapon or spell, instead of the guess from what was said
         summary = x.get("summary") or {}
-        if (x["type"] == "roll" and not x["dm_attack"] and summary and (x["kind"] == "damage" or
+        if x["type"] == "roll" and x["kind"] == "healing":   # v2.84: where the healing came from
+            used = QComboBox()
+            used.addItem(f"({x['used_suggest']}?)" if x.get("used_suggest") else "(source)", "")
+            own = [i for i in summary.get("items") or [] if re.search(r"heal|goodberr", str(i), re.I)]
+            for name in [x.get("used_suggest")] + [n for n, _rx in roll_hints.HEAL_SOURCES] + own + [x["used"]]:
+                if name and used.findData(name) < 0:
+                    used.addItem(name, name)
+            used.setCurrentIndex(max(0, used.findData(x["used"])))
+            used.setToolTip("Where this healing came from: a spell, a class feature, hit dice or an item. In brackets: a guess from the lines "
+                            "around it. Healing counts in the totals either way; More stats lists it by source.")
+            used.currentIndexChanged.connect(lambda _i, key=x["key"], cb=used: self._set_field(key, "used", cb.currentData() or ""))
+            _set_widget(self.table, i, C_USED, used)
+        elif (x["type"] == "roll" and not x["dm_attack"] and summary and (x["kind"] == "damage" or
                 (first and x["check"][0] in ("attack", "spell_attack", "unknown", "damage")))):
             used = QComboBox()
             used.addItem("(guess)", "")
@@ -3865,9 +3895,42 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._reload()
 
     def _summary(self):
-        SessionSummaryDialog(session_stats(self.log_rows()), self, rows=self.log_rows(), fmt_time=self.fmt_time,
-                             go=self._go_time, dm_label=self._dm_label(),
+        rows = self.log_rows()
+        SessionSummaryDialog(session_stats(rows), self, rows=rows, fmt_time=self.fmt_time,
+                             go=self._go_time, dm_label=self._dm_label(), fights=lambda: self._fight_details(rows),
+                             set_contest=self._set_contest, name_fight=getattr(self.ctx, "name_fight", None),
                              open_row=lambda r: self._go_time(float(r.get("start") or 0)), show_only=self._show_only).open_beside(self, "_summary_win")
+
+    def _fight_details(self, rows):
+        """v2.84: every fight of this session with its rounds, initiative, damage, kills, falls and hit points."""
+        from .fight_log import fight_details
+        party = sorted(set(self._heal_names().values()))
+        party = [p for p in party if any((r.get("target") if r.get("kind") == "taken" else r.get("character")) == p for r in rows)]
+        tops = {}
+        for p in party:
+            try:
+                tops[p] = (self.ctx.sheet_for(p)[0] or {}).get("hp_max")
+            except Exception:
+                pass
+        events = self.ctx.events() if callable(getattr(self.ctx, "events", None)) else ()
+        dm = self._dm_sids()
+        return fight_details(rows, self.segments, dm, lambda sid: "" if sid in dm else (self.ctx.lookup(sid)[0] or ""),
+                             tops, party, events, self.overrides)
+
+    def _set_contest(self, fight, on):
+        """v2.84: "Not a fight": its attacks and damage leave the combat stats (or come back). The summary opens again."""
+        from .fight_log import CONTEST_KEY, contest_spans
+        for a, b, key in contest_spans(self.overrides):
+            if a < fight["end"] and b > fight["start"]:
+                self._set_choice(key, "contest", "")
+        if on:
+            self._set_choice(f"{CONTEST_KEY}{int(fight['start'])}", "contest", f"{fight['start']:.0f}-{fight['end']:.0f}")
+        self._rebuild()
+        self._save_log()
+        from .activity_log import result
+        result("Fight marked", "contest or game" if on else "a fight")
+        self._summary()
+        self._summary_win.show_fights(fight["start"])
 
     def _show_only(self, keys, label):
         """v2.60: show only these rows (double-click a Damage dealt / taken line in the summary's Combat table), as a
@@ -4322,8 +4385,9 @@ def campaign_rows(logs):
 
 class SessionSummaryDialog(QDialog):
     def __init__(self, stats, parent=None, title="Session summary", rows=None, fmt_time=None, go=None, dm_label="DM",
-                 open_row=None, show_only=None):
+                 open_row=None, show_only=None, fights=None, set_contest=None, name_fight=None):
         super().__init__(parent)
+        self.fights_of, self.set_contest, self.name_fight = fights, set_contest, name_fight   # v2.84: the Fights tab (one session)
         self.show_only = show_only   # v2.60: double-click a damage line in the Combat table: those rows in the roll finder
         self.rows, self.fmt_time, self.go = rows or [], fmt_time or (lambda s: f"{s:.0f} s"), go
         self.dm_label, self.open_row, self._wanted = dm_label, open_row, None
@@ -4384,6 +4448,7 @@ class SessionSummaryDialog(QDialog):
                 lst.itemDoubleClicked.connect(lambda it, ms=moments, l=lst: self.go(float(ms[l.row(it)]["start"]),
                                                                                    ms[l.row(it)].get("session", "")))
             bl.addWidget(lst); self._tab(f"Notable moments ({len(moments)})").addWidget(box)
+        self._fights_box(self._tab("Fights"))   # v2.84
         self._combat_box(self._tab("Combat"))
         self._seed = title
         self._achievements_box(self._tab("Achievements"))
@@ -4406,7 +4471,7 @@ class SessionSummaryDialog(QDialog):
         screen_w, screen_h = (avail.width(), avail.height()) if avail else (1600, 900)
         rows_h = table.horizontalHeader().sizeHint().height() + table.verticalHeader().length() + 2 * table.frameWidth() + 4
         others = self.sizeHint().height() - table.sizeHint().height()   # the note, Notable moments and Close
-        wanted_h = max(360, others + rows_h + 20)
+        wanted_h = max(620 if self.fights else 360, others + rows_h + 20)
         self.resize(max(1000, min(wanted, screen_w - 40)), min(wanted_h, screen_h - 60))
         from .window_state import remember
         remember(self, "campaign_summary_v3" if title.startswith("Campaign") else "session_summary_v3")   # v2.72: tabs, a new size
@@ -4552,6 +4617,77 @@ class SessionSummaryDialog(QDialog):
         i = self.tabs.indexOf(self.luck_list.parentWidget())
         if i >= 0:
             self.tabs.setTabText(i, f"Luck ({sum(e['rolls'] for e in self.luck)} rolls)")
+
+    def _fights_box(self, layout):
+        """v2.84: the session's fights, one line each, and the chosen one below it: rounds, initiative, damage, killing
+        blows, falls and getting back up, hit points."""
+        self.fights = self.fights_of() if self.fights_of else []
+        if not self.fights:
+            return
+        from PySide6.QtWidgets import QSplitter, QTextBrowser
+        tbl = QTableWidget(0, 7)
+        tbl.setHorizontalHeaderLabels(["Fight", "Start", "Minutes", "Damage dealt", "Damage taken", "Kills", "Down"])
+        tbl.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        tbl.setSelectionBehavior(QAbstractItemView.SelectRows); tbl.setSelectionMode(QAbstractItemView.SingleSelection)
+        tbl.verticalHeader().setVisible(False); tbl.setWordWrap(False)
+        hh = tbl.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents); hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        tbl.setToolTip("Rolls no more than 5 minutes apart, or up to where the DM said the fight was over. A number with ? is a "
+                       "suggestion not chosen yet in the roll finder." + (" Double-click a fight to go to its start in the editor." if self.go else ""))
+        self.fight_table, self.fight_page = tbl, QTextBrowser()
+        self.fight_name, self.fight_contest = QPushButton("Name this fight…"), QPushButton()
+        self.fight_name.setToolTip("Give the fight a title (kept with the session's events, and used in the session note).")
+        self.fight_contest.setToolTip("For a contest, a race or a dice game: its attacks, damage and falls are left out of the combat stats. "
+                                      "The rolls themselves still count. Press again to take it back.")
+        self.fight_name.setVisible(bool(self.name_fight)); self.fight_contest.setVisible(bool(self.set_contest))
+        self.fight_name.clicked.connect(self._name_the_fight)
+        self.fight_contest.clicked.connect(lambda: self.set_contest(self._fight(), not self._fight()["contest"]))
+        split = QSplitter(Qt.Vertical); split.addWidget(tbl); split.addWidget(self.fight_page)
+        split.setSizes([170, 420]); split.setStretchFactor(1, 1)
+        row = QHBoxLayout(); row.addWidget(self.fight_name); row.addWidget(self.fight_contest); row.addStretch()
+        layout.addWidget(split, 1); layout.addLayout(row)
+        self._fill_fights()
+        tbl.itemSelectionChanged.connect(self._show_fight)
+        if self.go:
+            tbl.cellDoubleClicked.connect(lambda r, _c: self.go(float(self.fights[r]["start"]), ""))
+        tbl.selectRow(0)
+        self.tabs.setTabText(self.tabs.indexOf(layout.parentWidget()), f"Fights ({sum(1 for f in self.fights if not f['contest'])})")
+
+    def _fill_fights(self):
+        from .fight_log import heading
+        count = lambda items: f"{len(items)}" + ("" if all(x["sure"] for x in items) else "?")
+        self.fight_table.setRowCount(len(self.fights))
+        for i, f in enumerate(self.fights):
+            name = heading(f, i + 1) + (" (contest or game)" if f["contest"] else " ⚑" if f["maybe_contest"] or f["missed"] else "")
+            for c, v in enumerate((name, self.fmt_time(f["start"])[:8], f"{f['minutes']:g}", f["damage_dealt"], f["damage_taken"],
+                                   count(f["kills"]), count(f["falls"]))):
+                self.fight_table.setItem(i, c, QTableWidgetItem(str(v)))
+        self.fight_table.resizeRowsToContents()
+
+    def _fight(self):
+        return self.fights[max(0, self.fight_table.currentRow())]
+
+    def _show_fight(self):
+        from .fight_log import details_html
+        f = self._fight()
+        self.fight_page.setHtml(details_html(f, self.fights.index(f) + 1, lambda t: self.fmt_time(float(t))[:8]))
+        self.fight_contest.setText("It was a fight" if f["contest"] else "Not a fight (contest or game)")
+
+    def _name_the_fight(self):
+        f = self._fight()
+        event = self.name_fight(self, f)
+        if event:
+            from .activity_log import result
+            result("Fight named")
+            f["event"], f["title"] = event, event["title"]
+            self._fill_fights(); self._show_fight()
+
+    def show_fights(self, start):
+        """The Fights tab with the fight nearest to a time."""
+        if not getattr(self, "fight_table", None):
+            return
+        self.tabs.setCurrentWidget(self.fight_table.parentWidget().parentWidget())
+        self.fight_table.selectRow(min(range(len(self.fights)), key=lambda i: abs(self.fights[i]["start"] - start)))
 
     def _combat_box(self, layout):
         """v2.53: who killed what, who went down or died and to what, and damage by target (from Target / by and Result).

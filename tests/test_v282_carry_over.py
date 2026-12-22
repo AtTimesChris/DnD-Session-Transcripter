@@ -50,7 +50,7 @@ def test_the_export_carries_it_into_the_next_note(tmp_path):
 
 def test_fights_in_the_party_part():
     from app.session_note import build_sections, fights_line
-    rows = [{"kind": "roll", "check_kind": "attack", "start": s, "role": "Player", "character": "Mira"} for s in (2460, 2700, 7800, 8000)]
+    rows = [{"kind": "roll", "check_kind": "attack", "start": s, "role": "Player", "character": "Mira", "total": 15} for s in (2460, 2600, 2700, 7800, 7900, 8000)]   # v2.84: three numbers make a fight
     line = fights_line(rows)
     assert line.startswith("- Fights: 2, ") and "0:40:55–0:45:05" in line
     assert fights_line([]) == ""

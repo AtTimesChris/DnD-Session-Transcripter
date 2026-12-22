@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 from .media import normalise_audio
 from .runtime import register_nvidia_dll_dirs
+from .local_model import goes_first
 
 
 # A neutral, punctuated sentence with no campaign names. faster-whisper 1.2.1 puts its
@@ -149,6 +150,7 @@ class TranscriptionWorker(QObject):
         except (TypeError, ValueError):
             return False
 
+    @goes_first   # v2.86: a recap being written gives up the graphics card
     def run(self):
         started = time.monotonic()
         try:

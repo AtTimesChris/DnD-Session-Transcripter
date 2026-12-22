@@ -10,6 +10,7 @@ from .speaker_recheck import recheck_segments, voiceprints_to_save
 from .media import normalise_audio
 from .runtime import register_nvidia_dll_dirs
 from .diarization_progress import DiarizationProgress, load_rates, save_rates
+from .local_model import goes_first
 
 
 class _Cancelled(Exception):
@@ -101,6 +102,7 @@ class DiarizationWorker(QObject):
             })
         return turns
 
+    @goes_first   # v2.86: a recap being written gives up the graphics card
     def run(self):
         try:
             self._step("Loading PyTorch and checking the GPU runtime…")

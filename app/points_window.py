@@ -23,6 +23,12 @@ _CLOCK = re.compile(r"\d{1,2}:[0-5]\d:[0-5]\d|\d{1,3}:[0-5]\d")
 _RUNNING = []   # threads still finishing their last part after the window closed
 
 
+def finish_running(milliseconds=8000):
+    """The program is closing: threads that were let go must end first (a QThread destroyed while it runs ends the program with an error)."""
+    for thread, worker in list(_RUNNING):
+        worker.abandon(); thread.wait(milliseconds)
+
+
 class _ListDelegate(QStyledItemDelegate):
     """A list to choose from in a cell; Who also takes a name you type."""
 
@@ -78,13 +84,14 @@ class NewNamesDialog(QDialog):
 class PointsDialog(QDialog):
     lines_to = Signal(list, str)   # edit ids, character: "Give its lines to this person"
 
-    def __init__(self, db, recording_id, gather, play=None, go_to_time=None, session="", parent=None, busy=None, campaign_id=""):
+    def __init__(self, db, recording_id, gather, play=None, go_to_time=None, session="", parent=None, busy=None, campaign_id="", model_files=None, logs=None):
         """gather() -> {"segments", "who", "dm", "entries", "rolls", "party": [names], "people": [texts], "books": fn}, read
-        afresh each time. busy() -> True while a transcription or speaker run has the graphics card."""
+        afresh each time. busy() -> True while a transcription or speaker run has the graphics card. model_files() -> the model on this
+        PC the recap may start itself (local_model.find), or None; logs: the folder for its log."""
         super().__init__(parent)
         self.db, self.recording_id, self.gather = db, recording_id, gather
         self.play, self.go_to_time, self.session, self.busy = play, go_to_time, session, busy
-        self.campaign_id = campaign_id
+        self.campaign_id, self.model_files, self.logs, self._recap_win = campaign_id, model_files, logs, None
         self.points, self.rows, self._filling, self._thread, self._packed = [], [], False, None, None
         self._known, self._party, self._words, self._doubts, self.replaced = [], [], set(), {}, 0
         self.setWindowTitle("What happened" + (f": {session}" if session else "")); from .window_state import fit_screen; fit_screen(self, 1450, 960)
@@ -180,7 +187,9 @@ class PointsDialog(QDialog):
                  "When the transcript has the wrong speaker: also gives the lines this point came from to the point's person in the editor. "
                  "Reviewed lines stay as they are; Ctrl+Z in the editor undoes it. Only for points found in the transcript."),
                 ("Copy list", self._copy, "Copy the points shown as text."),
-                ("Copy as recap", self._copy_recap, "Copy your kept points as running text, to read out or to write the recap from.")):
+                ("Copy as recap", self._copy_recap, "Copy your kept points as running text, to read out or to write the recap from."),
+                ("✍ Recap from kept points…", self.recap, "A model on this PC writes about ten sentences from the points you kept. Nothing leaves the PC. Each sentence shows the "
+                                                          "point it comes from, to check and change. Opens the recap you have, if there is one.")):
             b = QPushButton(label); b.setToolTip(tip); b.clicked.connect(lambda _=False, f=fn: f()); b.setAutoDefault(False); row.addWidget(b)
         lay.addLayout(row)
 
@@ -480,14 +489,19 @@ class PointsDialog(QDialog):
         url, model = pairs[choices.index(pick)]
         books = d["books"]() if callable(d.get("books")) else ()
         terms = [str(e.get("canonical_name")) for e in d.get("entries") or () if e.get("category") in ("Spell", "Item", "Monster / Creature", "Feat")]
-        worker = PointsWorker(url, model, d["packed"], books=books, terms=terms, **self._request(d))
+        self._work(PointsWorker(url, model, d["packed"], books=books, terms=terms, **self._request(d)), "What happened", self._ai_done)
+
+    def _work(self, worker, title, done):
+        """The worker on its own thread, with a window that shows how far it is and a Stop button."""
         thread = QThread(self); worker.moveToThread(thread)
-        bar = QProgressDialog("Starting…", "Stop", 0, 0, self); bar.setWindowTitle("What happened"); bar.setMinimumDuration(0)
+        bar = QProgressDialog("Starting…", "Stop", 0, 0, self); bar.setWindowTitle(title); bar.setMinimumDuration(0)
         bar.setAutoClose(False); bar.setAutoReset(False); bar.setWindowModality(Qt.NonModal)
         bar.canceled.connect(worker.stop, Qt.DirectConnection)   # at once: the worker's own thread is busy waiting for the model
-        worker.progress.connect(self._ai_progress); worker.finished.connect(self._ai_done); worker.failed.connect(self._ai_failed)
+        worker.progress.connect(self._ai_progress); worker.finished.connect(done); worker.failed.connect(self._ai_failed)
         thread.started.connect(worker.run)
-        self._thread, self._worker, self._bar = thread, worker, bar
+        for sig in (worker.finished, worker.failed):   # from the worker's own thread: it ends whatever this window is doing
+            sig.connect(thread.quit, Qt.DirectConnection)
+        self._thread, self._worker, self._bar, self._done_slot = thread, worker, bar, done
         thread.start(); bar.show()
 
     def _ai_progress(self, i, n, text):
@@ -497,10 +511,14 @@ class PointsDialog(QDialog):
     def _ai_end(self):
         bar, thread = self._bar, self._thread
         self._thread = None
+        if self._recap_win is not None:
+            self._recap_win.setEnabled(True)
         bar.blockSignals(True); bar.reset(); bar.close(); bar.deleteLater()
         thread.quit(); thread.wait(5000)
 
     def _ai_done(self, data):
+        if self._thread is None:   # the window was closed at that moment
+            return
         self._ai_end()
         if not data["points"]:
             self._note("The model gave no points that could be read." + (f" ({data['failed'][0]})" if data["failed"] else "")); return
@@ -509,16 +527,104 @@ class PointsDialog(QDialog):
                    + (" (stopped early)" if data["stopped"] else "") + (f"; {len(data['failed'])} part(s) failed" if data["failed"] else "") + ".")
 
     def _ai_failed(self, message):
+        if self._thread is None:
+            return
         self._ai_end()
         QMessageBox.warning(self, "What happened", f"The model on this PC could not be used: {message}\n\nNothing was changed.")
 
+    # ---- the recap (v2.86) ------------------------------------------------------------------------------------------
+    def kept(self):
+        return sorted((p for p in self.db.session_points(self.recording_id) if p["state"] == "kept"), key=lambda p: p["start"])
+
+    def recap(self):
+        """The recap this session has, or a new one."""
+        from .recap_window import saved
+        if self._thread is not None:
+            (self._recap_win or self)._note("The model is still working."); return
+        if saved(self.db, self.recording_id):
+            self.show_recap()
+        else:
+            self.write_recap()
+
+    def show_recap(self):
+        from .recap_window import RecapDialog
+        win = self._recap_win
+        if win is None:
+            win = self._recap_win = RecapDialog(self.db, self.recording_id, self.kept, self.write_recap, self.play, self.go_to_time, self.session, self)
+            win.setAttribute(Qt.WA_DeleteOnClose, True); win.finished.connect(lambda *_: setattr(self, "_recap_win", None))
+        else:
+            win.refill()
+        win.show(); win.raise_(); win.activateWindow()
+        return win
+
+    def write_recap(self):
+        from .points_ai import find_local
+        from .recap import FEWEST
+        from .recap_window import RecapWorker
+        say = (self._recap_win or self)._note   # in the window you are looking at
+        if self._thread is not None:
+            say("The model is still working."); return
+        points = self.kept()
+        if len(points) < FEWEST:
+            say(f"Keep at least {FEWEST} points first (K): the recap is made from the points you kept, and there are {len(points)}."); return
+        from . import local_model
+        if local_model.running():
+            say("A recap of another session is being written. Try again in a moment."); return
+        if local_model.card_in_use() or (self.busy and self.busy()):
+            say("A transcription or speaker run is using the graphics card. Try again when it has finished."); return
+        files = self.model_files() if self.model_files else None
+        if files:
+            from .local_model import LocalModel, model_name
+            log = str(Path(self.logs) / "recap_model.log") if self.logs else None
+            make, self._recap_model = (lambda: LocalModel(*files, log=log)), model_name(files[1])
+        else:
+            found = find_local()
+            if not found:
+                QMessageBox.information(self, "No model on this PC", "The recap needs a small language model on this PC. The app looks for llama-server.exe and a model file (*.gguf) in "
+                                        "the folder overnight-models beside the program (config.json: local_model_folder), then for LM Studio or Ollama with its server on.\n\n"
+                                        "Without a model: “Copy as recap” copies your kept points as running text."); return
+            from .local_model import RunningModel
+            _name, url, names = found[0]
+            make, self._recap_model = (lambda: RunningModel(url, names[0])), names[0]
+        d = self._data()
+        from .recap_window import saved
+        self._recap_before = saved(self.db, self.recording_id)
+        if self._recap_win is not None:
+            self._recap_win.setEnabled(False)   # a change made now would be lost with the old recap
+        self._work(RecapWorker(make, points, (d or {}).get("party") or ()), "Recap", self._recap_done)
+
+    def _recap_done(self, answer):
+        from .activity_log import result as log_result
+        from .recap_window import keep_answer, saved
+        if self._thread is None:
+            return
+        self._ai_end()
+        if answer.get("stopped"):
+            (self._recap_win or self)._note("The recap was stopped: a transcription or speaker run needs the graphics card. Try again when it has finished." if answer.get("gave_way")
+                                            else "Stopped. Nothing was changed."); return
+        now = saved(self.db, self.recording_id)
+        if now and now != self._recap_before and now.get("edited") and QMessageBox.question(
+                self._recap_win or self, "The recap was changed meanwhile", "This recap was changed in another window while the new one was written.\n\nPut the new one in its place? No keeps the changed one.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            self.show_recap(); return
+        keep_answer(self.db, self.recording_id, answer, self._recap_model)
+        flags = sum(bool(l["doubt"]) for l in answer["lines"])
+        log_result("Recap written", f"{answer['points']} points", f"{len(answer['lines'])} sentences", f"{flags} flagged", f"{answer['seconds']} s")
+        win = self.show_recap()
+        if answer["left_out"]:
+            win._note(f"The list was too long for the model: {answer['left_out']} small point(s) were left out.")
+
     def done(self, code):
+        if self._recap_win is not None:
+            self._recap_win.close()
         if self._thread is not None:   # closed while it works: stop, and let the part it is on finish by itself
             worker, thread, self._thread = self._worker, self._thread, None
-            for sig, slot in ((worker.progress, self._ai_progress), (worker.finished, self._ai_done), (worker.failed, self._ai_failed)):
+            for sig, slot in ((worker.progress, self._ai_progress), (worker.finished, self._done_slot), (worker.failed, self._ai_failed)):
                 sig.disconnect(slot)
-            worker.finished.connect(thread.quit); worker.failed.connect(thread.quit); worker.stop()
-            thread.setParent(None); pair = (thread, worker); _RUNNING.append(pair)
+            worker.abandon()
+            thread.setParent(None); pair = (thread, worker); _RUNNING.append(pair)   # finish_running() waits for it when the program closes
             thread.finished.connect(lambda: _RUNNING.remove(pair) if pair in _RUNNING else None)
+            if thread.isFinished():
+                _RUNNING.remove(pair)
             self._bar.blockSignals(True); self._bar.reset(); self._bar.close()
         super().done(code)

@@ -33,11 +33,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _call(url, payload=None, timeout=10.0):
+def _call(url, payload=None, timeout=10.0, key=""):
     if not is_local(url):
         raise ValueError("Only a model on this PC can be used (an address that starts with http://localhost).")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())   # never through a proxy or on to another address
     with opener.open(request, timeout=timeout) as answer:
         return json.loads(answer.read().decode("utf-8", "replace"))
@@ -57,9 +57,9 @@ def find_local():
     return [(name, url, found) for name, url in ADDRESSES for found in [models(url)] if found]
 
 
-def ask(url, model, text, timeout=300.0, most=1500):
+def ask(url, model, text, timeout=300.0, most=1500, key=""):
     answer = _call(url.rstrip("/") + "/chat/completions", {"model": model, "temperature": 0.1, "max_tokens": most, "stream": False,
-                                                          "messages": [{"role": "user", "content": text}]}, timeout)
+                                                          "messages": [{"role": "user", "content": text}]}, timeout, key)
     body = str(((answer.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
     return re.sub(r"<think>.*?(?:</think>|$)", "", body, flags=re.S)   # a thinking model's own notes
 
@@ -106,10 +106,15 @@ class PointsWorker(QObject):
         self.url, self.model, self.rows, self.people, self.names = url, model, list(rows), list(people), list(names)
         self.books, self.terms = list(books), list(terms)
         self.rest, self.asker, self.characters = rest, asker, characters
-        self._stop = threading.Event()
+        self._stop, self._drop = threading.Event(), threading.Event()
 
     def stop(self):
+        """Ends after the part it is on."""
         self._stop.set()
+
+    def abandon(self):
+        """Ends now: nobody wants the answer any more."""
+        self._stop.set(); self._drop.set()
 
     def run(self):
         began, points, bad, failures = time.time(), [], [], []
@@ -118,6 +123,7 @@ class PointsWorker(QObject):
             people = [p.split(" (")[0] for p in self.people]
             entries = book_entries(self.books)
             done = -1.0
+            from .local_model import unless
             for i, piece in enumerate(pieces):
                 if self._stop.is_set():
                     break
@@ -126,7 +132,7 @@ class PointsWorker(QObject):
                 names = [n for n in self.names if re.search(r"(?<!\w)" + re.escape(n.split(" ")[0]) + r"(?!\w)", text, re.I)]
                 prompt = instructions(self.people, names[:40], knowledge=glossary(entries, text, self.terms)) + "\n\nTRANSCRIPT\n" + text
                 try:
-                    found, unread = parse_points(self.asker(self.url, self.model, prompt), people=people)
+                    found, unread = parse_points(unless(self._drop, lambda: self.asker(self.url, self.model, prompt)), people=people)
                 except Exception as e:
                     failures.append(str(e))
                     if len(failures) >= 2 and not points:

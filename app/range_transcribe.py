@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from .media import normalise_audio
 from .runtime import register_nvidia_dll_dirs
 from .transcription import choose_window_prompt
+from .local_model import goes_first
 
 SAMPLE_RATE = 16000
 
@@ -218,6 +219,7 @@ class RangeTranscriptionWorker(QObject):
                 "settings": {"model_name": self.model_size, "beam_size": var.get("beam_size", 5), "temperature": 0.0,
                              "vad_threshold": 0, "names_prompt": False, "style_hint_used": False}}
 
+    @goes_first   # v2.86: a recap being written gives up the graphics card
     def run(self):
         started = time.monotonic()
         model = None

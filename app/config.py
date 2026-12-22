@@ -1,10 +1,12 @@
+from datetime import datetime
 from pathlib import Path
 import json
+import logging
 import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.85"
+APP_VERSION = "2.86"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -47,6 +49,8 @@ def default_config() -> dict:
         "app_theme": "system",          # system / light / dark
         "speaker_colours": "okabe_ito", # see theme.SPEAKER_SCHEMES
         "speaker_symbols": True,        # a symbol beside each speaker, so colour is never the only clue
+        # v2.86: where llama-server.exe and a model file (*.gguf) are, for "Recap from kept points"
+        "local_model_folder": "overnight-models",
     }
 
 def load_config() -> dict:
@@ -66,11 +70,63 @@ def load_config() -> dict:
                 pass
     return config
 
-def save_config(config: dict) -> None:
+# v2.86: on 22 December 2026 a test that opened the main window on an empty folder saved its own settings here, and the
+# program then opened that empty folder instead of the user's campaigns. So: only the program itself may write the file, never
+# with another data folder than the file names, and the settings it replaces are kept.
+_program = False
+_tell = None
+
+def let_this_program_save(tell=None) -> None:
+    """Called by main.py only. Without it (tests, checks, any script that opens a window) save_config writes nothing."""
+    global _program, _tell
+    _program, _tell = True, tell or _tell
+
+def _folder(config: dict) -> str:
+    return os.path.normcase((app_root() / str(config.get("data_dir") or "data")).expanduser().resolve())
+
+def _why_not(config: dict, now) -> str:
+    """Why these settings may not be written ("" = they may). now: the settings in the file, or None."""
+    if not _program:
+        return "only the program itself may save them"
+    if os.environ.get("QT_QPA_PLATFORM", "").split(":")[0] in ("offscreen", "minimal"):
+        return "this run has no screen, so it is a test"
+    if _folder(config) != _folder(now if now is not None else default_config()):
+        return "they name another data folder than config.json does"
+    return ""
+
+def _keep_copy(path: Path, now: dict, config: dict) -> None:
+    """The settings about to be replaced go to backups/settings, unless only the campaign last opened changes. None is removed."""
+    if all(now.get(k) == config.get(k) for k in {*now, *config} - {"last_campaign_id"}):
+        return
+    folder = app_root() / "backups" / "settings"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+    shutil.copy2(path, folder / f"config_{stamp}.json")
+
+def save_config(config: dict) -> bool:
+    """False: not saved (the reason is in the log, and shown when the program has a window)."""
     path = app_root() / "config.json"
+    log = logging.getLogger("localsessionkeeper")
+    try:
+        now = json.loads(path.read_text(encoding="utf-8"))
+        now = now if isinstance(now, dict) else None
+    except (OSError, ValueError):
+        now = None   # no file yet, or one that cannot be read (load_config kept a copy of that)
+    why = _why_not(config, now)
+    if why:
+        log.warning("Settings not saved: %s", why)
+        if _tell:
+            _tell(f"The settings were not saved: {why}. Close the program and open it again.")
+        return False
+    if now is not None:
+        try:
+            _keep_copy(path, now, config)
+        except OSError:
+            log.exception("No copy of the settings before this change")
     temp = path.with_suffix(".json.tmp")
     temp.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(temp, path)  # atomic: a crash never leaves a half-written config
+    return True
 
 def ensure_directories(config: dict) -> None:
     for key in ("data_dir", "recordings_dir", "logs_dir", "backups_dir"):

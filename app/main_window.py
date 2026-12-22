@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from .config import APP_VERSION
 from .dialogs import CampaignDialog
 from .obsidian import export_campaign_stub, export_session_transcripts
+from .recap_window import for_note as recap_for_note, stale as recap_stale
 from .vault_import import scan_vault
 from .transcription import TranscriptionWorker, failure_reason
 from .audio_settings import AudioSettingsDialog
@@ -3277,6 +3278,7 @@ class MainWindow(QMainWindow):
                               "talk_choices": self._talk_choices_for(best["id"]),   # v2.77: Said as, for the talk split
                               "events": self.db.session_events(rec["id"]), "recording_id": rec["id"],   # v2.77
                               "points": self.db.session_points(rec["id"]),   # v2.83: what happened
+                              "recap": recap_for_note(self.db, rec["id"]), "recap_stale": recap_stale(self.db, rec["id"]),   # v2.86: the recap you ticked for the note
                               "quests": self.db.quests(rec["campaign_id"]) if rec["campaign_id"] else [], "titles": by_id})
             # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
             from .obsidian import pending_transcript_renames
@@ -3311,6 +3313,10 @@ class MainWindow(QMainWindow):
                     tally[status] = tally.get(status, 0) + 1
                 message += (f"\n\nSession notes (folder Sessions): {tally.get('created', 0)} new, {tally.get('updated', 0)} brought up to date, "
                             f"{tally.get('unchanged', 0)} unchanged. Only the generated parts are replaced; what you wrote in a note stays.")
+                old = [f"{n['title']} ({n['recap_stale']})" for n in notes if n.get("recap_stale")]
+                if old:   # v2.86: a point was dismissed or changed after the recap was written
+                    message += ("\n\nRecap to look at again (sentences whose point you changed or no longer keep): " + ", ".join(old)
+                                + ". Open What happened → Recap from kept points.")
                 try:   # v2.83: every session's kept points in one note
                     from .obsidian import export_story_note
                     _p, how = export_story_note(campaign, notes, vault, self.config.get("obsidian_folder", "SessionKeeper"), self.logger)

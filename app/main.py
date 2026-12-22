@@ -1,6 +1,6 @@
 import sys
 from PySide6.QtWidgets import QApplication, QMessageBox
-from .config import load_config, ensure_directories, APP_NAME, APP_VERSION
+from .config import load_config, ensure_directories, let_this_program_save, APP_NAME, APP_VERSION
 from .logger import configure_logging, qt_message_handler
 from PySide6.QtCore import qInstallMessageHandler
 from .database import Database
@@ -65,7 +65,9 @@ def main():
         logger.exception("Database copy before the new version failed")
         note = "The database copy before this version could not be made: see the log."
     db = Database(db_path)
+    let_this_program_save()   # v2.86: nothing else may write config.json
     window = MainWindow(db, config, logger)
+    let_this_program_save(window._notify_main)
     window.show()
     only.on_show(lambda: one_copy.to_front(window))
     if note:
@@ -73,6 +75,11 @@ def main():
         QTimer.singleShot(1500, lambda: window._notify_main(note))
 
     def shutdown():
+        try:
+            from .points_window import finish_running
+            finish_running()   # v2.86: a model on this PC that was still asked something
+        except Exception:
+            logger.exception("Shutdown: a model on this PC")
         try:
             db.checkpoint()
             db.close()

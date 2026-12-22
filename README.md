@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.85
+# Local SessionKeeper — v2.86
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.85 (current)
+## v2.86 (current)
+
+What happened → **Recap from kept points…**: a small language model on this PC chooses about twelve of the points you kept and puts them in the past tense. The app starts the model itself and closes it afterwards; nothing leaves the PC. Each sentence shows the time of its point, can be played, changed or removed, and the recap goes in the Obsidian session note only when you tick that. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on.
+
+## v2.85
 
 Editor: **Alt+J** goes to the next line whose words are most likely wrong, plays it and puts the cursor before the word Whisper was least sure of; **Alt+Enter** ticks the line Reviewed first. Ctrl+Z takes back the last tick also when the cursor stands in a line's text.
 

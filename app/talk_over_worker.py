@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, Signal
 from . import crosstalk as ct
 from . import dicow
 from .voice_match_worker import VoiceMatchWorker, _free
+from .local_model import goes_first
 
 
 class TalkOverWorker(QObject):
@@ -64,6 +65,7 @@ class TalkOverWorker(QObject):
         self.progress.emit("Loading DiCoW…")
         return dicow.Dicow(where, self.device).write
 
+    @goes_first   # v2.86: a recap being written gives up the graphics card
     def run(self):
         started, writer, new = time.monotonic(), None, None
         try:

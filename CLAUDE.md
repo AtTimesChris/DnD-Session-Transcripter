@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.85)
+# CLAUDE.md (current: v2.86)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Local SessionKeeper: an offline Windows desktop app (Python 3.11, PySide6, SQLite) that turns D&D session recordings into
 reviewed transcripts and campaign notes. Pipeline: FFmpeg (16 kHz mono WAV in `recordings/processed_audio/`) →
 faster-whisper large-v3 (CUDA) → pyannote speaker identification → transcript editor (review, names, rolls) → Obsidian
-Markdown export. Network use: D&D Beyond (characters, book list), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); What happened may also ask a language model on this PC (only an address on this PC is accepted). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
+Markdown export. Network use: D&D Beyond (characters, book list), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
 
 ## Commands
 
@@ -30,7 +30,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 
 ## Architecture
 
-- `app/main.py` starts the QApplication, installs `wheel_guard` and opens `main_window.MainWindow`.
+- `app/main.py` starts the QApplication, installs `wheel_guard` and opens `main_window.MainWindow`. `config.json` is written only by the running
+  program: `config.save_config` does nothing until `main.py` calls `let_this_program_save` (never call that in a script or test).
 - `app/database.py` is the only data layer: `CREATE TABLE IF NOT EXISTS` plus additive migrations in
   `Database.__init__` (`PRAGMA table_info`, then `ALTER TABLE ADD COLUMN`); no migration files. SQLite connections are
   thread-bound: read on the GUI thread before `background.run_blocking_in_thread`.
@@ -49,7 +50,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
   `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
   `manual_roll`, `coverage`, `roll_eval`, `dedupe`, `transcript_search`, `death_saves`, `talk_time`, `doubt`, `talk_kind`,
-  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
+  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`, `recap`, `local_model`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
   Windows AppUserModelID shared with `make_shortcut.ps1`. Put new logic in these. Review windows (duplicates, Unknown speakers) are in
   `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
 - Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);

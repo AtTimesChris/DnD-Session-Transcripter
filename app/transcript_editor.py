@@ -3627,11 +3627,17 @@ class TranscriptEditor(QDialog):
         owner=self.parent()
         busy=lambda: bool(owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running()) or getattr(self,"_range_thread",None) is not None
         win=PointsDialog(db,self.run["recording_id"],self._points_data,play=self._play_range if self.audio_path else None,go_to_time=self.go_to_time,
-                         session=str(self.run.get("recording_name") or ""),parent=self,busy=busy,campaign_id=self.campaign_id or "")
+                         session=str(self.run.get("recording_name") or ""),parent=self,busy=busy,campaign_id=self.campaign_id or "",
+                         model_files=self._model_files,logs=(getattr(owner,"config",None) or {}).get("logs_dir"))
         win.lines_to.connect(self._give_lines_to)
         win.setAttribute(Qt.WA_DeleteOnClose,True); self._points_win=win
         win.finished.connect(lambda *_: (setattr(self,"_points_win",None),self._update_tool_counts())); win.show()
         return win
+
+    def _model_files(self):
+        """v2.86: the model on this PC that What happened may start for a recap."""
+        from . import local_model
+        return local_model.find(local_model.folder(getattr(self.parent(),"config",None)))
 
     def _give_lines_to(self,ids,character):
         """v2.83: the lines a point came from get the speaker who plays `character` (your choice in What happened). Reviewed

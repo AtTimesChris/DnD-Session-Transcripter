@@ -186,7 +186,7 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
         sections = build_sections(title, it.get("speaker_map"), it.get("quotes") or (), it.get("roll_rows") or (), transcript, carried=carried, award_names=it.get("award_names"),
                                   characters=it.get("characters"), segments=it.get("segments"),
                                   talk_choices=it.get("talk_choices"), events=it.get("events"), quests=it.get("quests"),
-                                  recording_id=it.get("recording_id", ""), titles=it.get("titles"), points=it.get("points"))
+                                  recording_id=it.get("recording_id", ""), titles=it.get("titles"), points=it.get("points"), recap=it.get("recap") or "")
         path, status = write_session_note(folder / (safe_folder_name(title) + ".md"), title, campaign["name"], it.get("played_on") or "", sections)
         logger.info("Obsidian session note %s: %s", status, path)
         text = str(sections)

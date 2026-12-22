@@ -22,5 +22,6 @@
   "use_campaign_context": false,
   "app_theme": "system",
   "speaker_colours": "okabe_ito",
-  "speaker_symbols": true
+  "speaker_symbols": true,
+  "local_model_folder": "overnight-models"
 }

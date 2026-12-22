@@ -823,7 +823,7 @@ class Database:
             run["diarization_turns"] = self.diarization_turns(r["id"])
             run["name_review_run_skips"] = self.name_review_run_skips(r["id"])
             runs.append(run)
-        return {"recording": dict(rec), "transcript_runs": runs, "session_points": self.session_points(recording_id),
+        return {"recording": dict(rec), "transcript_runs": runs, "session_points": self.session_points(recording_id), "recap": self.meta_get(f"recap|{recording_id}"),
                 "transcripts": [dict(x) for x in self.conn.execute("SELECT * FROM transcripts WHERE recording_id=?", (recording_id,))]}
 
     def delete_recording(self, recording_id):
@@ -841,6 +841,7 @@ class Database:
                 self.conn.execute("DELETE FROM transcript_edit_history WHERE run_id=?", (rid,))
             for table in ("transcript_runs", "transcripts", "processing_tasks", "processing_jobs", "session_points"):
                 self.conn.execute(f"DELETE FROM {table} WHERE recording_id=?", (recording_id,))
+            self.conn.execute("DELETE FROM app_metadata WHERE key=?", (f"recap|{recording_id}",))   # v2.86; in the backup made before
             self.conn.execute("DELETE FROM recordings WHERE id=?", (recording_id,))
         return len(run_ids)
 

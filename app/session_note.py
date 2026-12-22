@@ -20,7 +20,7 @@ from .roll_finder import combat_log, session_stats
 from .death_saves import death_saves, line as death_line
 from .talk_time import by_person, minutes_text, share_text, to_remember
 
-SECTIONS = [("party", "Party"), ("carried", "From last time"), ("points", "What happened"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
+SECTIONS = [("recap", "Recap from your points"), ("party", "Party"), ("carried", "From last time"), ("points", "What happened"), ("cards", "Characters"), ("events", "Events"), ("quests", "Quests"), ("quotes", "Quotes"), ("remember", "To remember"),
             ("achievements", "Achievements"), ("combat", "Combat"), ("rolls", "Rolls"), ("luck", "Luck"), ("links", "Transcript")]
 _BLOCK = "%% sk:begin {key} %%\n{body}\n%% sk:end {key} %%"
 _STAT_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("nat20", "Nat 20"), ("nat1", "Nat 1"),
@@ -165,11 +165,11 @@ def fight_bars(rows, ends=(), blocks=10):
 
 def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_note="", checked_only=True, characters=None,
                    segments=None, talk_choices=None, events=None, quests=None, recording_id="", titles=None, carried=None, points=None,
-                   award_names=None):
+                   award_names=None, recap=""):
     """-> {key: markdown body} for every part of SECTIONS (a part with nothing to say gets a one-line note)."""
     from .events import events_markdown, quests_markdown
     rows = list(roll_rows or ())
-    out = {}
+    out = {"recap": recap or ""}   # v2.86: only when you ticked it in the recap's window; the one part that may be empty
     # v2.77: events (stretches you titled) and quests
     out["events"] = events_markdown(list(events or ()), list(quotes or ()), rows) or \
         "_No events marked yet (editor: select lines → ⋯ More → Events…)._"
@@ -286,6 +286,8 @@ def new_note(title, campaign_name, played_on, sections):
     front += ["tags:", "  - dnd/session", "---", ""]
     parts = [f"# {title}", "", "## Recap", "", "_Write what happened here. This part is never changed by an export._", ""]
     for key, heading in SECTIONS:
+        if key == "recap" and not sections.get(key):
+            continue
         parts += [f"## {heading}", "", _BLOCK.format(key=key, body=sections.get(key, "")), ""]
     parts += ["## My notes", "", ""]
     return "\n".join(front) + "\n".join(parts)
@@ -299,16 +301,24 @@ def merge_note(existing, sections):
     for key, heading in SECTIONS:
         if key not in sections:
             continue
-        pattern = re.compile(r"%% sk:begin " + re.escape(key) + r" %%\n.*?\n?%% sk:end " + re.escape(key) + r" %%", re.S)
+        # never past another begin line (v2.86): a begin line whose end line you deleted would take your text with it
+        part = r"%% sk:begin " + re.escape(key) + r" %%\n(?:(?!%% sk:begin ).)*?\n?%% sk:end " + re.escape(key) + r" %%"
+        pattern = re.compile(part, re.S)
+        if key == "recap" and not sections[key]:   # not wanted (any more): its heading goes too, when it is as it was made
+            text, n = re.subn(r"(?m:^)## " + re.escape(heading) + r"\n\n" + part + r"\n\n?", "", text, count=1, flags=re.S)
+            if n:
+                replaced.append(key); continue
         block = _BLOCK.format(key=key, body=sections[key])
         if pattern.search(text):
             text = pattern.sub(lambda _m: block, text, count=1)
             replaced.append(key)
         elif re.search(r"^## " + re.escape(heading) + r"\s*$", text, re.M):
             continue   # the heading is there without markers: yours now
+        elif key == "recap" and not sections[key]:
+            continue
         else:
             piece = f"## {heading}\n\n{block}\n\n"
-            at = re.search(r"^## My notes\s*$", text, re.M)
+            at = (re.search(r"^## Party\s*$", text, re.M) if key == "recap" else None) or re.search(r"^## My notes\s*$", text, re.M)
             text = text[:at.start()] + piece + text[at.start():] if at else text.rstrip("\n") + "\n\n" + piece
             added.append(key)
     return text, replaced, added

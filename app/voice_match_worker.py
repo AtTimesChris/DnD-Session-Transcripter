@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal
 from . import line_voice as lv
 from .range_transcribe import SAMPLE_RATE
 from .runtime import register_nvidia_dll_dirs
+from .local_model import goes_first
 
 EDGE = 0.25          # the second fingerprint hears this much more on each side
 LEAST_SAMPLES = 8000   # shorter sound is repeated up to half a second
@@ -96,6 +97,7 @@ class VoiceMatchWorker(QObject):
                 return None
             return np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
 
+    @goes_first   # v2.86: a recap being written gives up the graphics card
     def run(self):
         started, embed = time.monotonic(), None
         try:

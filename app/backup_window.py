@@ -51,6 +51,7 @@ class BackupWindow(QDialog):
         self.folder.editingFinished.connect(self._save); self.daily.toggled.connect(self._save)
         self.refresh()
         from .window_state import remember, separate; remember(self); separate(self)
+        from PySide6.QtCore import QTimer; QTimer.singleShot(0, self, self.put_right)   # also for a folder chosen before v2.92
         from .notices import attach; attach(self)
 
     def _browse(self):
@@ -58,13 +59,32 @@ class BackupWindow(QDialog):
         if chosen:
             self.folder.setText(chosen); self._save()
 
+    def put_right(self):
+        """v2.92: the program's own Backup folder was chosen instead of the folder it is in: a second set was made inside it. On your yes the one above is
+        used, and what was made inside goes up to where it belongs."""
+        folder = self._ready(); above = bf.one_too_deep(folder) if folder else None
+        if above is None:
+            return
+        inside = bf.made_inside(folder)
+        if QMessageBox.question(self, "Backup folder", f"{folder} is the program's own folder for the backups. The one to choose is the folder above it:\n{above}\n\n" +
+                                (f"{len(inside)} file(s) made inside it are moved up to where the others are; nothing is overwritten.\n\n" if inside else "") + "Put this right?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        left = bf.move_up(folder)
+        self.folder.setText(str(above).replace("\\", "/")); self._store(); self.refresh()
+        result("Backup folder put right", f"{len(inside) - len(left)} files moved up")
+        if left:
+            QMessageBox.information(self, "Backup folder", "These stayed where they are, because one with that name is there already:\n" + "\n".join(left[:10]))
+
     def _save(self, *_):
+        self._store(); self.put_right(); self.refresh()
+
+    def _store(self):
         folder, daily = self.folder.text().strip(), self.daily.isChecked()
         if folder != (self.config.get("backup_folder") or "") or daily != bool(self.config.get("backup_folder_daily", True)):
             self.config["backup_folder"], self.config["backup_folder_daily"] = folder, daily
             from .config import save_config
             save_config(self.config)
-        self.refresh()
 
     def _ready(self):
         folder = self.folder.text().strip()
@@ -91,6 +111,14 @@ class BackupWindow(QDialog):
             self.copies.addItem(item)
         self.now_btn.setEnabled(bool(folder)); self.move_btn.setEnabled(bool(folder) and self.copies.count() > 0)
 
+    def _work(self, *args, **kwargs):
+        """One job at a time: the note that blocks the window comes after 0.3 s, and Back up now could be pressed before it."""
+        self.now_btn.setEnabled(False); self.move_btn.setEnabled(False); self.browse_btn.setEnabled(False)
+        try:
+            return run_blocking_in_thread(*args, **kwargs)
+        finally:
+            self.browse_btn.setEnabled(True)
+
     def _reached(self):
         folder = self._ready()
         if not folder:
@@ -102,7 +130,7 @@ class BackupWindow(QDialog):
         if not folder:
             return
         try:
-            done = run_blocking_in_thread(bf.back_up, self.db_path, folder, self.config.get("backups_dir", "backups"), self.config_path,
+            done = self._work(bf.back_up, self.db_path, folder, self.config.get("backups_dir", "backups"), self.config_path,
                                           parent=self, label="Making the backup and reading it back…")
         except Exception as exc:
             QMessageBox.warning(self, "Backup folder", f"No backup was made: {exc}"); self.refresh(); return
@@ -124,7 +152,7 @@ class BackupWindow(QDialog):
             return
         for n, path in enumerate(paths, 1):
             try:
-                target, _ = run_blocking_in_thread(bf.move_there, path, folder, lambda p: False, parent=self, label=f"Copy {n} of {len(paths)}: packing and comparing…")
+                target, _ = self._work(bf.move_there, path, folder, lambda p: False, parent=self, label=f"Copy {n} of {len(paths)}: packing and comparing…")
                 if to_bin(path):
                     moved += 1
                 else:

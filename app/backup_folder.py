@@ -213,6 +213,48 @@ def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil
     return {"file": str(target), "size": target.stat().st_size, "texts": texts, "left": left, "removed": removed, "kept": len(found) - len(removed)}
 
 
+def one_too_deep(folder):
+    """The folder above, when the program's own Backup folder was chosen instead of the folder it is in; else None."""
+    folder = Path(folder); above = folder.parent
+    ours = (above / SETTINGS).is_dir() or (above / TEXTS).is_dir() or bool(backups(above))
+    return above if folder.name.casefold() == BACKUP.casefold() and ours and above != folder else None
+
+
+def made_inside(folder):
+    """What the program made in its folders inside that wrongly chosen folder."""
+    return [p for part in (BACKUP, SETTINGS, TEXTS) for p in sorted((Path(folder) / part).rglob("*")) if p.is_file()]
+
+
+def _is_ours(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read(len(TEXT_MARK)) == TEXT_MARK
+
+
+def move_up(folder):
+    """Those files go to the same place one folder up. Nothing is overwritten: a text that is there already in the same words goes, another file stays.
+    -> [what stayed]"""
+    folder, left = Path(folder), []
+    for p in made_inside(folder):
+        target = folder.parent / p.relative_to(folder)
+        if target.exists():
+            if target.stat().st_size == p.stat().st_size and target.read_bytes() == p.read_bytes():
+                p.unlink()   # the same file twice
+            elif p.relative_to(folder).parts[0] == TEXTS and _is_ours(p) and _is_ours(target):   # two of the program's own texts of one session: the newest
+                if p.stat().st_mtime > target.stat().st_mtime:
+                    p.replace(target)
+                else:
+                    p.unlink()
+            else:
+                left.append(str(p.relative_to(folder)))
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True); p.rename(target)
+    for part in (BACKUP, SETTINGS, TEXTS):   # the folders that are empty now
+        for d in sorted((folder / part).rglob("*"), reverse=True) + [folder / part]:
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+    return left
+
+
 def copies_here(backups_dir):
     """The database copies on this PC, newest first: [(path, size, time)]."""
     out = [(p, p.stat().st_size, p.stat().st_mtime) for p in Path(backups_dir).glob("localsessionkeeper_*.sqlite3")]

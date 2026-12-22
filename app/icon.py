@@ -24,7 +24,32 @@ def set_app_id():
         return False
 
 
-def _draw(size):
+# v2.92: every working window has its own d20 (colours, sign in the middle), so they are told apart on the taskbar and with Alt+Tab
+RED = ("#c0392b", "#6c1a2e")
+KINDS = {"TranscriptEditor": (("#2f81f7", "#0b3a82"), "T"), "RollFinderDialog": (("#2da44e", "#0d4a22"), "20"), "PossibleRollsDialog": (("#2da44e", "#0d4a22"), "?"),
+         "NameReviewDialog": (("#bf8700", "#5c3d00"), "Aa"), "PointsDialog": (("#8250df", "#3b1a78"), "!"), "RecapDialog": (("#8250df", "#3b1a78"), "R"),
+         "QuotesDialog": (("#d4498b", "#6b1740"), "\u201d"), "PeopleWindow": (("#1b8a8f", "#0a4346"), "P"), "TranscriptSearchDialog": (("#6e7781", "#2b3137"), "S"),
+         "BackupWindow": (("#6e7781", "#2b3137"), "B")}
+
+
+def window_icon(name):
+    """The icon of a working window, by its class; None for the program's own red one."""
+    if name not in KINDS:
+        return None
+    from PySide6.QtGui import QIcon, QPixmap
+    if name not in _made:
+        colours, sign = KINDS[name]
+        icon = QIcon()
+        for size in (16, 24, 32, 48, 64, 256):
+            icon.addPixmap(QPixmap.fromImage(_draw(size, colours, sign)))
+        _made[name] = icon
+    return _made[name]
+
+
+_made = {}
+
+
+def _draw(size, colours=RED, sign="20"):
     """A d20 seen face-on: a hexagon with the middle triangle and '20'. -> QImage (needs a QGuiApplication)."""
     from PySide6.QtCore import QPointF, Qt
     from PySide6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
@@ -35,7 +60,7 @@ def _draw(size):
     c, r = size / 2.0, size * 0.47
     hexa = [QPointF(c + r * math.sin(math.radians(60 * k)), c - r * math.cos(math.radians(60 * k))) for k in range(6)]
     g = QLinearGradient(0, 0, size, size)
-    g.setColorAt(0, QColor("#c0392b")); g.setColorAt(1, QColor("#6c1a2e"))
+    g.setColorAt(0, QColor(colours[0])); g.setColorAt(1, QColor(colours[1]))
     p.setBrush(QBrush(g)); p.setPen(QPen(QColor("#2b0a12"), max(1.0, size / 40)))
     p.drawPolygon(QPolygonF(hexa))
     ri = r * 0.62   # the middle face: a triangle pointing up
@@ -50,7 +75,7 @@ def _draw(size):
         f = QFont("Segoe UI", 1, QFont.Bold); f.setPixelSize(int(size * 0.26)); p.setFont(f)
         p.setPen(QColor("white"))
         from PySide6.QtCore import QRectF
-        p.drawText(QRectF(c - ri, c - ri * 0.25, ri * 2, ri * 0.9), Qt.AlignCenter, "20")
+        p.drawText(QRectF(c - ri, c - ri * 0.25, ri * 2, ri * 0.9), Qt.AlignCenter, sign)
     p.end()
     return img
 

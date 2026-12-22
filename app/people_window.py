@@ -1,4 +1,5 @@
-"""v2.89: Campaign → People…: one row per person of the campaign (people.py), and the list the editor offers in a speaker's Player cell."""
+"""v2.89: Campaign → Player Assignment… (called People until v2.92): who plays whom in this campaign (people.py), with the character sheet, the sessions
+played and the voice learned; and the list the editor offers in a speaker's Player cell."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
                                QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout)
@@ -36,13 +37,13 @@ class PersonDelegate(QStyledItemDelegate):
 
 
 class PeopleWindow(QDialog):
-    notice_name = "People"
+    notice_name = "Player Assignment"
 
     def __init__(self, db, campaign_id, campaign_name="", parent=None):
         super().__init__(parent)
         self.db, self.campaign_id = db, campaign_id
-        self.setWindowTitle(f"People · {campaign_name}" if campaign_name else "People")
-        from .window_state import fit_screen; fit_screen(self, 1240, 560)
+        self.setWindowTitle(f"Player Assignment · {campaign_name}" if campaign_name else "Player Assignment")
+        from .window_state import fit_screen; fit_screen(self, 1240, 700)
         layout = QVBoxLayout(self)
         about = QLabel("Everybody at the table of this campaign, put together from your transcripts and Campaign names. In the editor, a click on a speaker's Player offers "
                        "these people, and role, nicknames and character are filled in with the name. The voices learned belong to the player's name, so use the same name in every campaign.")
@@ -52,7 +53,7 @@ class PeopleWindow(QDialog):
         for c, tip in ((NICK, "How the others call this player, with commas between."), (CHARACTER, "The character they play now. Rolls and stats of this player go to it."),
                        (ALSO, "Short names and nicknames of the character (kept in Campaign names), with commas between."),
                        (EARLIER, "Characters they played before in this campaign, for you to look up."),
-                       (VOICE, "Voice samples learned from Reviewed lines, from all campaigns."), (SHOWN, "Off: this person is no longer offered in the editor. Nothing is removed.")):
+                       (VOICE, "From how many transcripts this voice was learned. The program compares a new recording with it to name the speakers; select a player to read more below."), (SHOWN, "Off: this person is no longer offered in the editor. Nothing is removed.")):
             self.table.horizontalHeaderItem(c).setToolTip(tip)
         head = self.table.horizontalHeader(); head.setMinimumSectionSize(60)
         for c in range(9):
@@ -64,6 +65,15 @@ class PeopleWindow(QDialog):
         layout.addWidget(self.table, 1)
         self.known = [str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id)]
         self.characters = sorted({str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id) if str(e["category"] or "") == "Character"}, key=str.casefold)
+        # v2.92: what belongs to the selected player
+        self.about = QLabel(); self.about.setTextFormat(Qt.RichText); self.about.setWordWrap(True); self.about.setAlignment(Qt.AlignTop | Qt.AlignLeft); self.about.setMinimumHeight(150)
+        self.about.setTextInteractionFlags(Qt.TextSelectableByMouse); layout.addWidget(self.about)
+        row = QHBoxLayout()
+        self.history_btn = QPushButton("Character history…"); self.history_btn.setAutoDefault(False); self.history_btn.clicked.connect(self.character_history)
+        self.history_btn.setToolTip("Every refresh of the characters from D&D Beyond, newest first: level, hit points, spells, items and what changed.")
+        self.sheets_btn = QPushButton("Character sheets…"); self.sheets_btn.setAutoDefault(False); self.sheets_btn.clicked.connect(self.character_sheets)
+        self.sheets_btn.setToolTip("Campaign names and character sheets: link a character with its D&D Beyond sheet, or refresh the sheets.")
+        row.addWidget(self.history_btn); row.addWidget(self.sheets_btn); row.addStretch(); layout.addLayout(row)
         self.note = tone(QLabel(""), "dim"); self.note.setWordWrap(True); layout.addWidget(self.note)
         row = QHBoxLayout()
         self.add_btn = QPushButton("Add person"); self.add_btn.setAutoDefault(False); self.add_btn.clicked.connect(self.add_person)
@@ -71,17 +81,73 @@ class PeopleWindow(QDialog):
         cancel = QPushButton("Cancel"); cancel.setAutoDefault(False); cancel.clicked.connect(self.reject)
         row.addWidget(self.add_btn); row.addStretch(); row.addWidget(self.save_btn); row.addWidget(cancel); layout.addLayout(row)
         self.first = pp.load(db, campaign_id)
+        self.sessions = db.sessions_played(campaign_id); self._read_sheets()
+        self.table.currentCellChanged.connect(lambda *_: self.show_about())
         for p in self.first:
             self._put(p)
+        if self.first:
+            self.table.selectRow(0)
+        self.show_about()
         self.note.setText("Nothing is saved until you press Save. A character that is not in Campaign names yet can be typed too; add it there for its other names."
                           if self.first else "Nobody yet: add the people at your table, and they are offered in the editor from the first session on.")
         from .window_state import remember, separate; remember(self); separate(self)
         from .notices import attach; attach(self)
 
+    # ---- v2.92: the selected player
+    def _read_sheets(self):
+        """{character, casefolded: (the summary of the newest refresh, when it was checked, its link)}"""
+        from .ddb_import import character_id_from_url
+        newest, self.sheets = {}, {}
+        for snap in self.db.character_snapshots(self.campaign_id):   # newest first
+            newest.setdefault(str(snap["ddb_id"]), snap)
+        for e in self.db.campaign_dictionary_entries(self.campaign_id):
+            try:
+                snap = newest.get(character_id_from_url(e["source_url"]))
+            except ValueError:
+                snap = None
+            if e["source_url"]:
+                self.sheets[str(e["canonical_name"]).casefold()] = (snap["summary"] if snap else {}, str(snap["last_checked"] if snap else "")[:10], e["source_url"])
+
+    def show_about(self):
+        import html
+        from .session_list import format_day
+        r = self.table.currentRow()
+        if r < 0 or not self.table.item(r, PLAYER) or not self.table.item(r, PLAYER).text().strip():
+            self.about.setText("<i>Select a player to see their character sheet, the sessions they played and their voice.</i>"); return
+        name, who = self.table.item(r, PLAYER).text().strip(), self.table.cellWidget(r, CHARACTER).currentText().strip()
+        p = next((x for x in self.first if x["player"].casefold() == name.casefold()), None)
+        safe, out = html.escape, [f"<b>{html.escape(name)}</b>"]
+        if who and self.table.cellWidget(r, ROLE).currentText() in pp.PLAYS:
+            sheet = self.sheets.get(who.casefold())
+            line = pp.sheet_line(sheet[0]) if sheet else ""
+            out.append(f"<b>Plays {safe(who)}:</b> " + (safe(line) + (f" · D&amp;D Beyond sheet of {format_day(sheet[1])}" if sheet[1] else "") if line else
+                       "the D&amp;D Beyond sheet is linked but was not read yet: Character sheets… → refresh." if sheet else
+                       "no D&amp;D Beyond sheet is linked yet: Character sheets… → import it with its link."))
+        for x in pp.played(self.sessions, name):
+            days = [d for _t, d in x["sessions"] if d]
+            out.append(f"<b>{safe(x['character'] or 'No character set')}</b> in {len(x['sessions'])} session(s)" + (f", {format_day(days[0])} to {format_day(days[-1])}" if len(days) > 1 else f", {format_day(days[0])}" if days else "") +
+                       ": " + safe(", ".join(t for t, _d in x["sessions"][:14])) + (" …" if len(x["sessions"]) > 14 else ""))
+        if p and p["voices"]:
+            n = p.get("voice_runs") or p["voices"]
+            out.append(f"<b>Voice:</b> learned from {n} transcript(s), {p['seconds'] / 60:.0f} minutes of Reviewed speech" + (f", though {safe(name)} is in {p['sessions']}" if p["sessions"] > n else "") +
+                       ". Each transcript adds one sample when you tick this player's lines Reviewed there and close the editor; the newest 8 are kept. A few from different evenings make the speaker names in a new recording surer.")
+        else:
+            out.append("<b>Voice:</b> not learned yet. Tick some of this player's lines Reviewed in a transcript and close the editor.")
+        self.about.setText("<br>".join(out))
+
+    def character_history(self):
+        from .character_history_dialog import CharacterHistoryDialog
+        CharacterHistoryDialog(self.db, self.campaign_id, self).exec()
+
+    def character_sheets(self):
+        from .campaign_dictionary import CampaignDictionaryDialog
+        CampaignDictionaryDialog(self.db, self.campaign_id, self).exec()
+        self._read_sheets(); self.show_about()
+
     def _put(self, p):
         r = self.table.rowCount(); self.table.insertRow(r)
         for c, text in ((PLAYER, p["player"]), (NICK, p["nicknames"]), (ALSO, p["also"]), (EARLIER, p["other_characters"]),
-                        (VOICE, f"{p['voices']} samples" if p["voices"] else "not yet"), (SESSIONS, str(p["sessions"] or ""))):
+                        (VOICE, f"{p.get('voice_runs') or p['voices']} transcript(s)" if p["voices"] else "not yet"), (SESSIONS, str(p["sessions"] or ""))):
             item = QTableWidgetItem(text)
             if c in (VOICE, SESSIONS) or (c == PLAYER and text):   # a name is what voices and transcripts go by: it is not renamed here
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
@@ -91,6 +157,7 @@ class PeopleWindow(QDialog):
         role.currentTextChanged.connect(lambda t, w=who: w.setEnabled(t in pp.PLAYS)); who.setEnabled(role.currentText() in pp.PLAYS)
         also = {str(e["canonical_name"]).casefold(): str(e["also_known_as"] or "") for e in self.db.campaign_dictionary_entries(self.campaign_id)}
         who.currentTextChanged.connect(lambda t, item=self.table.item(r, ALSO): item.setText(also.get(t.strip().casefold(), "")))   # each character has its own
+        who.currentTextChanged.connect(lambda *_: self.show_about()); role.currentTextChanged.connect(lambda *_: self.show_about())
         show = QCheckBox(); show.setChecked(not p["hidden"]); self.table.setCellWidget(r, SHOWN, show)
         return r
 
@@ -118,10 +185,10 @@ class PeopleWindow(QDialog):
         known = {c.casefold() for c in self.known}
         lost = [f"{p['character']}: {p['also']}" for p in people if p["also"] and p["character"] and p["character"].casefold() not in known]
         if wrong:
-            QMessageBox.information(self, "People", "Please put this right first:\n\n" + "\n".join(wrong)); return
+            QMessageBox.information(self, "Player Assignment", "Please put this right first:\n\n" + "\n".join(wrong)); return
         self.db.save_people(self.campaign_id, people)
         if lost:
-            QMessageBox.information(self, "People", "Saved. Only these other names could not be kept, because the character is not in Campaign names yet:\n\n" + "\n".join(lost) +
+            QMessageBox.information(self, "Player Assignment", "Saved. Only these other names could not be kept, because the character is not in Campaign names yet:\n\n" + "\n".join(lost) +
                                     "\n\nAdd the character there first, then fill them in again.")
         result("People saved", f"{len(people)} people", f"{sum(bool(p['character']) for p in people)} with a character")
         self.accept()

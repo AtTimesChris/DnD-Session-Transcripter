@@ -22,3 +22,19 @@ class ElidedLabel(QLabel):
         self.style().drawPrimitive(QStyle.PE_Widget, option, painter, self)
         self.style().drawItemText(painter, self.contentsRect(), int(self.alignment()), self.palette(), self.isEnabled(),
                                   self.shown_text(), self.foregroundRole())
+
+
+class SoundNote(ElidedLabel):
+    """v2.92: what the player says, shown only when it is worth a look (no sound, a missing file, something being prepared): "ready", "listening" and
+    "playing" can be heard, and took a row under the lines."""
+    CALM = ("Listening", "Audio ready", "Playing", "Seeking", "Paused")
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent=parent); self.setText(text)
+
+    def setText(self, text):
+        super().setText(text); self.setVisible(bool(text) and not str(text).startswith(self.CALM))
+
+    def sizeHint(self):
+        hint = super().sizeHint(); hint.setWidth(self.fontMetrics().horizontalAdvance(self.text()) + 12)
+        return hint

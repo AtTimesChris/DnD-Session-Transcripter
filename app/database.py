@@ -1630,9 +1630,25 @@ class Database:
                 out.append((rec, mapping))
         return out
 
+    def sessions_played(self, campaign_id):
+        """[(session title, day or "", speaker map)] of the newest transcript of every session, in the order played (v2.92)."""
+        from .session_list import parse_day, shown_title
+        out = []
+        for rec in self.recordings(campaign_id):
+            run = self.conn.execute("SELECT speaker_map_json FROM transcript_runs WHERE recording_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (rec["id"],)).fetchone()
+            try:
+                mapping = json.loads(run[0] or "{}") if run else {}
+            except ValueError:
+                mapping = {}
+            keys = rec.keys()
+            title = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
+            day = parse_day((rec["played_on"] if "played_on" in keys else "") or "") or ""
+            out.append((title, str(day or ""), mapping if isinstance(mapping, dict) else {}))
+        return sorted(out, key=lambda x: (x[1] or "9999", x[0].casefold()))
+
     def voice_counts(self, campaign_id, every_campaign=True):
-        """[(person, role, voice samples, seconds)] of the voices learned (from every campaign: voices are shared by name)."""
-        return [tuple(r) for r in self.conn.execute("SELECT person, role, COUNT(*), SUM(seconds) FROM speaker_voiceprints WHERE campaign_id=? OR ? "
+        """[(person, role, voice samples, seconds, transcripts)] of the voices learned (from every campaign: voices are shared by name)."""
+        return [tuple(r) for r in self.conn.execute("SELECT person, role, COUNT(*), SUM(seconds), COUNT(DISTINCT run_id) FROM speaker_voiceprints WHERE campaign_id=? OR ? "
                                                     "GROUP BY person, role", (campaign_id, 1 if every_campaign else 0))]
 
     def save_people(self, campaign_id, people):

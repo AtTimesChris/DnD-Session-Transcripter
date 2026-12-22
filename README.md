@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.91.1
+# Local SessionKeeper — v2.92
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,16 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.91.1 (current)
+## v2.92 (current)
+
+- **Player Assignment** (main window; called People until now): select a player to see the character's D&D Beyond sheet in one line, which character they played in which sessions, and from how many
+  transcripts their voice was learned and what that means. Character history and Character sheets open from there.
+- **Editor:** one **Save & close** at the end of the row above the lines. Close did the same, because every change is saved as you go. The row under the lines is gone.
+- **Every working window has its own d20 icon** (blue T editor, green 20 roll finder, gold Aa Correct names, purple What happened, teal Player Assignment, …) for the taskbar and Alt+Tab.
+- **Backup folder:** choosing the program's own `Backup` folder instead of the one above it is noticed; on your yes the files go up to where they belong. One job at a time.
+- **The first start of a new version** says that it is making a copy of the database (6 seconds with nothing on the screen until now).
+
+## v2.91.1
 
 Faults in the new parts of v2.88 to v2.91, found by two reviewers before you had started them:
 - **People:** saving the list unchanged emptied the character of somebody who is mostly the DM but also plays. Typing a new name that begins like a known one ("Sam" with Samuel in the list) took the known

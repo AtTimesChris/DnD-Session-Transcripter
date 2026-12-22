@@ -48,8 +48,8 @@ def load(db, campaign_id):
         person(row["player"])
     also = {str(e["canonical_name"]).casefold(): str(e["also_known_as"] or "") for e in db.campaign_dictionary_entries(campaign_id)}
     voices = {}
-    for who, _role, n, seconds in db.voice_counts(campaign_id):
-        k = str(who or "").strip().casefold(); a, b = voices.get(k, (0, 0.0)); voices[k] = (a + int(n or 0), b + float(seconds or 0))
+    for who, _role, n, seconds, runs in db.voice_counts(campaign_id):
+        k = str(who or "").strip().casefold(); a, b, c = voices.get(k, (0, 0.0, 0)); voices[k] = (a + int(n or 0), b + float(seconds or 0), c + int(runs or 0))
     for key, p in people.items():
         roles, nick, chars, recs = p.pop("_roles"), p.pop("_nick"), p.pop("_chars"), p.pop("_recs")
         p["role"] = max(roles, key=roles.get) if roles else "Player"
@@ -57,7 +57,7 @@ def load(db, campaign_id):
         p["character"] = (plays.get(key) or ("", ""))[1] or ""
         if not p["character"] and chars and p["role"] in PLAYS:
             p["character"] = max(chars, key=chars.count)
-        p["sessions"] = len(recs); p["voices"], p["seconds"] = voices.get(key, (0, 0.0))
+        p["sessions"] = len(recs); p["voices"], p["seconds"], p["voice_runs"] = voices.get(key, (0, 0.0, 0))
         if key in saved:
             row = saved[key]
             p.update(player=row["player"], role=row["role"], nicknames=row["nicknames"], other_characters=row["other_characters"], hidden=bool(row["hidden"]), kept=True)
@@ -127,3 +127,32 @@ def problems(people):
                 out.append(f"{p['character']} is played by both {chars[c]} and {p['player']}.")
             chars[c] = p["player"]
     return out
+
+
+def played(sessions, player):
+    """Which character this player had in which sessions: [{"character", "sessions": [(title, day)]}] in the order they were first played.
+    sessions: database.sessions_played. A character written two ways in one line ("Thal", "Thalia Reed") counts as one when one begins like the other."""
+    out = []
+    for title, day, mapping in sessions:
+        names = [str(m.get("character") or "").strip() for sid, m in mapping.items() if not str(sid).startswith("_") and isinstance(m, dict)
+                 and str(m.get("player") or "").strip().casefold() == str(player).strip().casefold()]
+        if not names:
+            continue
+        name = next((n for n in names if n), "")
+        same = next((x for x in out if x["character"].casefold()[:4] == name.casefold()[:4] and bool(name) == bool(x["character"])), None)
+        if same is None:
+            out.append({"character": name, "sessions": [(title, day)]})
+        else:
+            same["character"] = max(same["character"], name, key=len); same["sessions"].append((title, day))
+    return out
+
+
+def sheet_line(summary):
+    """A character sheet in one line: "Rogue 3, Halfling · 22 hit points · AC about 16 · passive Perception 13"."""
+    s = summary or {}
+    what = ", ".join(str(x) for x in (s.get("classes"), s.get("race")) if x)
+    passive = s.get("passive") if isinstance(s.get("passive"), dict) else {}
+    seen = next((v for k, v in passive.items() if "perc" in str(k).casefold()), None)
+    parts = [what, f"{s['hp_max']} hit points" if s.get("hp_max") else "", f"AC about {s['ac_estimate']}" if s.get("ac_estimate") else "",
+             f"passive Perception {seen}" if seen else "", f"{len(s['spells'])} spells" if s.get("spells") else ""]
+    return " · ".join(p for p in parts if p)

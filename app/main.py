@@ -55,8 +55,13 @@ def main():
     note = ""
     try:   # v2.82 (N153): before this version can change any table
         from .run_checks import copy_before_new_version
-        kept, note = copy_before_new_version(db_path, config.get("backups_dir", "backups"), APP_VERSION,
-                                             f"{config['data_dir']}/last_version.txt")
+        from .background import run_blocking_in_thread   # v2.92: it took 6 seconds with nothing on the screen; the note comes after 0.3 s
+        app.setQuitOnLastWindowClosed(False)
+        try:
+            kept, note = run_blocking_in_thread(copy_before_new_version, db_path, config.get("backups_dir", "backups"), APP_VERSION, f"{config['data_dir']}/last_version.txt",
+                                                label=f"First start of v{APP_VERSION}: keeping a copy of the database first. This takes a few seconds…")
+        finally:
+            app.setQuitOnLastWindowClosed(True)
         if kept:
             logger.info("Database copy kept before v%s: %s", APP_VERSION, kept)
         elif note:

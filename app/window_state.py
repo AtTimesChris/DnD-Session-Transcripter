@@ -110,6 +110,13 @@ def separate(window):
     Call before the window is first shown (the link is made when it is shown, and stays dropped afterwards). Each such
     window then has its own button on the taskbar. Modal pop-ups are left alone: they should stay in front."""
     try:
+        from .icon import window_icon
+        own = window_icon(type(window).__name__)   # v2.92
+        if own is not None:
+            window.setWindowIcon(own)
+    except Exception:
+        pass
+    try:
         window.winId()   # makes the native window, so it has a handle to change
         handle = window.windowHandle()
         if handle is not None:

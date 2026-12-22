@@ -16,7 +16,7 @@ from .media import LISTEN_OPTIONS, listening_cache_path, listening_command
 from .name_review import NameIndex, lowercase_vocabulary, apply_to_text
 from .people import with_people
 from .theme import tone   # v2.46.1: shared colours
-from .elided_label import ElidedLabel
+from .elided_label import ElidedLabel, SoundNote
 
 EDITOR_LAYOUT=284   # v2.83, v2.84: raised when the window is laid out anew; sizes saved under another number are not used
 
@@ -588,7 +588,7 @@ class TranscriptEditor(QDialog):
         self.pause_btn=QPushButton("Ⅱ Pause")
         self.rewind_btn=QPushButton("↶ 1 second")
         self.stop_btn=QPushButton("■ Stop")
-        self.playback_label=ElidedLabel("Audio ready" if self.audio_path else "Recording path unavailable")
+        self.playback_label=SoundNote("Audio ready" if self.audio_path else "Recording path unavailable")
         self.volume_slider=QSlider(Qt.Horizontal); self.volume_slider.setRange(0,100); self.volume_slider.setValue(100); self.volume_slider.setMinimumWidth(120)
         self.volume_label=QLabel("100%"); self.volume_label.setMinimumWidth(36)
         self.boost_combo=QComboBox()
@@ -843,7 +843,7 @@ class TranscriptEditor(QDialog):
         # v2.83: the bar, the reviewed speech per person and the voice guesses share one line (they took three); its height is
         # kept, so the list does not jump when the guesses come and go
         self.review_bar.setFixedWidth(330)
-        review_row=QHBoxLayout(); review_row.setSpacing(12); review_row.addWidget(self.review_bar); review_row.addWidget(self.coverage_label,1)
+        self.review_row=review_row=QHBoxLayout(); review_row.setSpacing(12); review_row.addWidget(self.review_bar); review_row.addWidget(self.coverage_label,1)
         self.ear_box=QCheckBox("⌨ Keys follow the sound"); self.ear_box.setFocusPolicy(Qt.ClickFocus)   # v2.83
         self.ear_box.setToolTip("On: the review keys (Ctrl+Enter, Alt+0 … 9, Alt+Q / W, Ctrl+Shift+Enter, Ctrl+B, Ctrl+Shift+Q) act on the line you hear, "
                                 "not on the line you clicked. That line has ⌨ on orange in front of it, and its number is shown here. A key pressed up to half a second after a "
@@ -1009,17 +1009,18 @@ class TranscriptEditor(QDialog):
         self._mapping_refresh_timer.timeout.connect(self._flush_mapping_refresh)
         self.mapping_table.itemChanged.connect(self._mapping_item_changed)
         self.mapping_table.itemChanged.connect(self._schedule_draft_save)
-        buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Close); buttons.button(QDialogButtonBox.Save).setText("Save && close"); buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); 
-        buttons.setSizePolicy(_Policy.Maximum,_Policy.Preferred)
         keys=tone(QLabel("F1: keys"),"dim"); keys.setToolTip("F1 lists the keyboard shortcuts. Edit words, times and speakers; the recording and Whisper's own output never change.")
         self.bottom_row=FlowLayout(spacing=6)   # wraps when the window is narrow, like the rows at the top
         # v2.89: three titled segments; the title is the menu with the rarer commands
         a=self.action_btns
         for title,widgets in ((self.lines_btn,a[0:4]),(self.speakers_btn,(self.panel_btn,*a[4:6])),(self.transcript_btn,a[6:9])):
             self.bottom_row.addWidget(segment(title,widgets))
-        tail=QWidget(); end=QHBoxLayout(tail); end.setContentsMargins(4,0,0,0); end.setSpacing(6)   # one piece: Save & close stays at the right
-        for w in (self.playback_label,keys,buttons): end.addWidget(w,1 if w is self.playback_label else 0)
-        self.bottom_row.addWidget(tail,1)
+        # v2.92: one button instead of Save & close and Close (every change is saved as you go, so both did the same), at the end of the row above the
+        # lines; the row it needed under the lines is gone
+        self.close_btn=QPushButton("Save && close"); self.close_btn.setAutoDefault(False); self.close_btn.clicked.connect(self.accept)
+        self.close_btn.setToolTip("Closes this window. Every change is saved as you make it, so closing it any other way (the X, Esc) saves as well.")
+        for w in (keys,self.close_btn): self.review_row.addWidget(w)
+        self.bottom_row.addWidget(self.playback_label)   # only there while it has something to say
         from .readings_panel import ReadingsPanel   # v2.90
         self.readings=ReadingsPanel(self); root.addWidget(self.readings)
         root.addLayout(self.bottom_row)

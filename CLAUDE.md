@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.90)
+# CLAUDE.md (current: v2.91)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 

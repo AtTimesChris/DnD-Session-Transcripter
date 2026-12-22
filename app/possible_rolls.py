@@ -3,6 +3,7 @@ attack or a turn hand-off, ranked by how much they look like a roll. Qt-free; te
 
 Nothing is added by itself: the roll finder lists them (greyed) for you to accept into Add roll or dismiss."""
 import re
+from bisect import bisect_left
 from collections import defaultdict
 
 from .roll_finder import _ANY_NUMBER, _DECLARE, _MEASURE, _NUM, check_label, detect_check, number
@@ -13,6 +14,16 @@ _NUMBER_WORD = re.compile(rf"(?<![\w.])(?P<n>\d{{1,2}}|{_NUM})(?!\w|\.\d)", re.I
 _NOT_A_ROLL = re.compile(r"\b(?:feet|foot|ft|gold|gp|silver|copper|hours?|minutes?|seconds?|days?|weeks?|years?|miles?|"
                          r"o'?clock|percent|people|times|pounds?|quid|dollars?|session|episode|level)\b", re.I)
 WINDOW = 30.0     # seconds after the trigger
+# v2.91: a short line that is nothing but a number, the way a roll is said ("That's a ten.", "That one is a... 15.", "Takes me to 25.",
+# "I did 9."), with talk of rolls around it. A number alone ("Four.") is not enough: 6 of 7 of those were no rolls. Also the DM's own, which no ask comes before.
+_SAID_AS_A_ROLL = re.compile(rf"""^\W*(?:(?:so|oh|and|yeah|yep|yes|okay|ok|well|um|uh|er|now|then|for|plus|with|just|only|actually|no)\b[\s,.…-]*)*
+    (?:(?:that(?:'?s|\ is|\ was|\ one\ is|\ one'?s|\ one\ was|\ will\ be|'?ll\ be)|it'?s|it\ is|this\ is|this\ one\ is|i\ (?:did|do|got|get|rolled|have|make|made)(?:\ (?:that|it))?|
+       (?:that\ )?(?:takes?|brings?|puts?)\ (?:me|us|it|him|her|that)\ (?:up\ )?to|(?:my|the|your|his|her)\ rol[le]\ is|(?:you|he|she|they)\ (?:get|gets|got|rolled|did|do|does|takes?))\s*
+       (?:an?|only|just)?[\s.…,-]*)
+    (?:natural\ |nat\ )?(?P<n>\d{{1,2}}|{_NUM})(?:\s+(?:to\ hit|damage|points?(?:\ of\ damage)?|total|in\ total|hp))?[\s.!?…]*$""", re.I | re.X)
+_ROLL_TALK = re.compile(r"\b(?:roll(?:s|ed|ing)?|(?:dis)?advantage|to hit|hits?|miss(?:es|ed)?|damage|attack(?:s|ing)?|initiative|saves?|saving|check|swings?|d ?(?:4|6|8|10|12|20|100)|"
+                        r"\d ?d ?\d+|nat(?:ural)?|plus (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)|modifier|crit|dice|die)\b", re.I)
+TALK_BEFORE, TALK_AFTER = 60.0, 15.0
 TOO_LONG = 14     # words: a long line with a number in it is usually talk
 
 
@@ -170,6 +181,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         if why:
             triggers.append((float(s.get("start") or 0), why, str(s.get("text") or "")))
     ti = 0
+    talk = [float(s.get("start") or 0) for s in segs if _ROLL_TALK.search(str(s.get("text") or ""))]
     for i, s in enumerate(segs):
         t = float(s.get("start") or 0)
         if round(t, 1) in taken:
@@ -178,7 +190,12 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         if not _ANY_NUMBER.search(text):
             continue
         asked = asked_back(text)
-        if s.get("speaker_id") in dm and asked is None:
+        plain = _SAID_AS_A_ROLL.match(text) if asked is None and not _NOT_A_ROLL.search(text) else None   # v2.91
+        plain = number(plain.group("n")) if plain else None
+        if plain is not None and not (3 <= plain <= 45 and any(abs(x - t) > 0.05 and -TALK_AFTER <= t - x <= TALK_BEFORE for x in talk[max(0, bisect_left(talk, t - TALK_BEFORE)):])
+                                      and not any(abs(a - t) <= 10 for a in taken_near[plain])):
+            plain = None
+        if s.get("speaker_id") in dm and asked is None and plain is None:
             continue
         if asked is not None and any(abs(a - t) <= 15 for a in taken_near[asked]):
             continue   # the number itself is a row already
@@ -190,7 +207,9 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         near = [(t - a, why, said) for a, why, said in triggers[ti:] if 0 <= t - a <= window]
         told = in_points(points, t, n) if n >= 3 else ""
         back = n >= 5 and len(text.split()) <= 6 and said_back(segs, i, n, dm)
-        if not near and not told and not back and asked is None:
+        if s.get("speaker_id") in dm and plain is not None:
+            near = []   # the DM's own number: what a player asked or declared before it does not say what it is
+        if not near and not told and not back and asked is None and plain is None:
             continue
         gap, why, said = min(near) if near else (window, "", "")
         key = key_of(s)
@@ -202,6 +221,8 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
             continue
         score = 3.0 - gap / window
         score -= 2.0 if asked is not None else 0.0   # v2.84: below a number the roller said
+        said_plainly = plain is not None and not near and not told and not back
+        score += 2.0 if plain is not None else 0.0   # v2.91: 3 of 3 of these were rolls where every roll is known, against 16 of 75 of the others
         score += {"ask": 1.5, "attack": 1.0, "turn": 0.5, "": 0.0}[why]
         score += (3.0 if told else 0.0) + (2.0 if back else 0.0)   # v2.83
         score += 1.0 if words <= 4 else (0.5 if words <= 8 else 0.0)
@@ -211,6 +232,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
                     "speaker_id": s.get("speaker_id") or "", "text": text, "number": n, "score": round(score, 2),
                     "why": "; ".join(x for x in ("What happened: " + told if told else "", "the DM says it back" if back else "",
                                                  "asked back by someone else: set Who" if asked is not None else "",
+                                                 "said the way a roll is said, with talk of rolls around it" if said_plainly else "",
                                                  {"ask": "after an ask for a roll", "attack": "after a declared attack",
                                                   "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)" if why else "") if x),
                     "reviewed": bool(s.get("speaker_confirmed")), "probably": (told_kind(told, n) if told else "") or probably(why, said, text),

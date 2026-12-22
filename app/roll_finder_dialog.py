@@ -2690,7 +2690,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             rolls = [(x["start"], (x.get("result") or {}).get(k)) for x in getattr(self, "all_rows", []) if x["type"] == "roll" for k in ("total", "die")]
             rolls += [(c["start"], c["number"]) for c in out]   # v2.88: already offered from the text
             heard = candidates(self.ctx.heard_numbers(), getattr(self, "segments", []), dismissed, rolls)
-        logged = self._from_the_log(dismissed, taken)
+        logged = self._from_the_log(dismissed)
         gone = {c["edit_id"] for c in logged}   # one row per line: the log says most
         rest, heard = [c for c in rest if c.get("edit_id") not in gone], [c for c in heard if c.get("edit_id") not in gone]
         first = [c for c in rest if c.get("told") or c.get("back")]   # v2.83: What happened tells of it, or the DM says it back
@@ -2716,7 +2716,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         listed = [(float(x["start"]), (x.get("result") or {}).get("total"), (x.get("result") or {}).get("die")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
         return ddb_log.compare(ddb_log.in_session(rolls, where["start"], length), said, listed)
 
-    def _from_the_log(self, dismissed, taken):
+    def _from_the_log(self, dismissed):
         from . import ddb_log
         from .manual_roll import type_names
         try:
@@ -2778,6 +2778,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             who = who or self.ctx.who(cand["speaker_id"])
         who = cand.get("who") or who   # v2.88: the D&D Beyond log knows whose roll it was
         guess = {k: v for k, v in (("check", cand.get("probably")), ("total", cand.get("number")), ("who", who)) if v}
+        if cand.get("ddb"):
+            guess["log_key"] = cand["key"]   # v2.91.1: once saved, that roll of the log is not offered again (_save_roll)
         if cand.get("unsaid"):
             from .unsaid_healing import note_for
             guess.update(estimated=True, target=guess.get("who", ""), used=cand.get("item", ""),
@@ -3352,6 +3354,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         """v2.84: the whole save is one step for Ctrl+Z (an edited roll goes back to what it was)."""
         with self._one_step("the roll you " + ("edited" if key or editing_found else "added")):
             saved = self._save_roll_now(a, seg, key, existing, found, custom, editing_found, opened)
+            if saved and (existing or {}).get("log_key"):
+                self._set_choice(existing["log_key"], "possible_dismissed", "1")   # in the same step: Ctrl+Z offers it again
         if saved:
             self._read_back(a, *saved)
 

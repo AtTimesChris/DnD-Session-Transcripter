@@ -81,19 +81,22 @@ def by_name(people):
 
 
 def filled(entry, people, before=None):
-    """A speaker's mapping with what the list knows about that player: role, nicknames and character, only where nothing was set or where
-    it still is what came from the person before (before)."""
+    """A speaker's mapping with what the list knows about that player: role, nicknames and character, only where nothing was set, or where it belongs to
+    the person who was there before (before)."""
     p = by_name(people).get(str(entry.get("player") or "").strip().casefold())
-    if p is None:
-        return entry
     out, before = dict(entry), before or {}
     was = lambda field: str(entry.get(field) or "").strip()
+    another = bool(before) and str(entry.get("player") or "").strip().casefold() != before["player"].casefold()
+    if p is None:
+        if another:   # somebody not in the list, or nobody: the nickname and character were the other person's
+            out["player_nicknames"], out["character"] = "", ""
+        return out
     if p["role"] and (was("role") in ("", "Unknown", "Unmapped") or (before and was("role") == before.get("role"))) and was("role") != p["role"]:
         out["role"], out["include_in_notes"] = p["role"], p["role"] in ("Player", "DM")
-    if not was("player_nicknames") or (before and was("player_nicknames") == before.get("nicknames")):
+    if not was("player_nicknames") or another:
         out["player_nicknames"] = p.get("nicknames") or ""
     character = p.get("character") or "" if p["role"] in PLAYS else ""
-    if not was("character") or (before and was("character") == before.get("character")):
+    if not was("character") or another:
         out["character"] = character
     return out
 

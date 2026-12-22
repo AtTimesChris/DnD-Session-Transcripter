@@ -219,8 +219,8 @@ class TranscriptEditor(QDialog):
         from .people import load as load_people   # v2.89: the campaign's people (main window: People...)
         self._people=load_people(name_db,campaign_id); self._from_person={}
         self.segments=[]
-        for seg in self.original_segments:
-            item=copy.deepcopy(seg); item.setdefault('_edit_id',str(uuid.uuid4())); item.setdefault('confirmed_voice_sample',False); self.segments.append(item)
+        for n,seg in enumerate(self.original_segments):   # v2.91.1: a transcript never edited has no ids saved: the same ones at every opening, so what is kept by id is found again
+            item=copy.deepcopy(seg); item.setdefault('_edit_id',str(uuid.uuid5(uuid.NAMESPACE_OID,f"{run['id']}|{n}|{seg.get('start')}"))); item.setdefault('confirmed_voice_sample',False); self.segments.append(item)
         self._build()
         self._undo_timer=QTimer(self); self._undo_timer.setSingleShot(True); self._undo_timer.setInterval(700); self._undo_timer.timeout.connect(self._undo_capture)
         self._undo_reset()
@@ -821,7 +821,7 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+Return",lambda: self._on_heard_line(self.review_and_next)),("Ctrl+Enter",lambda: self._on_heard_line(self.review_and_next)),("F1",self.show_shortcuts),
                         # v2.85 (N71): the next line whose words are most likely wrong
                         ("Alt+J",self.next_to_check),("Alt+Return",self.review_and_check_next),("Alt+Enter",self.review_and_check_next),
-                        *((f"Ctrl+{n}",lambda n=n: self._on_heard_line(lambda: self.readings.apply(n-1))) for n in (1,2,3)),   # v2.90: another reading of the line
+                        *((f"Ctrl+{n}",lambda n=n: self.readings.apply(n-1)) for n in (1,2,3)),   # v2.90: another reading of the selected line, the one they are shown for (also with "Keys follow the sound")
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
                         (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
                         ("Ctrl+G",self.go_to_time_ask),   # v2.65: go to a time
@@ -1557,7 +1557,8 @@ class TranscriptEditor(QDialog):
             QMessageBox.information(self,"Re-transcribe range","A range is still being re-transcribed. Press Stop in its progress window, "
                                     "wait for it to finish, then close the editor.")
             return
-        if hasattr(self,"readings"): self.readings.stop(wait=8)   # v2.90: what it heard is kept
+        if hasattr(self,"readings_btn") and self.readings_btn.isChecked():
+            self.readings_btn.setChecked(False)   # v2.90: what it heard is kept; its thread ends by itself, the window does not wait for it (main.py does at the end)
         try:
             self.flush_autosave()
         except Exception as exc:
@@ -1600,8 +1601,11 @@ class TranscriptEditor(QDialog):
         self.mapping_table.blockSignals(True)
         try:
             self.mapping_table.setRowCount(0)
+            from .people import by_name
+            names=by_name(getattr(self,"_people",()))
             for sid in ids:
                 m=self.speaker_map.get(sid,{}) ; r=self.mapping_table.rowCount(); self.mapping_table.insertRow(r)
+                self._from_person[sid]=names.get(str(m.get('player') or '').strip().casefold())   # v2.91.1: who the nickname and character belong to
                 it=QTableWidgetItem(sid); it.setFlags(it.flags() & ~Qt.ItemIsEditable); colour=speaker_colour(sid, ids); it.setBackground(QColor(colour)); it.setForeground(QColor(contrast_text(colour))); self.mapping_table.setItem(r,0,it)
                 role=QComboBox(); role.addItems(["Unknown","Guest","Background","Player","DM"]); role.setCurrentText(m.get('role','Unknown'))
                 role.currentTextChanged.connect(lambda _value, speaker_id=sid: self._schedule_mapping_refresh(speaker_id, role_changed=True))
@@ -1835,8 +1839,8 @@ class TranscriptEditor(QDialog):
         t=self.mapping_table; names=by_name(self._people); sid=t.item(row,0).text(); role,notes=t.cellWidget(row,1),t.cellWidget(row,5)
         text=lambda c: t.item(row,c).text().strip() if t.item(row,c) else ""
         person=names.get(text(2).casefold())
-        if person is None or role is None: return False
-        if person["player"]!=text(2):   # a nickname, or other capitals: the name itself (this comes back here through itemChanged)
+        if role is None: return False
+        if person is not None and person["player"]!=text(2):   # a nickname, or other capitals: the name itself (this comes back here through itemChanged)
             t.item(row,2).setText(person["player"]); return True
         entry={"role":role.currentText(),"player":text(2),"player_nicknames":text(3),"character":text(4),"include_in_notes":notes.isChecked()}
         out=filled(entry,names,self._from_person.get(sid)); self._from_person[sid]=person

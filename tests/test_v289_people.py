@@ -39,7 +39,7 @@ def test_what_is_saved_is_used_where_it_always_was(db):
     assert {"Robin", "Sams"} <= set(db.campaign_people("c"))
     again = {p["player"]: p for p in pp.load(db, "c")}
     assert again["Sam"]["nicknames"] == "Sammy, Sams" and again["Robin"]["kept"]
-    db.save_people("c", [dict(again["Robin"], hidden=True), dict(again["Sam"], character="")])   # not offered any more; no character now
+    db.save_people("c", [dict(again["Robin"], hidden=True), dict(again["Sam"], character="", clear=True)])   # not offered any more; no character now
     last = {p["player"]: p for p in pp.load(db, "c")}
     assert last["Robin"]["hidden"] and db.player_characters("c")["Robin"] == "Brakk" and last["Sam"]["character"] == ""
     assert json.loads(db.conn.execute("SELECT speaker_map_json FROM transcript_runs").fetchone()[0])["S1"]["character"] == "Thalia"   # transcripts stay as they are

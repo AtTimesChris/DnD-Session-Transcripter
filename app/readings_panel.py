@@ -49,9 +49,14 @@ class ReadingsPanel(QFrame):
         ed = self.ed
         if self.reader is not None:
             return ""
+        from . import local_model
         why = ed._voices_busy()   # no recording, or the graphics card is busy
         if why:
             return why
+        if local_model.running():
+            return "a recap is being written on the graphics card. Try again when it is done"
+        if any(getattr(m, "reads_lines", False) and not m.stopping for m in local_model._UP):
+            return "it is on in another editor. Switch it off there first"
         from .campaign_settings import settings_for
         from .config import load_config
         cfg = settings_for(load_config(), ed.name_db, ed.campaign_id)
@@ -60,7 +65,12 @@ class ReadingsPanel(QFrame):
         self.readings()
         self.reader = self._make(ed.run["recording_id"], ed.audio_path, cfg.get("recordings_dir", "recordings"), cfg.get("whisper_model", "large-v3"), "cuda",
                                  cfg.get("whisper_compute_type", "float16"))
-        self.state.setText("Loading Whisper…"); self.show(); self._prepare()
+        try:
+            self._prepare()
+        except ValueError:
+            self.reader = None
+            return "a line has a time that cannot be read. Put it right first"
+        self.state.setText("Loading Whisper…"); self.show()
         self.reader.start(); self._poll.start(); self.line_changed()
         result("Other readings on")
         return ""
@@ -125,7 +135,11 @@ class ReadingsPanel(QFrame):
         want, r, seen = [], row, 0
         while r < ed.table.rowCount() and seen < AHEAD:
             if not ed.table.isRowHidden(r):
-                seen += 1; j = self._job(r)
+                seen += 1
+                try:
+                    j = self._job(r)
+                except ValueError:   # a time still being typed
+                    j = None
                 if j:
                     k = self.kept.get(j["id"])
                     if k is None or k.get("text") != j["text"] or k.get("c") != o.context_key(j["said"]):

@@ -91,9 +91,18 @@ class BackupWindow(QDialog):
             self.copies.addItem(item)
         self.now_btn.setEnabled(bool(folder)); self.move_btn.setEnabled(bool(folder) and self.copies.count() > 0)
 
+    def _reached(self):
+        folder = self._ready()
+        if not folder:
+            self.refresh(); QMessageBox.warning(self, "Backup folder", "The folder cannot be reached now (is the NAS on?). Nothing was done.")
+        return folder
+
     def back_up_now(self):
+        folder = self._reached()
+        if not folder:
+            return
         try:
-            done = run_blocking_in_thread(bf.back_up, self.db_path, self._ready(), self.config.get("backups_dir", "backups"), self.config_path,
+            done = run_blocking_in_thread(bf.back_up, self.db_path, folder, self.config.get("backups_dir", "backups"), self.config_path,
                                           parent=self, label="Making the backup and reading it back…")
         except Exception as exc:
             QMessageBox.warning(self, "Backup folder", f"No backup was made: {exc}"); self.refresh(); return
@@ -110,7 +119,9 @@ class BackupWindow(QDialog):
         if QMessageBox.question(self, "Backup folder", f"Move {len(paths)} copies ({total}) to the backup folder?\n\nEach is packed there, read back and compared. "
                                 "Only then the one here goes to the Recycle Bin.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        moved, stayed, folder = 0, [], self._ready()
+        moved, stayed, folder = 0, [], self._reached()
+        if not folder:
+            return
         for n, path in enumerate(paths, 1):
             try:
                 target, _ = run_blocking_in_thread(bf.move_there, path, folder, lambda p: False, parent=self, label=f"Copy {n} of {len(paths)}: packing and comparing…")
@@ -131,5 +142,5 @@ def told(done):
     if done["removed"]:
         text += f" {len(done['removed'])} older one(s) removed by the rule."
     if done["left"]:
-        text += f" Not written, because a file of your own has that name: {', '.join(done['left'][:3])}."
+        text += f" Not written (open in another program, or a file of your own has that name): {', '.join(done['left'][:3])}."
     return text

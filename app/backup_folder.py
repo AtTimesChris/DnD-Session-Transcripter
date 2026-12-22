@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 import sqlite3
+import threading
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -126,14 +127,17 @@ def write_texts(conn, folder):
             path, n = place / f"{safe_name(session)} ({n}).txt", n + 1
         used.add(str(path).lower())
         text = transcript_text(session, json.loads(run[0] or "[]"), json.loads(run[1] or "{}"), str(run[2] or "")[:10])
-        if path.exists():
-            now = path.read_text(encoding="utf-8", errors="replace")
-            if now == text:
-                continue
-            if not now.startswith(TEXT_MARK):   # a file of the user's own with that name
-                left.append(path.name); continue
-        place.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n"); written += 1
+        try:
+            if path.exists():
+                now = path.read_text(encoding="utf-8", errors="replace")
+                if now == text:
+                    continue
+                if not now.startswith(TEXT_MARK):   # a file of the user's own with that name
+                    left.append(path.name); continue
+            place.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n"); written += 1
+        except OSError:   # open in a program that locks it: the others and the backup itself go on
+            left.append(path.name)
     return written, left
 
 
@@ -151,9 +155,29 @@ def copy_settings(config_path, folder, stamp):
     return out
 
 
-def back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil.disk_usage):
+def _whole(folder):
+    """A folder without its drive ("", "Backup") would quietly be one on this PC."""
+    if not str(folder or "").strip() or not Path(folder).is_absolute():
+        raise OSError("No backup folder is chosen.")
+    return Path(folder)
+
+
+_ONE = threading.Lock()
+
+
+def back_up(*args, **kwargs):
+    """One backup now (_back_up); never two at once: the daily one and Back up now use the same work file."""
+    if not _ONE.acquire(blocking=False):
+        raise OSError("A backup is being made already. Try again in a few minutes.")
+    try:
+        return _back_up(*args, **kwargs)
+    finally:
+        _ONE.release()
+
+
+def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil.disk_usage):
     """One backup now. -> {"file", "size", "texts", "left", "removed", "kept"}. Raises, with nothing removed, when anything is not right."""
-    now, folder, work_dir = now or datetime.now(), Path(folder), Path(work_dir)
+    now, folder, work_dir = now or datetime.now(), _whole(folder), Path(work_dir)
     if not folder.is_dir():
         raise OSError(f"The folder {folder} cannot be reached (is the NAS on?).")
     size = Path(db_path).stat().st_size
@@ -198,7 +222,7 @@ def copies_here(backups_dir):
 def move_there(path, folder, bin_it):
     """A copy on this PC goes to the backup folder as a checked zip; only then bin_it(path) puts the one here in the Recycle Bin.
     -> (zip path, True when the one here is gone)."""
-    path, place = Path(path), Path(folder) / BACKUP / "From this PC"
+    path, place = Path(path), _whole(folder) / BACKUP / "From this PC"
     place.mkdir(parents=True, exist_ok=True)
     target = place / f"{path.stem} ({datetime.fromtimestamp(path.stat().st_mtime):%Y-%m-%d %H%M}).zip"
     if not target.exists():

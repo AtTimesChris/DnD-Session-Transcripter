@@ -173,6 +173,10 @@ class Reader:
     def start(self):
         self.thread.start()
 
+    @property
+    def stopping(self):
+        return self._stop.is_set()
+
     def ask(self, first=None, rest=None):
         """first: the lines ahead of you now (they replace the ones asked before). rest: everything else that is wanted."""
         with self._lock:
@@ -214,7 +218,10 @@ class Reader:
         from . import local_model
         model = None
         try:
-            if local_model.card_in_use():
+            while any(getattr(m, "reads_lines", False) for m in local_model._UP):   # switched off and on quickly: two would not fit on the card
+                if self._stop.wait(0.1):
+                    return
+            if local_model.card_in_use() or local_model.running():
                 raise RuntimeError("the graphics card is busy with another run")
             local_model._UP.append(self)
             model, wav = self._load()
@@ -231,9 +238,20 @@ class Reader:
         except Exception as exc:
             self.out.put(("failed", str(exc)))
         finally:
-            if self in local_model._UP:
-                local_model._UP.remove(self)
             del model
             import gc
             gc.collect()
+            if self in local_model._UP:   # only now is the card free
+                local_model._UP.remove(self)
             self.out.put(("off", self.gave_way)); self._ended.set()
+
+
+def finish_all(wait=8.0):
+    """The program closes: no Whisper may still be working when Python ends."""
+    import time
+    from . import local_model
+    readers, until = [m for m in list(local_model._UP) if getattr(m, "reads_lines", False)], time.monotonic() + wait
+    for r in readers:
+        r.stop()
+    for r in readers:
+        r._ended.wait(max(0.0, until - time.monotonic()))

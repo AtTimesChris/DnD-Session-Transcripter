@@ -1656,7 +1656,7 @@ class Database:
                     if "also" in p:
                         self.conn.execute("UPDATE campaign_dictionary SET also_known_as=? WHERE campaign_id=? AND canonical_name=? COLLATE NOCASE",
                                           (p["also"], campaign_id, character))
-                elif not p.get("hidden"):   # cleared, or now the DM / background
+                elif p.get("clear"):   # v2.91.1: only when you took the character away or changed the role; a guest DM who plays elsewhere lost theirs
                     self.conn.execute("UPDATE player_characters SET character_name='' WHERE campaign_id=? AND player=? COLLATE NOCASE", (campaign_id, name))
 
     def campaign_dictionary_entries(self, campaign_id):

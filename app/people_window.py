@@ -18,7 +18,7 @@ class PersonDelegate(QStyledItemDelegate):
         super().__init__(parent); self.offer = offer
 
     def createEditor(self, parent, _option, index):
-        box = QComboBox(parent); box.setEditable(True); box.setInsertPolicy(QComboBox.NoInsert)
+        box = QComboBox(parent); box.setEditable(True); box.setInsertPolicy(QComboBox.NoInsert); box.setCompleter(None)   # a new name is not completed into a known one
         for p in self.offer(index.row()):
             extra = p["character"] or ("" if p["role"] == "Player" else p["role"])
             box.addItem(p["player"] + (f"  ·  {extra}" if extra else ""), p["player"])
@@ -62,6 +62,7 @@ class PeopleWindow(QDialog):
         head.setStretchLastSection(True)
         self.table.verticalHeader().hide(); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         layout.addWidget(self.table, 1)
+        self.known = [str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id)]
         self.characters = sorted({str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id) if str(e["category"] or "") == "Character"}, key=str.casefold)
         self.note = tone(QLabel(""), "dim"); self.note.setWordWrap(True); layout.addWidget(self.note)
         row = QHBoxLayout()
@@ -86,7 +87,7 @@ class PeopleWindow(QDialog):
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(r, c, item)
         role = QComboBox(); role.addItems(ROLES); role.setCurrentText(p["role"] if p["role"] in ROLES else "Player"); self.table.setCellWidget(r, ROLE, role)
-        who = QComboBox(); who.setEditable(True); who.addItem(""); who.addItems(self.characters); who.setCurrentText(p["character"]); self.table.setCellWidget(r, CHARACTER, who)
+        who = QComboBox(); who.setEditable(True); who.setCompleter(None); who.addItem(""); who.addItems(self.characters); who.setCurrentText(p["character"]); self.table.setCellWidget(r, CHARACTER, who)
         role.currentTextChanged.connect(lambda t, w=who: w.setEnabled(t in pp.PLAYS)); who.setEnabled(role.currentText() in pp.PLAYS)
         also = {str(e["canonical_name"]).casefold(): str(e["also_known_as"] or "") for e in self.db.campaign_dictionary_entries(self.campaign_id)}
         who.currentTextChanged.connect(lambda t, item=self.table.item(r, ALSO): item.setText(also.get(t.strip().casefold(), "")))   # each character has its own
@@ -110,8 +111,17 @@ class PeopleWindow(QDialog):
     def save(self):
         self.table.setFocus()   # a cell still being typed in is taken
         people = self.values(); wrong = pp.problems(people)
+        was = {p["player"].casefold(): p for p in self.first}
+        for p in people:
+            old = was.get(p["player"].casefold())
+            p["clear"] = bool(old and old["character"] and (old["role"] != p["role"] or not p["character"]))
+        known = {c.casefold() for c in self.known}
+        lost = [f"{p['character']}: {p['also']}" for p in people if p["also"] and p["character"] and p["character"].casefold() not in known]
         if wrong:
             QMessageBox.information(self, "People", "Please put this right first:\n\n" + "\n".join(wrong)); return
         self.db.save_people(self.campaign_id, people)
+        if lost:
+            QMessageBox.information(self, "People", "Saved. Only these other names could not be kept, because the character is not in Campaign names yet:\n\n" + "\n".join(lost) +
+                                    "\n\nAdd the character there first, then fill them in again.")
         result("People saved", f"{len(people)} people", f"{sum(bool(p['character']) for p in people)} with a character")
         self.accept()

@@ -78,6 +78,8 @@ def main():
         try:
             from .points_window import finish_running
             finish_running()   # v2.86: a model on this PC that was still asked something
+            from .other_readings import finish_all
+            finish_all()   # v2.90: Whisper of Other readings
         except Exception:
             logger.exception("Shutdown: a model on this PC")
         try:

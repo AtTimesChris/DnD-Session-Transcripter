@@ -235,19 +235,23 @@ def compare(rolls, said, listed):
     """rolls (in_session) beside the transcript and the roll finder's list [(start, total, die)]. Each gets "state":
     "listed" (that number is a roll in the list then), "said" (the number is said then, but no roll in the list has it; "said_at"),
     or "not said" (perhaps only a try). A number said, or a roll listed, answers for one roll of the log."""
-    out, times, taken, used = [], [t for t, _n in said], set(), set()
-    for r in rolls:
-        want, state, where = _numbers(r), "not said", None
+    out, times, taken, used = [dict(r, state="not said", said_at=None) for r in rolls], [t for t, _n in said], set(), set()
+
+    def heard(r):   # the best place that number is said then and no other roll has yet
+        want, a, b = _numbers(r), bisect_left(times, r["t"] - BESIDE), bisect_right(times, r["t"] + BESIDE)
+        return min(((said[j][1] != r["total"], abs(said[j][0] - r["t"]), j) for j in range(a, b) if j not in used and said[j][1] in want), default=None)
+    for r in out:   # first the rolls in the list, each with its number said, so that another roll does not get that place
         near = [(abs(s - r["t"]), k) for k, (s, total, die) in enumerate(listed)
                 if k not in taken and -20 <= s - r["t"] <= 60 and (total == r["total"] or (die and die == r["natural"]))]
         if near:
-            k = min(near)[1]; taken.add(k); state, where = "listed", listed[k][0]
-        else:
-            a, b = bisect_left(times, r["t"] - BESIDE), bisect_right(times, r["t"] + BESIDE)
-            hits = [(said[j][1] != r["total"], abs(said[j][0] - r["t"]), j) for j in range(a, b) if j not in used and said[j][1] in want]
-            if hits:
-                j = min(hits)[2]; used.add(j); state, where = "said", said[j][0]
-        out.append(dict(r, state=state, said_at=where))
+            k = min(near)[1]; taken.add(k); r["state"], r["said_at"] = "listed", listed[k][0]
+            place_said = heard(r)
+            if place_said:
+                used.add(place_said[2])
+    for r in out:
+        place_said = heard(r) if r["state"] != "listed" else None
+        if place_said:
+            used.add(place_said[2]); r["state"], r["said_at"] = "said", said[place_said[2]][0]
     return out
 
 

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.91
+# Local SessionKeeper — v2.91.1
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,17 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.91 (current)
+## v2.91.1 (current)
+
+Faults in the new parts of v2.88 to v2.91, found by two reviewers before you had started them:
+- **People:** saving the list unchanged emptied the character of somebody who is mostly the DM but also plays. Typing a new name that begins like a known one ("Sam" with Samuel in the list) took the known
+  one. Another player for a speaker kept the first one's nickname and character. Other names that cannot be kept are now told.
+- **Backup folder:** with the NAS gone while the window was open, the backup landed on this PC and was called made. One transcript text open in another program no longer spoils the backup. Never two at once.
+- **D&D Beyond log:** a roll you added is not offered again, and a number said once answers for one roll only.
+- **Other readings:** Ctrl+1, 2, 3 always change the line the readings are shown for (with "Keys follow the sound" it was the line heard). What was heard is found again in a transcript you never edited.
+  Never two Whispers on the graphics card, none beside a recap; closing the editor does not wait for it; a half-typed time no longer blocks it.
+
+## v2.91
 
 - **Roll finder → Possible rolls:** a short line that says a number the way a roll is said ("That's a ten.", "That one is a 15.", "I did 9.") with talk of rolls around it is offered near the top, also
   when nobody asked for the roll, and also when the DM says it (the DM's own numbers were never offered). About 4 more rows a session.

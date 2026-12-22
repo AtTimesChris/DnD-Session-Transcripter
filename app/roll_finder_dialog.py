@@ -2687,11 +2687,45 @@ class RollFinderDialog(QDialog, _RowPlayback):
         heard = []
         if callable(getattr(self.ctx, "heard_numbers", None)):
             from .number_check import candidates
-            rolls = [(x["start"], (x.get("result") or {}).get("total")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
+            rolls = [(x["start"], (x.get("result") or {}).get(k)) for x in getattr(self, "all_rows", []) if x["type"] == "roll" for k in ("total", "die")]
+            rolls += [(c["start"], c["number"]) for c in out]   # v2.88: already offered from the text
             heard = candidates(self.ctx.heard_numbers(), getattr(self, "segments", []), dismissed, rolls)
+        logged = self._from_the_log(dismissed, taken)
+        gone = {c["edit_id"] for c in logged}   # one row per line: the log says most
+        rest, heard = [c for c in rest if c.get("edit_id") not in gone], [c for c in heard if c.get("edit_id") not in gone]
         first = [c for c in rest if c.get("told") or c.get("back")]   # v2.83: What happened tells of it, or the DM says it back
         rest = [c for c in rest if not (c.get("told") or c.get("back"))]
-        return first + extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
+        return logged + first + extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
+
+    def _log_beside(self):
+        """v2.88: the rolls of the D&D Beyond log made during this session, each with its state (ddb_log.compare); [] without a log."""
+        if not callable(getattr(self.ctx, "ddb_rolls", None)):
+            return []
+        from . import ddb_log
+        rolls, segs = self.ctx.ddb_rolls(), getattr(self, "segments", [])
+        if not rolls or not segs:
+            return []
+        said = ddb_log.spoken(segs)
+        seen = (len(rolls), hash(tuple(said)))
+        if getattr(self, "_log_place", (None,))[0] != seen:
+            length = max(float(s.get("end") or 0) for s in segs)
+            self._log_place = (seen, ddb_log.place(rolls, said, length), length)
+        _seen, where, length = self._log_place
+        if where is None:
+            return []
+        listed = [(float(x["start"]), (x.get("result") or {}).get("total"), (x.get("result") or {}).get("die")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
+        return ddb_log.compare(ddb_log.in_session(rolls, where["start"], length), said, listed)
+
+    def _from_the_log(self, dismissed, taken):
+        from . import ddb_log
+        from .manual_roll import type_names
+        try:
+            beside = self._log_beside()
+            return ddb_log.candidates(beside, getattr(self, "segments", []), dismissed, self.ctx.ddb_who, type_names()) if beside else []
+        except Exception:
+            import logging
+            logging.getLogger("localsessionkeeper").exception("D&D Beyond log beside the rolls")
+            return []
 
     def _possible_rolls(self):
         open_one = getattr(self, "_possible_win", None)
@@ -2742,6 +2776,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             except Exception:
                 who = ""
             who = who or self.ctx.who(cand["speaker_id"])
+        who = cand.get("who") or who   # v2.88: the D&D Beyond log knows whose roll it was
         guess = {k: v for k, v in (("check", cand.get("probably")), ("total", cand.get("number")), ("who", who)) if v}
         if cand.get("unsaid"):
             from .unsaid_healing import note_for
@@ -4441,7 +4476,12 @@ class PossibleRollsDialog(QDialog):
         self.asks_btn = QPushButton("Asks with no answer…"); self.asks_btn.clicked.connect(self.finder._open_asks)
         self.asks_btn.setToolTip("Every roll that was asked for with no number found after it, in one list: play it, add the roll, "
                                  "link a number said later, or say it was never rolled.")
-        for w in (self.add_btn, self.dismiss_btn, play, self.ask_btn, self.listen_btn, self.asks_btn):
+        self.log_btn = QPushButton("D&&D Beyond log…"); self.log_btn.clicked.connect(self.get_log)   # v2.88
+        self.log_btn.setToolTip("Reads the game log of your D&D Beyond campaign with your connected account (Campaign names → D&D Beyond account) and looks for its "
+                                "rolls in this session by their numbers. A roll that was also said here but is not in your list comes first above. Rolls nobody "
+                                "said, perhaps only tries, are only listed. Nothing is counted by itself.")
+        self.log_btn.setVisible(callable(getattr(finder.ctx, "fetch_ddb", None)))
+        for w in (self.add_btn, self.dismiss_btn, play, self.ask_btn, self.listen_btn, self.asks_btn, self.log_btn):
             row.addWidget(w)
         row.addStretch(); lay.addLayout(row)
         lay.addWidget(self.count)
@@ -4482,6 +4522,27 @@ class PossibleRollsDialog(QDialog):
 
     def listen_again(self):
         self.finder.ctx.listen_numbers(self.refill)
+
+    def get_log(self):
+        """v2.88: read the D&D Beyond log, then say what of it is in this session."""
+        news = self.finder.ctx.fetch_ddb(self)
+        if news is None:
+            return
+        self.refill()
+        beside = self.finder._log_beside(); state = lambda s: [r for r in beside if r["state"] == s]
+        from .activity_log import result
+        result("D&D Beyond log beside the rolls", f"{len(beside)} in this session", f"{len(state('listed'))} in the list", f"{len(state('said'))} said only")
+        box = QMessageBox(self); box.setWindowTitle("D&D Beyond log")
+        if not beside:
+            box.setText(news + "\n\nNo place in this session where its numbers fit: nobody rolled in the app that day, or too few of its rolls (under about 6) were said aloud.")
+        else:
+            box.setText(news + f"\n\n{len(beside)} rolls were made during this session (its start was found by the numbers said):\n"
+                        f"• {len(state('listed'))} are in your roll list already\n• {len(state('said'))} were said but are not in your list: they are the first rows here\n"
+                        f"• {len(state('not said'))} were not said near that time: perhaps only tries")
+            from .ddb_log import told
+            word = {"listed": "in your list", "said": "said, not in your list", "not said": "not said"}
+            box.setDetailedText("\n".join(f"{self.finder.fmt_time(max(0.0, r['t']))[:8]}  {told(r)}   [{word[r['state']]}]" for r in beside))
+        box.exec()
 
     def _current(self):
         r = self.table.currentRow()

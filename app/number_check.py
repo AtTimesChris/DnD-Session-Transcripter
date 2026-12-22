@@ -18,6 +18,7 @@ CUE = re.compile(r"\b(roll\w*|check|saves?|saving|hits?|damage|initiative|nat\w*
 BEFORE, AFTER = 3.0, 10.0   # seconds listened to around a line with roll talk
 PIECE, EDGE = 7.0, 1.5      # length of one piece, and the extra sound given on each side of it
 NEAR = 2.5                  # a number already written this close is the same number
+SAME = 10.0   # v2.88: the same number this close (s) is offered once
 LEAST, MOST = 3, 60         # 1 and 2 are nearly always "one of them"; over 60 is hardly ever one roll
 SECONDS_PER_PIECE = 1.2     # on the RTX 3080 (for the estimate shown before starting)
 LISTEN = {"vad_filter": False, "temperature": 0.0, "hotwords": HINT, "beam_size": 5}
@@ -121,16 +122,19 @@ def mark_again(found, clips):
 def candidates(found, segments, dismissed=(), rolls=()):
     """The found numbers as Possible rolls rows (see possible_rolls.possible_rolls). Left out: dismissed ones, ones the
     transcript has by now, and ones a roll (rolls: [(start, total)]) already stands for."""
-    written, gone = _written(segments), set(dismissed or ())
+    written = _written(segments)
+    done = [(float(t), int(n)) for t, n in rolls if n]   # v2.88: rolls (total and die), numbers offered from the text, and ones you dismissed
+    done += [(float(k.split("|")[1]), int(k.split("|")[2])) for k in dismissed or () if str(k).startswith("heard|")]
     lines = [s for s in segments if str(s.get("text") or "").strip()]
     out = []
-    for f in no_counting(found or [], _when):   # also in what an earlier listen kept
+    for f in sorted(no_counting(found or [], _when), key=lambda f: not f.get("again")):   # heard twice first: that one stays
         t, n = float(f["t"]), int(f["n"])
         key = f"heard|{t:.1f}|{n}"
-        if key in gone or not lines or any(x - NEAR <= t <= y + NEAR and n == m for x, y, m in written):
+        if not lines or any(x - NEAR <= t <= y + NEAR and n == m for x, y, m in written):
             continue
-        if any(total == n and abs(float(start) - t) <= 10 for start, total in rolls):
+        if any(m == n and abs(x - t) <= SAME for x, m in done):
             continue
+        done.append((t, n))
         line = min(lines, key=lambda s: (max(_span(s)[0] - t, t - _span(s)[1], 0.0), _span(s)[1] - _span(s)[0]))
         out.append({"key": key, "start": max(0.0, t - 2), "end": t + 2, "edit_id": line.get("_edit_id"),
                     "speaker_id": line.get("speaker_id") or "", "text": str(line.get("text") or ""), "number": n,

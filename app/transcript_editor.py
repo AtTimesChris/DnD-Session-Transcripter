@@ -3210,6 +3210,49 @@ class TranscriptEditor(QDialog):
             try: done()
             except RuntimeError: pass   # the window that asked has been closed
 
+    # ---- v2.88: the D&D Beyond game log beside the rolls (ddb_log) ----
+    def _ddb_rolls(self):
+        """The log's rolls from around the day of this session (its played-on date, or the file's date: either may be wrong)."""
+        if not hasattr(self.name_db,"ddb_rolls"): return []
+        rolls=self.name_db.ddb_rolls(self.campaign_id)
+        if not rolls: return []
+        from .session_list import parse_day
+        rec=self.name_db.get_recording(self.run.get("recording_id")); keys=rec.keys() if rec else ()
+        days=[parse_day(rec[k]) for k in ("played_on","file_modified") if k in keys and rec[k]]
+        from datetime import datetime
+        times=[datetime.fromisoformat(d).timestamp() for d in days if d]
+        near=[r for r in rolls if any(-2*86400<=r["at"]-t<=3*86400 for t in times)]
+        return near if times else rolls
+
+    def _ddb_who(self,roll):
+        if not hasattr(self,"_ddb_people"): self._ddb_people=self.name_db.ddb_campaign(self.campaign_id)
+        _number,names,dm=self._ddb_people or (None,{},"")
+        return names.get(roll.get("character") or "") or roll.get("name") or ("DM" if dm and roll.get("user")==dm else "")
+
+    def _fetch_ddb_log(self,parent):
+        """Read the log on your click; new rolls are kept in the database. -> what to say, or None (already told why not)."""
+        from . import ddb_auth, ddb_log
+        from .background import run_blocking_in_thread
+        title="D&D Beyond log"; self._ddb_people=found=self.name_db.ddb_campaign(self.campaign_id)
+        if not ddb_auth.has_session():
+            QMessageBox.information(parent,title,"No D&D Beyond account is connected. Main window → Campaign names → D&D Beyond account, then try again."); return None
+        if not found:
+            QMessageBox.information(parent,title,"The campaign's number on D&D Beyond is not known yet: refresh one character of this campaign in Campaign names, then try again."); return None
+        whole=f"ddb_log_whole|{self.campaign_id}"   # once read to its end, a later reading stops at the first page that is known
+        known={r["id"] for r in self.name_db.ddb_rolls(self.campaign_id)} if self.name_db.meta_get(whole) else set()
+        try: got=run_blocking_in_thread(ddb_log.fetch,found[0],ddb_auth.account_token,known,parent=parent,label="Reading the game log of your campaign on D&D Beyond…")
+        except Exception as exc:
+            self.logger.warning("D&D Beyond log not read: %s",exc) if getattr(self,"logger",None) else None
+            QMessageBox.warning(parent,title,f"The log could not be read: {exc}"); return None
+        new=self.name_db.save_ddb_rolls(self.campaign_id,got["rolls"]); everything=self.name_db.ddb_rolls(self.campaign_id)
+        if got["ended"]=="end": self.name_db.meta_set(whole,"1")
+        from .activity_log import result
+        result("D&D Beyond log read",f"{got['messages']} messages",f"{len(got['rolls'])} rolls",f"{new} new",f"{got['pages']} pages",got["ended"])
+        if not everything: return "The log has no rolls."
+        from datetime import datetime
+        return (f"{new} new rolls read; {len(everything)} kept in all, the oldest from {datetime.fromtimestamp(everything[0]['at']):%d %b %Y}."
+                +(" Older ones were not read (the most in one go)." if got["ended"]=="limit" else ""))
+
     def _heard_numbers(self):
         """The numbers kept by the last Listen again for numbers on this version."""
         try: return json.loads(self.name_db.meta_get(f"numbers_heard|{self.run['id']}") or "[]")
@@ -3926,6 +3969,7 @@ class TranscriptEditor(QDialog):
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)
+                        ddb_rolls=self._ddb_rolls,ddb_who=self._ddb_who,fetch_ddb=self._fetch_ddb_log,   # v2.88
                         events=lambda: self.name_db.session_events(self.run["recording_id"]) if hasattr(self.name_db,"session_events") and self.run.get("recording_id") else [],   # v2.84: named fights
                         name_fight=self._name_fight,
                         points=lambda: self.name_db.session_points(self.run["recording_id"]) if hasattr(self.name_db,"session_points") and self.run.get("recording_id") else [],

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.87
+# Local SessionKeeper — v2.88
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,16 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.87 (current)
+## v2.88 (current)
+
+- **File → Backup folder…**: backups in a folder of your choice, for instance on a NAS: the whole database as a zip that is read back and compared, the settings, and the newest transcript of
+  every session as a text file. Now, or once a day by itself. Kept: the newest 7, one a week for 8 weeks, one a month for good. The database copies on this PC can be moved there.
+- **Roll finder → Possible rolls → D&D Beyond log…**: reads the game log of your campaign with your connected account and finds its rolls in the session by their numbers. A roll that was said
+  but is not in your list comes first, with who and what filled in. Rolls nobody said (perhaps only tries) are only listed. Nothing is counted by itself.
+- **Open dropdown lists** are as wide as their longest choice, in every window; the closed list keeps its width.
+- **Possible rolls:** the same number heard twice within 10 seconds is offered once, and a dismissed number does not come back after listening again.
+
+## v2.87
 
 - **Queue → Pack older copies…**: the copies kept while you edit (1.2 of your 1.76 GB) are packed to about a sixth. A backup first, all or none, every copy compared after packing. The transcripts,
   also the versions with other settings, stay as they are. New copies are packed from now on.

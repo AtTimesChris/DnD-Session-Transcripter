@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self._queue_active_task_failed = False
         self._queue_running = False
         QTimer.singleShot(3000, self._check_database)   # v2.82 (N148), once the window is up
+        QTimer.singleShot(60000, self._daily_backup)   # v2.88
         from .run_checks import KeepAwake   # v2.82 (N155)
         self._awake = KeepAwake()
         self._awake_timer = QTimer(self); self._awake_timer.setInterval(20000)
@@ -111,6 +112,9 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("&File")
         add(m, "Import recordings…", self.import_recordings, self.import_btn, shortcut="Ctrl+O")
         add(m, "Audio settings…", self.audio_settings, self.audio_settings_btn)
+        m.addSeparator()
+        add(m, "Backup folder…", self.open_backup_folder,
+            tip="Backups of the database, your settings and readable transcripts in a folder of your choice, for instance on a NAS: now, or once a day by itself.")
         m.addSeparator(); add(m, "Exit", self.close, shortcut="Ctrl+Q")
 
         m = bar.addMenu("&Campaign")
@@ -2092,6 +2096,42 @@ class MainWindow(QMainWindow):
         result("Older copies packed", f"{done['copies']} copies", f"{size_text(done['before'])} to {size_text(done['after'])}")
         QMessageBox.information(self, title, f"{done['copies']} copies packed and compared. The database went from {size_text(done['before'])} to {size_text(done['after'])}.\n\n"
                                 f"The backup from before: {done['backup']}\nWhen all is well you can move or delete it yourself.")
+
+    def open_backup_folder(self):
+        """v2.88: File → Backup folder…"""
+        from .backup_window import BackupWindow
+        from .config import app_root
+        BackupWindow(self.config, self.db.path, app_root() / "config.json", self).exec()
+
+    def _daily_backup(self):
+        """v2.88: once a day, a minute after the start, in a plain thread (a window closed meanwhile cannot crash it)."""
+        folder, path = self.config.get("backup_folder"), getattr(self.db, "path", None)
+        if not folder or not self.config.get("backup_folder_daily", True) or not path or not Path(path).is_file():
+            return
+        import threading
+        from .config import app_root
+        answer, work = [], self.config.get("backups_dir", "backups")
+
+        def run():
+            from . import backup_folder as bf
+            try:
+                answer.append(bf.back_up(path, folder, work, app_root() / "config.json") if bf.due(folder) else None)
+            except Exception as exc:
+                answer.append(exc)
+        threading.Thread(target=run, daemon=True, name="daily backup").start()
+        poll = QTimer(self); poll.setInterval(1000)
+
+        def look():
+            if not answer:
+                return
+            poll.stop(); poll.deleteLater(); done = answer[0]
+            if isinstance(done, Exception):
+                self.logger.warning("Daily backup not made: %s", done)
+                self._notify_main(f"The daily backup was not made: {done}")
+            elif done:
+                from .backup_window import told
+                self.logger.info("Daily backup: %s", told(done))
+        poll.timeout.connect(look); poll.start()
 
     def free_disk_space(self):
         """v2.73: show what the app left behind that can be made again, and remove it only on your yes."""

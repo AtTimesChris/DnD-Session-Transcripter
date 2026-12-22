@@ -6,7 +6,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.87"
+APP_VERSION = "2.88"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -51,6 +51,9 @@ def default_config() -> dict:
         "speaker_symbols": True,        # a symbol beside each speaker, so colour is never the only clue
         # v2.86: where llama-server.exe and a model file (*.gguf) are, for "Recap from kept points"
         "local_model_folder": "overnight-models",
+        # v2.88: File → Backup folder… ("" = none chosen)
+        "backup_folder": "",
+        "backup_folder_daily": True,
     }
 
 def load_config() -> dict:

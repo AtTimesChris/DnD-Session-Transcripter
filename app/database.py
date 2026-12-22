@@ -338,6 +338,14 @@ CREATE INDEX IF NOT EXISTS idx_session_events_recording ON session_events(record
 
 -- v2.83: what happened, as points in order. state: suggested / kept / dismissed; touched: you changed it, so a new
 -- suggestion never replaces it. line_ids: JSON list of the transcript lines it came from
+CREATE TABLE IF NOT EXISTS ddb_rolls (
+    campaign_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    at REAL NOT NULL,
+    roll_json TEXT NOT NULL,
+    PRIMARY KEY (campaign_id, id)
+);
+
 CREATE TABLE IF NOT EXISTS session_points (
     id TEXT PRIMARY KEY,
     recording_id TEXT NOT NULL,
@@ -1497,6 +1505,32 @@ class Database:
     def roll_log(self, run_id):
         r = self.conn.execute("SELECT rows_json FROM roll_log WHERE run_id=?", (run_id,)).fetchone()
         return json.loads(r["rows_json"]) if r else []
+
+    def save_ddb_rolls(self, campaign_id, rolls):
+        """v2.88: rolls of the D&D Beyond game log (ddb_log), each once; kept ones are never changed or removed. -> how many are new"""
+        with self.conn:
+            before = self.conn.total_changes
+            self.conn.executemany("INSERT OR IGNORE INTO ddb_rolls(campaign_id,id,at,roll_json) VALUES(?,?,?,?)",
+                                  [(campaign_id, r["id"], float(r["at"]), json.dumps(r, ensure_ascii=False)) for r in rolls])
+            return self.conn.total_changes - before
+
+    def ddb_rolls(self, campaign_id):
+        return [json.loads(r[0]) for r in self.conn.execute("SELECT roll_json FROM ddb_rolls WHERE campaign_id=? ORDER BY at", (campaign_id,))]
+
+    def ddb_campaign(self, campaign_id):
+        """(the campaign's number on D&D Beyond, {character number: name}, the DM's account number) from the character data kept, or None."""
+        from .ddb_character import campaign_of
+        for snap in self.character_snapshots(campaign_id):
+            payload = self.character_payload(snap["id"]) if snap["has_payload"] else None
+            number = campaign_of(payload) if payload else None
+            if number:
+                data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+                camp = data.get("campaign") or {}
+                names = {str(c.get("characterId")): c.get("characterName") or "" for c in camp.get("characters") or [] if isinstance(c, dict)}
+                for s in self.character_snapshots(campaign_id):   # the name used in this program comes first
+                    names[str(s["ddb_id"])] = s["character_name"] or names.get(str(s["ddb_id"]), "")
+                return number, names, str(camp.get("dmUserId") or "")
+        return None
 
     def meta_get(self, key):
         """v2.64: a small saved setting (app_metadata), e.g. the listening choice."""

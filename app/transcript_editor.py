@@ -729,6 +729,10 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.addItem("⚠ Possible split sentences (same speaker, with context rows)", "split")
         # v2.51: short lines first (most wrong speakers are there), and Reviewed lines whose words nobody corrected
         self.speaker_filter.addItem(f"⚠ Short lines not yet Reviewed (under {SHORT_LINE_SECONDS:g} s)", "short")
+        self.speaker_filter.addItem("⚠ Another reading fits better", "readings")   # v2.90
+        self.speaker_filter.setItemData(self.speaker_filter.findData("readings"),
+            "Lines where Whisper, listening again (🔊 Other readings), gives other words that clearly fit the sound better. In a stretch that was corrected by "
+            "hand, 6 in 10 of these lines were wrong. Alt+J plays the next one; Ctrl+1, 2 or 3 takes a reading; Alt+Enter: the line is right as it is.",Qt.ToolTipRole)
         self.speaker_filter.addItem("⚠ Reviewed for the speaker, words probably wrong", "words")   # v2.87
         self.speaker_filter.addItem("⚠ Reviewed, words as Whisper heard them", "heard")
         self.speaker_filter.setItemData(self.speaker_filter.findData("words"),
@@ -779,7 +783,12 @@ class TranscriptEditor(QDialog):
         # v2.89: in the order of the work: speech that is missing, doubles, words, rolls; then what goes in the notes
         self.suggestion_toggle=QPushButton("Hide suggestions")
         self.tools_row.addWidget(tag("Check"))
-        for b in (self.tool_missed_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.suggestion_toggle,self.tool_rolls_btn): self.tools_row.addWidget(b)
+        self.readings_btn=QPushButton("🔊 Other readings"); self.readings_btn.setCheckable(True); self.readings_btn.setAutoDefault(False)   # v2.90
+        self.readings_btn.setToolTip("While this is on, Whisper listens again to each line by itself, told your names, the speaker's character sheet and what was said just before "
+                                     "as you corrected it, and shows up to three other readings of the selected line. Ctrl+1, 2 or 3 takes one. It works just ahead of you, then "
+                                     "through the rest of the session, about a third of a second a line on the graphics card. Nothing is changed by itself.")
+        self.readings_btn.toggled.connect(self._toggle_readings)
+        for b in (self.tool_missed_btn,self.tool_gaps_btn,self.tool_dupes_btn,self.readings_btn,self.suggestion_toggle,self.tool_rolls_btn): self.tools_row.addWidget(b)
         self.tools_row.addSpacing(6); self.tools_row.addWidget(tag("Story"))
         for b in (self.tool_points_btn,self.tool_quotes_btn): self.tools_row.addWidget(b)
         self.voice_guess_btns=[]   # v2.83: who the voice of the selected line is most like, when it is unsure
@@ -812,6 +821,7 @@ class TranscriptEditor(QDialog):
                         ("Ctrl+Return",lambda: self._on_heard_line(self.review_and_next)),("Ctrl+Enter",lambda: self._on_heard_line(self.review_and_next)),("F1",self.show_shortcuts),
                         # v2.85 (N71): the next line whose words are most likely wrong
                         ("Alt+J",self.next_to_check),("Alt+Return",self.review_and_check_next),("Alt+Enter",self.review_and_check_next),
+                        *((f"Ctrl+{n}",lambda n=n: self._on_heard_line(lambda: self.readings.apply(n-1))) for n in (1,2,3)),   # v2.90: another reading of the line
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
                         (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
                         ("Ctrl+G",self.go_to_time_ask),   # v2.65: go to a time
@@ -1010,6 +1020,8 @@ class TranscriptEditor(QDialog):
         tail=QWidget(); end=QHBoxLayout(tail); end.setContentsMargins(4,0,0,0); end.setSpacing(6)   # one piece: Save & close stays at the right
         for w in (self.playback_label,keys,buttons): end.addWidget(w,1 if w is self.playback_label else 0)
         self.bottom_row.addWidget(tail,1)
+        from .readings_panel import ReadingsPanel   # v2.90
+        self.readings=ReadingsPanel(self); root.addWidget(self.readings)
         root.addLayout(self.bottom_row)
         self._render_segments()
         self._load_history()
@@ -1146,8 +1158,8 @@ class TranscriptEditor(QDialog):
         to read: it plays, and the cursor stands before the word Whisper was least sure of. Nothing is changed."""
         from .doubt import doubtful_words
         n=self.table.rowCount(); cur=self._selected_row()
-        ticked=self.speaker_filter.currentData()=="words"   # v2.87: the ticked lines whose words nobody checked
-        groups={"first":self._words_to_check(),"next":set()} if ticked else self._check_groups()
+        mode=self.speaker_filter.currentData(); ticked=mode in ("words","readings")   # v2.87: the ticked lines whose words nobody checked; v2.90
+        groups={"first":self._words_to_check() if mode=="words" else self.readings.better_rows(self._words_ok()),"next":set()} if ticked else self._check_groups()
         shown=[(r,self._row_edit_id(r)) for r in list(range(cur+1,n))+list(range(0,cur+1)) if not self.table.isRowHidden(r)]
         for name in ("first","next"):
             left=[r for r,eid in shown if eid in groups[name]]
@@ -1165,6 +1177,13 @@ class TranscriptEditor(QDialog):
                          f"Line {row+1}: {len(left)} left of {'① Check first' if name=='first' else '② Check next'} in the lines shown.")
             return
         self._notify("No line left to check first or next in the lines shown.")
+
+    def _toggle_readings(self,on):
+        """v2.90: Other readings on or off (readings_panel)."""
+        if not on: self.readings.stop(); return
+        why=self.readings.start()
+        if why:
+            self.readings_btn.setChecked(False); self._notify(f"Other readings cannot start: {why}.")
 
     def _words_ok(self):
         """v2.87: the ids of Reviewed lines whose words you checked and left as they are (app_metadata, per version)."""
@@ -1190,6 +1209,8 @@ class TranscriptEditor(QDialog):
             if hasattr(self.name_db,"meta_set") and self._row_reviewed(row):
                 self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
             self.next_to_check(); return
+        if self.speaker_filter.currentData()=="readings" and hasattr(self.name_db,"meta_set"):   # v2.90: right as it is, so it leaves this list
+            self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
         self._on_heard_line(self._tick_selected)
         if not self.table.isRowHidden(row): self.next_to_check()   # else the note says the line you hear is not in the list; apart from the tick: that takes the cursor out of the text
 
@@ -1330,6 +1351,7 @@ class TranscriptEditor(QDialog):
         # Selecting a row is not an edit: it must not mark the transcript dirty
         # or trigger a database write. Real edits call _schedule_draft_save.
         self._suggestion_timer.start()   # v2.67: also while hidden, for the count on the button
+        if hasattr(self,"readings"): self.readings.line_changed()   # v2.90
         if hasattr(self,"voice_guess_btns"): self._show_voice_guesses()
         if self._ear_on(): self._refresh_key_mark()
         rf=getattr(self,"_roll_finder",None)   # v2.84 (#35): the roll finder follows (not when it moved the editor itself)
@@ -1535,6 +1557,7 @@ class TranscriptEditor(QDialog):
             QMessageBox.information(self,"Re-transcribe range","A range is still being re-transcribed. Press Stop in its progress window, "
                                     "wait for it to finish, then close the editor.")
             return
+        if hasattr(self,"readings"): self.readings.stop(wait=8)   # v2.90: what it heard is kept
         try:
             self.flush_autosave()
         except Exception as exc:
@@ -4382,6 +4405,7 @@ class TranscriptEditor(QDialog):
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
               ("Alt+J","Next line whose words are most likely wrong: plays it, the cursor before the word Whisper was least sure of"),
               ("Alt+Enter","Tick Reviewed, then the same as Alt+J"),
+              ("Ctrl+1, 2, 3","Take another reading of the line (while 🔊 Other readings is on)"),   # v2.90
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
               ("Ctrl+Z / Ctrl+Y","Undo / redo (in a line you typed in: the typing)"),("Enter in a line with |","Split that line there (Ctrl+Z undoes it)"),
               ("Ctrl+G","Go to a time (1:22:14, 82:14 or seconds)"),
@@ -4473,6 +4497,9 @@ class TranscriptEditor(QDialog):
             checks=self._check_groups()[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         if mode=="words": checks=self._words_to_check()   # v2.87
+        if mode=="readings":   # v2.90
+            checks=self.readings.better_rows(self._words_ok())
+            if not checks: self._notify("No line in this list. 🔊 Other readings fills it: switch it on and let it listen to the session." if not self.readings.readings() else "No line left where another reading fits clearly better.")
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
             mapping=self.speaker_map.get(sid,{})
@@ -4496,7 +4523,7 @@ class TranscriptEditor(QDialog):
                 from .doubt import is_least_sure
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and is_least_sure({"words":words.get(seg["_edit_id"]) or []})
-            elif mode=="words" or str(mode).startswith("check:"):   # v2.83
+            elif mode in ("words","readings") or str(mode).startswith("check:"):   # v2.83
                 visible=self._row_edit_id(row) in checks
             elif mode=="voice":   # v2.82 (B1)
                 from .line_voice import is_unsure
@@ -4793,7 +4820,9 @@ class TranscriptEditor(QDialog):
     def update_suggestions(self):
         self.suggestion_list.clear()
         try: self._find_suggestions()
-        finally: self._update_suggestion_button(); self._show_lower()   # once, when known: the strip does not blink while typing
+        finally:
+            if hasattr(self,"readings"): self.readings.show_line()   # v2.90: also while you type in the line
+            self._update_suggestion_button(); self._show_lower()   # once, when known: the strip does not blink while typing
 
     def _find_suggestions(self):
         row=self._selected_row()

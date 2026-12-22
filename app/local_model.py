@@ -25,7 +25,8 @@ _JOBS = []   # transcriptions and speaker runs going on now
 
 
 def running():
-    return bool(_UP)
+    """Whether a recap is being written (the reader of Other readings is in _UP too, so runs stop it; it does not count here)."""
+    return any(not getattr(m, "reads_lines", False) for m in _UP)
 
 
 def card_in_use():
@@ -134,6 +135,8 @@ class LocalModel:
 
     def __enter__(self):
         try:
+            for reader in [m for m in _UP if getattr(m, "reads_lines", False)]:   # v2.90: Other readings gives way to a recap too
+                reader.gave_way = True; reader.stop(wait=10)
             _UP.append(self)
             if card_in_use():
                 self.gave_way = True; raise Stopped()

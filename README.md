@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.89
+# Local SessionKeeper — v2.90
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.89 (current)
+## v2.90 (current)
+
+- **Editor, 🔊 Other readings** (in the Check group): while it is on, Whisper listens again to each line by itself, told your campaign's names, the speaker's character sheet and what was said
+  just before as you corrected it. It works just ahead of you and shows up to three other readings of the selected line, with the different words in bold. **Ctrl+1, 2 or 3** takes one; one Ctrl+Z
+  takes it back. Nothing is changed by itself.
+- **Editor, Show → ⚠ Another reading fits better:** the lines where another reading clearly fits the sound better. Alt+J plays the next one; Alt+Enter says the line is right as it is.
+- What was heard is kept with the transcript. It needs the graphics card, about a third of a second a line, and steps aside by itself when a transcription, a speaker run or a recap starts.
+
+## v2.89
 
 - **People** (button on the main window, also Campaign → People…): everybody at the table in one list per campaign: player, role, nicknames, the character they play now, the character's other
   names, earlier characters, how many voice samples are learned. It fills itself from your transcripts and Campaign names.

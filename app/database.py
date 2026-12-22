@@ -284,6 +284,18 @@ CREATE TABLE IF NOT EXISTS player_characters (
     PRIMARY KEY(campaign_id, player)
 );
 
+-- v2.89: the people of a campaign (the People window): what had no place of its own. The character someone plays now stays in
+-- player_characters, the character's other names and D&D Beyond link in campaign_dictionary.
+CREATE TABLE IF NOT EXISTS people (
+    campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    player TEXT NOT NULL COLLATE NOCASE,
+    role TEXT NOT NULL DEFAULT 'Player',
+    nicknames TEXT NOT NULL DEFAULT '',
+    other_characters TEXT NOT NULL DEFAULT '',
+    hidden INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(campaign_id, player)
+);
+
 -- v2.39: the roll finder's results per transcript version (for session and campaign player stats), and the
 -- corrections the user made in it (pass / fail, who took damage).
 CREATE TABLE IF NOT EXISTS roll_log (
@@ -990,6 +1002,7 @@ class Database:
             # Reuse voices learned in other campaigns, but only for people who belong to this one
             # (same player name in this campaign's prints or speaker mappings).
             names = {str(r["person"]).strip().casefold() for r in rows}
+            names.update(k for k, p in self.people_rows(campaign_id).items() if not p["hidden"])   # v2.89: also before the first session
             for run in self.conn.execute("SELECT t.speaker_map_json FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id WHERE r.campaign_id=?", (campaign_id,)).fetchall():
                 try:
                     for key, entry in json.loads(run[0] or "{}").items():
@@ -1093,6 +1106,8 @@ class Database:
                     value = str(value or "").strip()
                     if value and value.casefold() not in {"dm", "unknown", "unmapped"} and not re.search(r"[/\\0-9]", value):
                         names.add(value)
+        for p in self.people_rows(campaign_id).values():   # v2.89
+            names.update(x.strip() for x in [p["player"], *p["nicknames"].split(",")] if x.strip() and not p["hidden"])
         return sorted(names, key=str.casefold)
 
     def name_review_run_skips(self, run_id):
@@ -1595,6 +1610,54 @@ class Database:
                 if str(player).strip():
                     self.conn.execute("INSERT INTO player_characters(campaign_id, player, character_name) VALUES(?,?,?)",
                                       (campaign_id, str(player).strip(), str(character or "").strip()))
+
+    # ---- v2.89: the people of a campaign (people.py puts them together)
+    def people_rows(self, campaign_id):
+        """{player casefolded: {player, role, nicknames, other_characters, hidden}} as saved in the People window."""
+        return {r["player"].casefold(): dict(r) for r in self.conn.execute(
+            "SELECT player, role, nicknames, other_characters, hidden FROM people WHERE campaign_id=?", (campaign_id,))}
+
+    def speaker_maps(self, campaign_id):
+        """[(recording id, speaker map)] of every transcript version in the campaign."""
+        out = []
+        for rec, raw in self.conn.execute("SELECT t.recording_id, t.speaker_map_json FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id "
+                                          "WHERE r.campaign_id=?", (campaign_id,)):
+            try:
+                mapping = json.loads(raw or "{}")
+            except ValueError:
+                continue
+            if isinstance(mapping, dict):
+                out.append((rec, mapping))
+        return out
+
+    def voice_counts(self, campaign_id, every_campaign=True):
+        """[(person, role, voice samples, seconds)] of the voices learned (from every campaign: voices are shared by name)."""
+        return [tuple(r) for r in self.conn.execute("SELECT person, role, COUNT(*), SUM(seconds) FROM speaker_voiceprints WHERE campaign_id=? OR ? "
+                                                    "GROUP BY person, role", (campaign_id, 1 if every_campaign else 0))]
+
+    def save_people(self, campaign_id, people):
+        """people: [{player, role, nicknames, character, other_characters, hidden, also}]. The character goes where it always was
+        (player_characters, only for people who play: the roll finder credits rolls to everyone in it), the character's other
+        names to its entry in Campaign names. Nobody who is not in the list is changed."""
+        with self.conn:
+            for p in people:
+                name = str(p["player"]).strip()
+                if not name:
+                    continue
+                self.conn.execute("INSERT INTO people(campaign_id,player,role,nicknames,other_characters,hidden) VALUES(?,?,?,?,?,?) "
+                                  "ON CONFLICT(campaign_id,player) DO UPDATE SET role=excluded.role, nicknames=excluded.nicknames, "
+                                  "other_characters=excluded.other_characters, hidden=excluded.hidden",
+                                  (campaign_id, name, p["role"], p["nicknames"], p.get("other_characters", ""), int(bool(p.get("hidden")))))
+                character = str(p.get("character") or "").strip()
+                if p["role"] in ("Player", "Guest") and character:
+                    if not self.conn.execute("UPDATE player_characters SET character_name=? WHERE campaign_id=? AND player=? COLLATE NOCASE",
+                                             (character, campaign_id, name)).rowcount:
+                        self.conn.execute("INSERT INTO player_characters(campaign_id,player,character_name) VALUES(?,?,?)", (campaign_id, name, character))
+                    if "also" in p:
+                        self.conn.execute("UPDATE campaign_dictionary SET also_known_as=? WHERE campaign_id=? AND canonical_name=? COLLATE NOCASE",
+                                          (p["also"], campaign_id, character))
+                elif not p.get("hidden"):   # cleared, or now the DM / background
+                    self.conn.execute("UPDATE player_characters SET character_name='' WHERE campaign_id=? AND player=? COLLATE NOCASE", (campaign_id, name))
 
     def campaign_dictionary_entries(self, campaign_id):
         return self.conn.execute("SELECT * FROM campaign_dictionary WHERE campaign_id=? ORDER BY canonical_name COLLATE NOCASE", (campaign_id,)).fetchall()

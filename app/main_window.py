@@ -122,6 +122,7 @@ class MainWindow(QMainWindow):
         add(m, "Edit campaign…", self.edit_campaign, self.edit_campaign_btn)
         add(m, "Delete campaign…", self.delete_campaign, self.delete_campaign_btn)
         m.addSeparator()
+        add(m, "People…", self.manage_people, self.people_btn)   # v2.89
         add(m, "Campaign names && character sheets…", self.manage_campaign_dictionary, self.dictionary_btn)
         add(m, "Learn from my edits…", self.learn_from_edits, self.learn_edits_btn)
         m.addSeparator()
@@ -454,6 +455,10 @@ class MainWindow(QMainWindow):
         self.dictionary_btn.setToolTip("Campaign names, aliases and categories (used for Whisper hints and Correct names), character sheet "
                                        "imports, and D&D Beyond spells and items.")
         self.dictionary_btn.clicked.connect(self.manage_campaign_dictionary)
+        self.people_btn = QPushButton("People")   # v2.89
+        self.people_btn.setToolTip("Who plays in this campaign: nicknames, the character they play now, who the DM is. The editor offers these people for each speaker.")
+        self.people_btn.clicked.connect(self.manage_people)
+        left_layout.addWidget(self.people_btn)
         left_layout.addWidget(self.dictionary_btn)
         left.addWidget(campaigns_panel)
         splitter.addWidget(left)
@@ -2096,6 +2101,18 @@ class MainWindow(QMainWindow):
         result("Older copies packed", f"{done['copies']} copies", f"{size_text(done['before'])} to {size_text(done['after'])}")
         QMessageBox.information(self, title, f"{done['copies']} copies packed and compared. The database went from {size_text(done['before'])} to {size_text(done['after'])}.\n\n"
                                 f"The backup from before: {done['backup']}\nWhen all is well you can move or delete it yourself.")
+
+    def manage_people(self):
+        """v2.89: Campaign → People…"""
+        if not self.current_campaign_id:
+            self._notify_main("Choose a campaign first."); return
+        from .people_window import PeopleWindow
+        campaign = self.db.get_campaign(self.current_campaign_id) if hasattr(self.db, "get_campaign") else None
+        if PeopleWindow(self.db, self.current_campaign_id, campaign["name"] if campaign else "", self).exec():
+            open_ones = [e for e in self._open_editors if getattr(e, "campaign_id", None) == self.current_campaign_id]
+            for editor in open_ones:
+                editor.people_changed()
+            self._notify_main("People saved. The editor offers them in a speaker's Player cell.")
 
     def open_backup_folder(self):
         """v2.88: File → Backup folder…"""

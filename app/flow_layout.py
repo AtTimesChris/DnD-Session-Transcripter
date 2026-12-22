@@ -110,7 +110,8 @@ class FlowLayout(QLayout):
                 continue
             w = min(self._width_of(item), room) if room else self._width_of(item)   # never wider than the window
             if line and used + self._h + w > room:
-                lines.append(line); line, used = [], 0
+                title = line.pop() if len(line) > 1 and line[-1][0].widget() is not None and line[-1][0].widget().property("tag") else None
+                lines.append(line); line, used = ([title], title[1]) if title else ([], 0)   # v2.89: a title goes along with its first button
             if not line and item.widget() is None:
                 continue   # a gap does not start a line
             used += (self._h if line else 0) + w

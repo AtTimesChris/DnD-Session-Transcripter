@@ -52,8 +52,8 @@ def select(ed, row, app):
 
 MENUS = {
     "lines_btn": ["Split at | …", "Bookmark this line", "Bookmarks…", "Tick Reviewed to the next speaker change", "Next line to check", "Mark roll at line…", "Remove duplicates…"],
-    "speakers_btn": ["Unknown speakers…", "Add speaker", "Merge IDs…", "Undo merge", "Remove speaker…", "Save voiceprints", "Forget remembered initials", "Reset…"],
-    "transcript_btn": ["Correct names…", "Re-transcribe range…", "Alternatives…", "⇄ Second voices…", "Show audit history", "Restore raw"],
+    "speakers_btn": ["Add speaker", "Merge IDs…", "Undo merge", "Remove speaker…", "Save voiceprints", "Forget remembered initials", "Reset…"],
+    "transcript_btn": ["Alternatives…", "Show audit history", "Restore raw"],
     "more_btn": ["◀ Previous same speaker", "Events… (titled stretches of the session)", "Quests…", "Underline words Whisper was unsure of"]}
 
 
@@ -64,7 +64,7 @@ def items(ed, name):
 def test_every_command_is_there_once_with_its_tooltip(make, app):
     ed = make()
     buttons = [b.text() for b in ed.findChildren(QPushButton) if b.isVisibleTo(ed)]
-    for label in ("＋ Add below", "Split at cursor", "Merge previous", "Remove", "Match voices…"):
+    for label in ("＋ Add below", "Split at cursor", "Merge previous", "Remove", "Match voices…", "Unknown speakers…", "Correct names…", "Re-transcribe range…", "⇄ Second voices…"):   # v2.89: the last four were in the menus
         assert buttons.count(label) == 1
     found = {name: [a.text().split("\t")[0] for a in items(ed, name)] for name in MENUS}
     assert found == MENUS

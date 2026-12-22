@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.88
+# Local SessionKeeper — v2.89
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.88 (current)
+## v2.89 (current)
+
+- **People** (button on the main window, also Campaign → People…): everybody at the table in one list per campaign: player, role, nicknames, the character they play now, the character's other
+  names, earlier characters, how many voice samples are learned. It fills itself from your transcripts and Campaign names.
+- **Editor, Speakers:** a click on a speaker's Player offers these people; role, nicknames and character come along, never over what you set. Another name can still be typed.
+- **Editor, buttons in titled groups:** Play, Times, Show, Edit, Check and Story above; Lines, Speakers and Transcript below, each with its everyday commands as buttons (Unknown speakers, Correct names,
+  Re-transcribe range and Second voices are out of the menus) and the rarer ones under its title.
+
+## v2.88
 
 - **File → Backup folder…**: backups in a folder of your choice, for instance on a NAS: the whole database as a zip that is read back and compared, the settings, and the newest transcript of
   every session as a text file. Now, or once a day by itself. Kept: the newest 7, one a week for 8 weeks, one a month for good. The database copies on this PC can be moved there.

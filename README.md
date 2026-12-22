@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.84.1
+# Local SessionKeeper — v2.85
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.84.1 (current)
+## v2.85 (current)
+
+Editor: **Alt+J** goes to the next line whose words are most likely wrong, plays it and puts the cursor before the word Whisper was least sure of; **Alt+Enter** ticks the line Reviewed first. Ctrl+Z takes back the last tick also when the cursor stands in a line's text.
+
+## v2.84.1
 
 Faults found by a review of v2.84: Ctrl+Z in the roll finder takes back the last choice, not an older one; many rows ticked or changed at once are saved in one go; the Campaign summary counts a session transcribed twice once; the asks list and the summary close with the roll finder; editor rows are as high as their text while scrolling.
 

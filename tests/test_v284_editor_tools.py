@@ -51,7 +51,7 @@ def select(ed, row, app):
 
 
 MENUS = {
-    "lines_btn": ["Split at | …", "Bookmark this line", "Bookmarks…", "Tick Reviewed to the next speaker change", "Mark roll at line…", "Remove duplicates…"],
+    "lines_btn": ["Split at | …", "Bookmark this line", "Bookmarks…", "Tick Reviewed to the next speaker change", "Next line to check", "Mark roll at line…", "Remove duplicates…"],
     "speakers_btn": ["Unknown speakers…", "Add speaker", "Merge IDs…", "Undo merge", "Remove speaker…", "Save voiceprints", "Forget remembered initials", "Reset…"],
     "transcript_btn": ["Correct names…", "Re-transcribe range…", "Alternatives…", "⇄ Second voices…", "Show audit history", "Restore raw"],
     "more_btn": ["◀ Previous same speaker", "Events… (titled stretches of the session)", "Quests…", "Underline words Whisper was unsure of"]}

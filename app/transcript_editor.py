@@ -737,7 +737,7 @@ class TranscriptEditor(QDialog):
         self.play_shown_btn.setEnabled(self.play_filtered_btn.isEnabled()); self.play_shown_btn.setVisible(False)
         self.play_shown_btn.clicked.connect(self.play_filtered_segments); filter_row.addWidget(self.play_shown_btn)
         self.undo_btn=QPushButton("↶ Undo"); self.redo_btn=QPushButton("↷ Redo"); self.find_toggle_btn=QPushButton("🔍 Find / replace"); self.next_unreviewed_btn=QPushButton("Next unreviewed ▶")
-        self.undo_btn.setToolTip("Undo the last change to the segments (Ctrl+Z when not typing in a text box)"); self.redo_btn.setToolTip("Redo (Ctrl+Y)")
+        self.undo_btn.setToolTip("Undo the last change to the segments (Ctrl+Z; in a line you typed in, it takes back the typing)"); self.redo_btn.setToolTip("Redo (Ctrl+Y)")
         self.find_toggle_btn.setToolTip("Ctrl+F"); self.find_toggle_btn.setCheckable(True); self.next_unreviewed_btn.setToolTip("Select the next segment you have not ticked Reviewed (Ctrl+J, Ctrl+Shift+J for previous)")
         self.undo_btn.setEnabled(False); self.redo_btn.setEnabled(False)
         self.undo_btn.clicked.connect(self.undo); self.redo_btn.clicked.connect(self.redo); self.find_toggle_btn.toggled.connect(self._toggle_find_bar); self.next_unreviewed_btn.clicked.connect(lambda: self.jump_unreviewed())
@@ -793,6 +793,8 @@ class TranscriptEditor(QDialog):
                         # v2.46.1: playback and reviewing from the keyboard, also while typing in a line
                         ("Ctrl+Space",self.toggle_play_segment),("Alt+Left",self.play_previous_segment),("Alt+Right",self.play_next_segment),
                         ("Ctrl+Return",lambda: self._on_heard_line(self.review_and_next)),("Ctrl+Enter",lambda: self._on_heard_line(self.review_and_next)),("F1",self.show_shortcuts),
+                        # v2.85 (N71): the next line whose words are most likely wrong
+                        ("Alt+J",self.next_to_check),("Alt+Return",lambda: self._on_heard_line(self.review_and_check_next)),("Alt+Enter",lambda: self._on_heard_line(self.review_and_check_next)),
                         # v2.47: like YouTube, Shift+> faster and Shift+< slower (in steps of 0.25x)
                         (">",lambda: self._nudge_speed(1)),("<",lambda: self._nudge_speed(-1)),
                         ("Ctrl+G",self.go_to_time_ask),   # v2.65: go to a time
@@ -939,6 +941,7 @@ class TranscriptEditor(QDialog):
             ("Bookmark this line",self.toggle_bookmark,"Ctrl+B","Mark the selected line to come back to; press again to take the mark off. Show → ★ Bookmarked lines lists them."),
             ("Bookmarks…",self.show_bookmarks,"Ctrl+Shift+B","Choose a bookmarked line to go to."),None,
             ("Tick Reviewed to the next speaker change",self.review_run,"Ctrl+Shift+Enter","Ticks Reviewed on the selected line and on the lines straight after it by the same speaker that are showing, up to the next line by someone else. For a stretch you listened to in one go. One Ctrl+Z undoes it."),
+            ("Next line to check",self.next_to_check,"Alt+J","Goes to the next line whose words are most likely wrong (① Check first, then ② Check next), plays it and puts the cursor before the word Whisper was least sure of. The other lines stay in sight. Alt+Enter ticks the line you are on Reviewed and does the same."),None,
             ("Mark roll at line…",self.mark_roll),None,("Remove duplicates…",self.remove_duplicates)])
         self.speakers_btn=menu_button("Speakers","Unknown speakers, add, merge or remove a speaker, voiceprints, remembered initials.",[
             ("Unknown speakers…",self.unknown_speakers),None,("Add speaker",self.add_speaker),("Merge IDs…",self.merge_speakers),
@@ -1105,6 +1108,47 @@ class TranscriptEditor(QDialog):
             if r<0 or r>=n or self.table.isRowHidden(r) or self._row_reviewed(r): continue
             self._go_to_row(r); return
         self._notify("Every segment currently shown is ticked Reviewed.")
+
+    def _check_groups(self):
+        """{"first", "next", "rest"}: the ids of the lines not yet Reviewed, by how likely their words are wrong (doubt.check_order)."""
+        from .doubt import check_order
+        now={}
+        for row in range(self.table.rowCount()):
+            seg=self._row_segment(row); now[seg["_edit_id"]]=seg
+        old={x.get("_edit_id"):x for x in self.segments}
+        return check_order([dict(seg,words=old.get(eid,{}).get("words") if old.get(eid,{}).get("text","").strip()==seg["text"] else []) for eid,seg in now.items()])
+
+    def next_to_check(self):
+        """v2.85 (N71, Alt+J): the next shown line of ① Check first (when none is left, ② Check next), with every other line still there
+        to read: it plays, and the cursor stands before the word Whisper was least sure of. Nothing is changed."""
+        from .doubt import doubtful_words
+        n=self.table.rowCount(); cur=self._selected_row(); groups=self._check_groups()
+        shown=[(r,self._row_edit_id(r)) for r in list(range(cur+1,n))+list(range(0,cur+1)) if not self.table.isRowHidden(r)]
+        for name in ("first","next"):
+            left=[r for r,eid in shown if eid in groups[name]]
+            if not left: continue
+            row=left[0]; self._go_to_row(row,focus=True)
+            words=next((x.get("words") for x in self.segments if x.get("_edit_id")==self._row_edit_id(row)),None)
+            marks=doubtful_words({"text":self._row_text(row),"words":words},1.01); box=self._cw(row,3)
+            if marks and box is not None:
+                at=box.textCursor(); at.setPosition(min(marks,key=lambda m: m[3])[0]); box.setTextCursor(at)
+                if box.hasFocus(): self._cursor_in=self._cursor_of(box)   # put there by the program: the review keys go on working
+            from .activity_log import once
+            once("Next line to check","Check first" if name=="first" else "Check next")
+            self.play_selected_segment()
+            self._notify(f"Line {row+1}: {len(left)} left of {'① Check first' if name=='first' else '② Check next'} in the lines shown.")
+            return
+        self._notify("No line left to check first or next in the lines shown.")
+
+    def review_and_check_next(self):
+        """v2.85 (N71, Alt+Enter): tick the selected line Reviewed and go to the next line to check (one Ctrl+Z undoes the tick)."""
+        if self._selected_row()<0: return
+        self._tick_selected(); self.next_to_check()
+
+    def _tick_selected(self):
+        box=self._cw(self._selected_row(),4)
+        if box is not None and not box.isChecked():
+            box.setChecked(True); self._undo_capture()   # its own undo step, even when pressed quickly in a row
 
     # ---- find / replace ----
     def _toggle_find_bar(self,visible):
@@ -2541,6 +2585,11 @@ class TranscriptEditor(QDialog):
             # text wraps more, the row is made for that and stayed too tall. Fitted again whenever the box changes width.
             if event.type()==QEvent.Resize and isinstance(obj,QPlainTextEdit) and event.size().width()!=event.oldSize().width():
                 self._queue_fit(obj)
+            # v2.85: a line's text box took Ctrl+Z and Ctrl+Y even with nothing typed in it, so the tick just made with Ctrl+Enter stayed
+            if (event.type()==QEvent.ShortcutOverride and isinstance(obj,QPlainTextEdit) and obj.property("edit_id") is not None
+                    and (event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo))
+                    and not obj.document().isUndoAvailable() and not obj.document().isRedoAvailable()):
+                event.ignore(); return True   # the editor's own undo takes it
             # v2.47: > and < in a line change the speed (as on YouTube) instead of typing; speech never needs them
             if event.type()==QEvent.KeyPress and isinstance(obj,QPlainTextEdit) and event.text() in (">","<"):
                 self._nudge_speed(1 if event.text()==">" else -1); return True
@@ -4055,9 +4104,7 @@ class TranscriptEditor(QDialog):
         """v2.46.1 (Ctrl+Enter): tick the selected segment Reviewed and go to the next unreviewed one (one Ctrl+Z undoes the tick)."""
         row=self._selected_row()
         if row<0: return
-        box=self._cw(row,4)
-        if box is not None and not box.isChecked():
-            box.setChecked(True); self._undo_capture()   # its own undo step, even when pressed quickly in a row
+        self._tick_selected()
         if self._ear_on() and self._ear_playing() and not self._typing():   # v2.83: the sound goes on to the next line by itself
             self._notify(f"Line {row+1}: Reviewed"); return
         self.jump_unreviewed()
@@ -4199,8 +4246,10 @@ class TranscriptEditor(QDialog):
               ("⌨ Keys follow the sound","When ticked (above the lines): the review keys act on the line you hear, marked ⌨, not on the line you clicked"),
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
+              ("Alt+J","Next line whose words are most likely wrong: plays it, the cursor before the word Whisper was least sure of"),
+              ("Alt+Enter","Tick Reviewed, then the same as Alt+J"),
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
-              ("Ctrl+Z / Ctrl+Y","Undo / redo (when not typing in a box)"),("Enter in a line with |","Split that line there (Ctrl+Z undoes it)"),
+              ("Ctrl+Z / Ctrl+Y","Undo / redo (in a line you typed in: the typing)"),("Enter in a line with |","Split that line there (Ctrl+Z undoes it)"),
               ("Ctrl+G","Go to a time (1:22:14, 82:14 or seconds)"),
               ("Ctrl+B / Ctrl+Shift+B","Bookmark the selected line (again: take it off) / list the bookmarks to go to one"),
               ("Ctrl+Shift+Enter","Tick Reviewed on the selected line and the lines after it by the same speaker, up to the next speaker"),
@@ -4287,12 +4336,7 @@ class TranscriptEditor(QDialog):
             over=self.name_db.overlaps(self.run["recording_id"]) if hasattr(self.name_db,"overlaps") else None
             if over is None: self._notify("Where people talk over each other is not known for this recording yet: use Match voices… once. It listens for it first; you can close its window without changing a line.")
         if str(mode).startswith("check:"):   # v2.83: the words live in self.segments; the ticks are the editor's as they are now
-            from .doubt import check_order
-            now={}
-            for row in range(self.table.rowCount()):
-                seg=self._row_segment(row); now[seg["_edit_id"]]=seg
-            old={x.get("_edit_id"):x for x in self.segments}
-            checks=check_order([dict(seg,words=old.get(eid,{}).get("words") if old.get(eid,{}).get("text","").strip()==seg["text"] else []) for eid,seg in now.items()])[mode[6:]]
+            checks=self._check_groups()[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)

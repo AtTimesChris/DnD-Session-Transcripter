@@ -540,7 +540,11 @@ class TranscriptEditor(QDialog):
             if who: ids.setdefault(who.casefold(),sid)
         return lv.two_likeliest(self._row_segment(row),found,self._voice_second,ids)
 
-    def _show_voice_guesses(self):
+    def _show_voice_guesses(self,again=True):
+        row=self._key_row()
+        if row>=0 and self._staged_segment(row) is None and any(self.table.cellWidget(row,c) is None for c in range(6)):
+            if again: QTimer.singleShot(0,self,lambda: self._show_voice_guesses(False))   # v2.84.1: the row is just being built (the keyboard focus moved to it): in a moment
+            return
         guesses=self._voice_guesses()
         for n,b in enumerate(self.voice_guess_btns):
             b.setVisible(n<len(guesses))
@@ -1507,6 +1511,7 @@ class TranscriptEditor(QDialog):
         self._style_speaker_combo(speaker,sid)
         self._register_speaker_combo(speaker)
         text=QPlainTextEdit(); text.setPlainText(seg.get('text','')); text.setMinimumHeight(30); text.setMaximumHeight(TEXT_ROW_MAX)
+        text.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # see _resize_text_editor
         text.setToolTip("The text area grows with its contents. You can also resize the row.")
         text.setProperty("table_row",row)
         text.installEventFilter(self)   # v2.44: Enter on a line with | splits it
@@ -1826,9 +1831,13 @@ class TranscriptEditor(QDialog):
             if row < 0: return
             # v2.68: a QPlainTextEdit's document height is its number of lines (wrapped ones counted), not pixels: it
             # was used as pixels, so every row stayed at the smallest height and long lines had to be scrolled
+            # v2.84.1: a new row is one line high, so its box showed a scroll bar, the text wrapped narrower and the row was
+            # made for that: one line too tall once the bar was gone. Only a line over the largest height may have the bar.
+            if editor.verticalScrollBarPolicy()!=Qt.ScrollBarAlwaysOff: editor.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             height=text_row_height(editor.document().size().height(),editor.fontMetrics().lineSpacing(),
                                    editor.document().documentMargin(),editor.frameWidth())
             if editor.height()!=height: editor.setFixedHeight(height)
+            if height>=TEXT_ROW_MAX: editor.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             if row < self.table.rowCount() and self.table.rowHeight(row)!=height+6:
                 self.table.setRowHeight(row,height+6)
         except (RuntimeError, AttributeError):
@@ -2528,6 +2537,10 @@ class TranscriptEditor(QDialog):
         works as before (a new line in the text)."""
         try:
             from PySide6.QtCore import QEvent
+            # v2.84.1: rows are built just before they come into sight, when their box does not have the column's width yet: the
+            # text wraps more, the row is made for that and stayed too tall. Fitted again whenever the box changes width.
+            if event.type()==QEvent.Resize and isinstance(obj,QPlainTextEdit) and event.size().width()!=event.oldSize().width():
+                self._queue_fit(obj)
             # v2.47: > and < in a line change the speed (as on YouTube) instead of typing; speech never needs them
             if event.type()==QEvent.KeyPress and isinstance(obj,QPlainTextEdit) and event.text() in (">","<"):
                 self._nudge_speed(1 if event.text()==">" else -1); return True
@@ -3481,7 +3494,8 @@ class TranscriptEditor(QDialog):
         text,ok=QInputDialog.getText(parent,"Name this fight","Title:",text=(old or {}).get("title") or "")
         text=text.strip()
         if not ok or not text: return None
-        if old: self.name_db.update_session_event(old["id"],title=text); return dict(old,title=text)
+        if old and any(e["id"]==old["id"] for e in self.name_db.session_events(rid)):   # v2.84.1: deleted meanwhile: a new event
+            self.name_db.update_session_event(old["id"],title=text); return dict(old,title=text)
         eid=self.name_db.add_session_event(rid,fight["start"],fight["end"],text)
         return {"id":eid,"start":fight["start"],"end":fight["end"],"title":text,"note":""}
 
@@ -3810,6 +3824,7 @@ class TranscriptEditor(QDialog):
                         overrides=lambda: self.name_db.roll_overrides(run_id),
                         set_override=lambda key,field,value: self.name_db.set_roll_override(run_id,key,field,value),
                         put_back=lambda key,field,value,when: self.name_db.set_roll_override(run_id,key,field,value,when=when),   # v2.84
+                        together=getattr(self.name_db,"one_save",None),   # v2.84.1: many choices saved in one go
                         copy_override=(lambda old,new,field: self.name_db.copy_roll_override(run_id,old,new,field)) if hasattr(self.name_db,"copy_roll_override") else None,
                         override_times=lambda: self.name_db.roll_override_times(run_id) if hasattr(self.name_db,"roll_override_times") else {},
                         edit_line=self._edit_line_from_roll_finder,

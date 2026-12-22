@@ -174,7 +174,9 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
     out["events"] = events_markdown(list(events or ()), list(quotes or ()), rows) or \
         "_No events marked yet (editor: select lines → ⋯ More → Events…)._"
     from .session_points import points_markdown   # v2.83
-    out["points"] = points_markdown(points, events) or "_No points kept yet (editor: 📜 What happened)._"
+    waiting = sum(1 for p in points or () if p.get("state") == "suggested")   # v2.84.1: only kept points are exported: say what waits
+    out["points"] = points_markdown(points, events) or ("_No points kept yet" + (f": {waiting} suggestion{'s' * (waiting != 1)} to check" if waiting else "")
+                                                        + " (editor: 📜 What happened)._")
     out["quests"] = quests_markdown(list(quests or ()), recording_id, titles) or "_No quests yet (editor: ⋯ More → Quests…)._"
     party = party_lines(speaker_map, talk_shares(segments, speaker_map) if segments else None)
     if segments and party:

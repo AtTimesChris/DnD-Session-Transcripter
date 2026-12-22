@@ -1,3 +1,4 @@
+import contextlib
 import sqlite3
 import json
 import re
@@ -1308,9 +1309,23 @@ class Database:
         return {(r["row_key"], r["field"]): r["value"] for r in
                 self.conn.execute("SELECT row_key, field, value FROM roll_overrides WHERE run_id=?", (run_id,))}
 
+    @contextlib.contextmanager
+    def one_save(self):
+        """v2.84.1: the roll choices set inside are saved in one go, all or none. Each used to be written to the disk by itself:
+        60 rows ticked are about 170 saves."""
+        if getattr(self, "_one_save", False):
+            yield
+            return
+        self._one_save = True
+        try:
+            with self.conn:
+                yield
+        finally:
+            self._one_save = False
+
     def set_roll_override(self, run_id, row_key, field, value, when=None):
         """when (v2.84): the time to keep with it, for a choice put back by Ctrl+Z ("" = it had none)."""
-        with self.conn:
+        with contextlib.nullcontext() if getattr(self, "_one_save", False) else self.conn:
             if value in (None, ""):
                 self.conn.execute("DELETE FROM roll_overrides WHERE run_id=? AND row_key=? AND field=?", (run_id, row_key, field))
                 self.conn.execute("DELETE FROM roll_override_times WHERE run_id=? AND row_key=? AND field=?", (run_id, row_key, field))

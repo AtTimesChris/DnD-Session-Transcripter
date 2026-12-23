@@ -129,17 +129,25 @@ def problems(people):
     return out
 
 
+def _one_name(a, b):
+    """"Thal" and "Thalia Reed" are one character; Marcus and Marcella are two, and "The Baron" and "The Fox"."""
+    x, y = ([w for w in str(n).casefold().split() if w not in ("the", "sir", "lady", "lord", "captain", "dr", "dr.")] for n in (a, b))
+    if not x or not y:
+        return str(a).strip().casefold() == str(b).strip().casefold()
+    return x[0] == y[0] or (min(len(x[0]), len(y[0])) >= 3 and (x[0].startswith(y[0]) or y[0].startswith(x[0])))
+
+
 def played(sessions, player):
     """Which character this player had in which sessions: [{"character", "sessions": [(title, day)]}] in the order they were first played.
     sessions: database.sessions_played. A character written two ways in one line ("Thal", "Thalia Reed") counts as one when one begins like the other."""
     out = []
     for title, day, mapping in sessions:
-        names = [str(m.get("character") or "").strip() for sid, m in mapping.items() if not str(sid).startswith("_") and isinstance(m, dict)
+        names = [str(m.get("character") or "").strip() for sid, m in mapping.items() if not str(sid).startswith("_") and isinstance(m, dict) and str(m.get("role") or "") in (*PLAYS, "DM")
                  and str(m.get("player") or "").strip().casefold() == str(player).strip().casefold()]
         if not names:
             continue
         name = next((n for n in names if n), "")
-        same = next((x for x in out if x["character"].casefold()[:4] == name.casefold()[:4] and bool(name) == bool(x["character"])), None)
+        same = next((x for x in out if _one_name(x["character"], name)), None)
         if same is None:
             out.append({"character": name, "sessions": [(title, day)]})
         else:

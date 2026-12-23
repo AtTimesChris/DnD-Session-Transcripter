@@ -2363,6 +2363,8 @@ class MainWindow(QMainWindow):
         selected=runs[labels.index(choice)]
         if any(editor.run["id"] == selected["id"] for editor in self._open_editors):
             QMessageBox.information(self, "Delete version", "That version is open in an editor window. Close it first."); return
+        if getattr(self, "_readings_run", None) == selected["id"] and self._audio_worker_running():
+            QMessageBox.information(self, "Delete version", "Other readings are being prepared for that version. Press Stop in their window first."); return
         if self._diarizing_run_id == selected["id"]:
             QMessageBox.information(self, "Delete version", "Speaker identification is writing to that version. Wait for it to finish."); return
         if QMessageBox.question(self,"Confirm transcript deletion",f"Permanently delete this transcript version?\n\n{choice}\n\nThis does not delete the original recording.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
@@ -2383,7 +2385,7 @@ class MainWindow(QMainWindow):
         runs = self.db.transcript_runs(rid)
         if any(editor.run["recording_id"] == rid for editor in self._open_editors):
             QMessageBox.information(self, "Delete recording", "A transcript of this recording is open in an editor window. Close it first."); return
-        if self._audio_worker_running() and (self.active_recording_id == rid or self._diarizing_run_id in {r["id"] for r in runs}):
+        if self._audio_worker_running() and (self.active_recording_id == rid or {self._diarizing_run_id, getattr(self, "_readings_run", None)} & {r["id"] for r in runs}):
             QMessageBox.information(self, "Delete recording", "This recording is being transcribed or identified. Wait for it to finish."); return
         busy = self.db.conn.execute("SELECT COUNT(*) FROM processing_tasks WHERE recording_id=? AND stage='Running'", (rid,)).fetchone()[0]
         if busy:
@@ -2924,7 +2926,7 @@ class MainWindow(QMainWindow):
             if not rec or not cfg.get("match_voices_after_identify", True) or any(editor.run["id"] == run_id for editor in self._open_editors):
                 return False
             segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
-            fresh = lv.give_ids(segments)   # a transcript never opened in the editor
+            fresh = lv.give_ids(segments, run_id)   # a transcript never opened in the editor
             own, others, roles, recs = lv.learning_lines(rec["id"], segments, mapping, self.db.reviewed_versions(
                 rec["campaign_id"], run_id, bool(cfg.get("voiceprints_share_across_campaigns", True))))
             lines = {s["_edit_id"]: (rec["id"], lv.line_key(s)) for s in segments if not s.get("speaker_confirmed") and lv.has_sound(s)}
@@ -2950,7 +2952,7 @@ class MainWindow(QMainWindow):
         self._start_follow(worker, run_id, "Match voices", "Comparing each line's voice…", self._voices_after_done)
         return True
 
-    def _start_follow(self, worker, run_id, title, label, done):
+    def _start_follow(self, worker, run_id, title, label, done, failed=None):
         """v2.83: a run that follows Identify speakers, in the same place: one audio run at a time, Stop, and the queue
         waits until on_diarization_thread_finished has no step left."""
         thread = QThread(self); worker.moveToThread(thread)
@@ -2959,7 +2961,7 @@ class MainWindow(QMainWindow):
         bar.setWindowTitle(title); bar.setWindowModality(Qt.NonModal); bar.setMinimumDuration(0)
         bar.canceled.connect(worker.stop, Qt.DirectConnection)   # at once: the worker's own thread is busy
         worker.progress.connect(bar.setLabelText)
-        worker.finished.connect(done); worker.failed.connect(self._follow_failed)
+        worker.finished.connect(done); worker.failed.connect(failed or self._follow_failed)
         for signal in (worker.finished, worker.failed):
             signal.connect(thread.quit); signal.connect(worker.deleteLater)
         thread.started.connect(worker.run)
@@ -3001,7 +3003,7 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, title, f"Whisper listens again to {lines} lines of {len(todo)} session(s), about {minutes} minutes on the graphics card. You can go on working; Stop keeps what "
                                 "was heard so far.\n\nNothing in the transcripts changes. In the editor, Show → “Another reading fits better” then lists the lines to look at.\n\nStart?") != QMessageBox.Yes:
             return
-        self._readings_left, self._readings_done = todo, []
+        self._readings_left, self._readings_done, self._readings_missed, self._readings_stopped = todo, [], [], False
         self._diarization_last_error, self._diarization_cancelled, self._diarization_status_text = "", False, "Other readings are ready"
         self._run_starting(); self._readings_next(None)
 
@@ -3021,13 +3023,28 @@ class MainWindow(QMainWindow):
                 reader = o.Reader(rid, rec["original_path"], self.config.get("recordings_dir", "recordings"), cfg.get("whisper_model", "large-v3"), "cuda", cfg.get("whisper_compute_type", "float16"))
                 worker = ReadingsWorker(reader, jobs, Path(rec["filename"]).stem)
             except Exception:
-                self.logger.exception("Other readings could not start"); continue
+                self.logger.exception("Other readings could not start"); self._readings_missed.append(Path(self.db.get_recording(rid)["filename"]).stem if self.db.get_recording(rid) else "a session"); continue
             self._readings_run = run_id
             worker.part.connect(self._readings_part)
-            self._start_follow(worker, run_id, "Other readings", "Loading Whisper…", self._readings_over)
+            self._start_follow(worker, run_id, "Other readings", "Loading Whisper…", self._readings_over, self._readings_failed)
             self._voice_follow, self._diarizing_run_id = (run_id, ["_readings_next"]), None   # it does not write to the transcript: the editor may open meanwhile
             return True
+        self._readings_run = None
+        lines, missed = sum(self._readings_done), self._readings_missed
+        self._diarization_status_text = f"Other readings: {lines} lines listened to"
+        self._notify(f"Other readings: {lines} lines listened to" + (" before you stopped it" if self._readings_stopped else "") + "." +
+                     (f" It did not work for {', '.join(missed)} (see the log); what was heard there before is kept." if missed else "") +
+                     (" Editor → Show → “Another reading fits better, and it matters” is the place to start." if lines else ""))
         return False
+
+    def _readings_failed(self, message):
+        self._close_diarization_progress()
+        self.logger.error("Other readings failed: %s", message)
+        rec = self.db.conn.execute("SELECT r.filename FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id WHERE t.id=?", (self._readings_run,)).fetchone()
+        self._readings_missed.append(Path(rec[0]).stem if rec else "a session")
+        worker = self.diarization_worker
+        if worker is not None and worker.stopped():   # you pressed Stop while it was still loading
+            self._readings_left, self._readings_stopped = [], True
 
     def _readings_part(self, payload):
         from .readings_panel import keep
@@ -3045,10 +3062,7 @@ class MainWindow(QMainWindow):
         log_result("Other readings prepared", f"{data['lines']} lines", f"{data['seconds']} s", "stopped" if data["stopped"] else "")
         self._readings_done.append(data["lines"])
         if data["stopped"]:
-            self._readings_left = []
-        if not self._readings_left:
-            self._notify(f"Other readings: {sum(self._readings_done)} lines listened to" + (" before you stopped it" if data["stopped"] else "") +
-                         ". Editor → Show → “Another reading fits better, and it matters” is the place to start.")
+            self._readings_left, self._readings_stopped = [], True
 
     def _missed_after(self, run_id):
         """v2.83: listen to the speech with no line (Missed speech) after Identify speakers; what is heard is kept for the
@@ -3211,7 +3225,7 @@ class MainWindow(QMainWindow):
                 left.append(f"{title} (has edits that were not saved: open it once)"); continue
             as_read = run["segments_json"]
             segments, mapping = json.loads(run["segments_json"] or "[]"), json.loads(run["speaker_map_json"] or "{}")
-            lv.give_ids(segments)
+            lv.give_ids(segments, run["id"])
             own, others, roles, recs = lv.learning_lines(rec["id"], segments, mapping, self.db.reviewed_versions(camp, run["id"], share))
             lines = {s["_edit_id"]: (rec["id"], lv.line_key(s)) for s in segments if not s.get("speaker_confirmed") and lv.has_sound(s)}
             known = {k: lv.unpack(v) for k, v in self.db.line_voices(recs).items()}

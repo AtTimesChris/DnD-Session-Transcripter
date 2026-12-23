@@ -2717,14 +2717,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
         return ddb_log.compare(ddb_log.in_session(rolls, where["start"], length), said, listed)
 
     def _listed_for_the_log(self):
-        """The rolls of the list as ddb_log.place wants them. An attack of the DM has its target as the person, so it has nobody here."""
+        """The rolls of the list as ddb_log.place wants them. The DM's have nobody here: an attack has its target as the
+        person, and the log calls the DM otherwise than the list."""
         out = []
         for x in self.log_rows():
             total = x.get("damage") if x.get("kind") == "damage" else x.get("total")
             if x.get("kind") not in ("roll", "damage", "healing") or (total is None and not x.get("die")):
                 continue
             kind = x["kind"] if x["kind"] != "roll" else x.get("check_kind") or ""
-            out.append({"t": float(x["start"]), "total": total, "die": x.get("die"), "kind": kind, "who": "" if x.get("check_kind") == "dm_attack" else x.get("character") or x.get("player") or ""})
+            out.append({"t": float(x["start"]), "total": total, "die": x.get("die"), "kind": kind, "who": "" if x.get("check_kind") == "dm_attack" or x.get("role") == "DM" else x.get("character") or x.get("player") or ""})
         return out
 
     def _from_the_log(self, dismissed):

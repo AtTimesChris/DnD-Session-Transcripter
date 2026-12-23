@@ -1492,6 +1492,7 @@ class TranscriptEditor(QDialog):
         self._save_error=message
         if self.logger: self.logger.error("Transcript background autosave failed for %s: %s",self.run["id"],message)
         self.playback_label.setToolTip("Transcript autosave error: "+message)
+        self._notify("Your last changes could not be saved yet: "+message+". It is tried again with your next change, and when you close the editor.")   # v2.95.1: the label is often hidden
 
     def _background_save_finished(self):
         worker=self.sender()

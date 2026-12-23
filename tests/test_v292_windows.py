@@ -36,6 +36,7 @@ def test_the_window_puts_it_right_on_your_yes_and_does_one_job_at_a_time(tmp_pat
     top, inner = nas(tmp_path); saved = []; monkeypatch.setattr("app.config.save_config", lambda c: saved.append(dict(c))); monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
     cfg = {"backup_folder": str(inner), "backups_dir": str(tmp_path)}
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No); w = backup_window.BackupWindow(cfg, "x", "y"); w.put_right(); assert cfg["backup_folder"] == str(inner) and (inner / "Backup").exists()
+    cfg["backup_folder_as_is"] = ""   # v2.95.1: a No is remembered for that folder
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes); w.put_right()
     assert bf.Path(cfg["backup_folder"]) == top and saved and "2 backup(s) there" in w.there.text()
     seen = []; monkeypatch.setattr(backup_window, "run_blocking_in_thread", lambda *a, **k: seen.append((w.now_btn.isEnabled(), w.move_btn.isEnabled(), w.browse_btn.isEnabled())) or {"file": "f", "size": 1, "texts": 0, "left": [], "removed": []})
@@ -61,7 +62,7 @@ def test_every_working_window_has_its_own_icon(app):
 
 
 def test_which_character_in_which_session():
-    m = lambda who, char: {"S1": {"player": who, "character": char}}
+    m = lambda who, char: {"S1": {"player": who, "character": char, "role": "Player"}}
     got = pp.played([("One", "2026-01-01", m("Sam", "Thal")), ("Two", "2026-02-01", m("sam", "Thalia Reed")), ("Three", "", m("Sam", "Brakk")), ("Four", "2026-03-01", m("Sam", "")), ("Five", "2026-04-01", m("Robin", "Thalia"))], "Sam")
     assert [(x["character"], [t for t, _d in x["sessions"]]) for x in got] == [("Thalia Reed", ["One", "Two"]), ("Brakk", ["Three"]), ("", ["Four"])]
     assert pp.sheet_line({"classes": "Rogue 3", "race": "Halfling", "hp_max": 22, "ac_estimate": 16, "passive": {"perception": 13}, "spells": [1, 2]}) == "Rogue 3, Halfling · 22 hit points · AC about 16 · passive Perception 13 · 2 spells"

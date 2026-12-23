@@ -46,6 +46,9 @@ class ReadingsWorker(QObject):
 
     cancel = stop
 
+    def stopped(self):
+        return self._stop.is_set()
+
     @goes_first
     def run(self):
         began, done, size, model = time.monotonic(), 0, 24 * o.BATCH, None

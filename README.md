@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.95
+# Local SessionKeeper — v2.95.1
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,18 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.95 (current)
+## v2.95.1 (current)
+
+Faults in the new parts of v2.92 to v2.95, found by two reviewers before you had started them:
+- **Backup folder:** putting the wrongly chosen folder right moves only files the program made; one that is open elsewhere stays and is named, and the rest goes on; never beside a running backup. A folder
+  of your own called Backup is no longer taken for the program's, and a No is asked once.
+- **Player Assignment:** other names you change under Character sheets… are not undone by Save. Two characters with names alike (Marcus, Marcella) are two. The DM "leads the game" instead of "no character".
+- **D&D Beyond log:** a roll that is in your list is recognised there also when the program guessed another person or kind, and the DM's too; it was offered a second time. One row of your list counts as
+  one match.
+- **Prepare other readings:** a session that fails is named and the others go on. The session being listened to cannot be deleted. Prepared readings are still found after Identify speakers.
+- **Editor:** when a save in the background fails, the yellow bar says so.
+
+## v2.95
 
 - **Main window, Transcript → 🔊 Prepare other readings…:** for one or more selected sessions Whisper listens again to every line that still has its own words, so the editor's lists "Another reading fits
   better" are filled when you open them. About 20 minutes a session on the graphics card; you can go on working, and Stop keeps what was heard.

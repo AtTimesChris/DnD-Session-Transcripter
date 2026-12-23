@@ -232,12 +232,12 @@ def place(rolls, said, duration, listed=()):
     window = BEFORE + AFTER
     seldom = -math.log(1 - math.exp(-1 / duration * window))
     weight = {n: -math.log(1 - math.exp(-c / duration * window)) for n, c in count.items()}
-    votes = [(r["at"] - t, i, weight[n], False) for i, r in enumerate(rolls) for t, n in said if n in _numbers(r)]
+    votes = [(r["at"] - t, i, weight[n], -1) for i, r in enumerate(rolls) for t, n in said if n in _numbers(r)]
     for i, r in enumerate(rolls):
-        for row in listed:
+        for k, row in enumerate(listed):
             more = _agrees(r, row)
             if more is not None:
-                votes.append((r["at"] - row["t"], i, weight.get(row.get("total"), seldom) + more, more >= IN_LIST + SURE_KIND + SURE_WHO))
+                votes.append((r["at"] - row["t"], i, weight.get(row.get("total"), seldom) + more, k if more >= IN_LIST + SURE_KIND + SURE_WHO else -1))   # the row of your list, when it is surely this roll
     votes.sort()
     if not votes:
         return None
@@ -250,7 +250,7 @@ def place(rolls, said, duration, listed=()):
             if not inside[j]:
                 del inside[j]
             a += 1
-        surely = sum(any(y for _x, y in ws) for ws in inside.values())
+        surely = min(sum(any(y >= 0 for _x, y in ws) for ws in inside.values()), len({y for ws in inside.values() for _x, y in ws if y >= 0}))   # one row stands for one roll
         if len(inside) >= LEAST_ROLLS or surely >= 2:
             total = sum(max(ws)[0] for ws in inside.values())
             best_at.append((total, len(inside), a, b, surely))
@@ -289,6 +289,14 @@ def compare(rolls, said, listed):
                 for more in [_agrees(r, row)] if more is not None]   # the same person and kind before the nearest
         if near:
             k = min(near)[2]; taken.add(k); r["state"], r["said_at"] = "listed", listed[k]["t"]
+            place_said = heard(r)
+            if place_said:
+                used.add(place_said[2])
+    for r in out:   # then one with only the number: the person or kind in your list may be a guess of the program
+        near = [(abs(row["t"] - r["t"]), k) for k, row in enumerate(listed) if r["state"] != "listed" and k not in taken and -20 <= row["t"] - r["t"] <= 60
+                and (row.get("total") == r["total"] or (row.get("die") and row["die"] == r.get("natural")))]
+        if near:
+            k = min(near)[1]; taken.add(k); r["state"], r["said_at"] = "listed", listed[k]["t"]
             place_said = heard(r)
             if place_said:
                 used.add(place_said[2])

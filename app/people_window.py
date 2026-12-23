@@ -63,8 +63,7 @@ class PeopleWindow(QDialog):
         head.setStretchLastSection(True)
         self.table.verticalHeader().hide(); self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         layout.addWidget(self.table, 1)
-        self.known = [str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id)]
-        self.characters = sorted({str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id) if str(e["category"] or "") == "Character"}, key=str.casefold)
+        self._read_names()
         # v2.92: what belongs to the selected player
         self.about = QLabel(); self.about.setTextFormat(Qt.RichText); self.about.setWordWrap(True); self.about.setAlignment(Qt.AlignTop | Qt.AlignLeft); self.about.setMinimumHeight(150)
         self.about.setTextInteractionFlags(Qt.TextSelectableByMouse); layout.addWidget(self.about)
@@ -92,6 +91,13 @@ class PeopleWindow(QDialog):
                           if self.first else "Nobody yet: add the people at your table, and they are offered in the editor from the first session on.")
         from .window_state import remember, separate; remember(self); separate(self)
         from .notices import attach; attach(self)
+
+    def _read_names(self):
+        """Campaign names as they are now: every name, the characters to choose from, and each one's other names."""
+        entries = self.db.campaign_dictionary_entries(self.campaign_id)
+        self.known = [str(e["canonical_name"]) for e in entries]
+        self.also = {str(e["canonical_name"]).casefold(): str(e["also_known_as"] or "") for e in entries}
+        self.characters = sorted({str(e["canonical_name"]) for e in entries if str(e["category"] or "") == "Character"}, key=str.casefold)
 
     # ---- v2.92: the selected player
     def _read_sheets(self):
@@ -125,7 +131,8 @@ class PeopleWindow(QDialog):
                        "no D&amp;D Beyond sheet is linked yet: Character sheets… → import it with its link."))
         for x in pp.played(self.sessions, name):
             days = [d for _t, d in x["sessions"] if d]
-            out.append(f"<b>{safe(x['character'] or 'No character set')}</b> in {len(x['sessions'])} session(s)" + (f", {format_day(days[0])} to {format_day(days[-1])}" if len(days) > 1 else f", {format_day(days[0])}" if days else "") +
+            dm = self.table.cellWidget(r, ROLE).currentText() == "DM"
+            out.append(f"<b>{safe(x['character'] or ('Leads the game' if dm else 'No character set'))}</b> in {len(x['sessions'])} session(s)" + (f", {format_day(days[0])} to {format_day(days[-1])}" if len(days) > 1 else f", {format_day(days[0])}" if days else "") +
                        ": " + safe(", ".join(t for t, _d in x["sessions"][:14])) + (" …" if len(x["sessions"]) > 14 else ""))
         if p and p["voices"]:
             n = p.get("voice_runs") or p["voices"]
@@ -142,6 +149,13 @@ class PeopleWindow(QDialog):
     def character_sheets(self):
         from .campaign_dictionary import CampaignDictionaryDialog
         CampaignDictionaryDialog(self.db, self.campaign_id, self).exec()
+        before = self.also; self._read_names()   # v2.95.1: what you changed there is not undone by Save here
+        for r in range(self.table.rowCount()):
+            box, item = self.table.cellWidget(r, CHARACTER), self.table.item(r, ALSO)
+            who = box.currentText().strip()
+            box.blockSignals(True); box.clear(); box.addItem(""); box.addItems(self.characters); box.setCurrentText(who); box.blockSignals(False)
+            if item.text().strip() == before.get(who.casefold(), "").strip():
+                item.setText(self.also.get(who.casefold(), ""))
         self._read_sheets(); self.show_about()
 
     def _put(self, p):
@@ -155,8 +169,7 @@ class PeopleWindow(QDialog):
         role = QComboBox(); role.addItems(ROLES); role.setCurrentText(p["role"] if p["role"] in ROLES else "Player"); self.table.setCellWidget(r, ROLE, role)
         who = QComboBox(); who.setEditable(True); who.setCompleter(None); who.addItem(""); who.addItems(self.characters); who.setCurrentText(p["character"]); self.table.setCellWidget(r, CHARACTER, who)
         role.currentTextChanged.connect(lambda t, w=who: w.setEnabled(t in pp.PLAYS)); who.setEnabled(role.currentText() in pp.PLAYS)
-        also = {str(e["canonical_name"]).casefold(): str(e["also_known_as"] or "") for e in self.db.campaign_dictionary_entries(self.campaign_id)}
-        who.currentTextChanged.connect(lambda t, item=self.table.item(r, ALSO): item.setText(also.get(t.strip().casefold(), "")))   # each character has its own
+        who.currentTextChanged.connect(lambda t, item=self.table.item(r, ALSO): item.setText(self.also.get(t.strip().casefold(), "")))   # each character has its own
         who.currentTextChanged.connect(lambda *_: self.show_about()); role.currentTextChanged.connect(lambda *_: self.show_about())
         show = QCheckBox(); show.setChecked(not p["hidden"]); self.table.setCellWidget(r, SHOWN, show)
         return r
@@ -186,6 +199,9 @@ class PeopleWindow(QDialog):
         lost = [f"{p['character']}: {p['also']}" for p in people if p["also"] and p["character"] and p["character"].casefold() not in known]
         if wrong:
             QMessageBox.information(self, "Player Assignment", "Please put this right first:\n\n" + "\n".join(wrong)); return
+        for p in people:
+            if " ".join(p["also"].split()) == " ".join(self.also.get(p["character"].casefold(), "").split()):
+                p.pop("also")   # not changed here: Campaign names stays as it is
         self.db.save_people(self.campaign_id, people)
         if lost:
             QMessageBox.information(self, "Player Assignment", "Saved. Only these other names could not be kept, because the character is not in Campaign names yet:\n\n" + "\n".join(lost) +

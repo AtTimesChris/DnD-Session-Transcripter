@@ -63,21 +63,30 @@ class BackupWindow(QDialog):
         """v2.92: the program's own Backup folder was chosen instead of the folder it is in: a second set was made inside it. On your yes the one above is
         used, and what was made inside goes up to where it belongs."""
         folder = self._ready(); above = bf.one_too_deep(folder) if folder else None
-        if above is None:
+        if above is None or str(folder) == str(self.config.get("backup_folder_as_is") or ""):
             return
         inside = bf.made_inside(folder)
         if QMessageBox.question(self, "Backup folder", f"{folder} is the program's own folder for the backups. The one to choose is the folder above it:\n{above}\n\n" +
                                 (f"{len(inside)} file(s) made inside it are moved up to where the others are; nothing is overwritten.\n\n" if inside else "") + "Put this right?",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
-            return
-        left = bf.move_up(folder)
+            self.config["backup_folder_as_is"] = str(folder)   # v2.95.1: your No holds for this folder; it is not asked again
+            from .config import save_config
+            save_config(self.config); return
+        try:
+            left = bf.move_up(folder)
+        except OSError as exc:
+            QMessageBox.warning(self, "Backup folder", f"Nothing was moved: {exc}"); return
         self.folder.setText(str(above).replace("\\", "/")); self._store(); self.refresh()
         result("Backup folder put right", f"{len(inside) - len(left)} files moved up")
         if left:
-            QMessageBox.information(self, "Backup folder", "These stayed where they are, because one with that name is there already:\n" + "\n".join(left[:10]))
+            QMessageBox.information(self, "Backup folder", "These stayed where they are, because they are open in another program, or another file with that name is there already:\n" + "\n".join(left[:10]))
 
     def _save(self, *_):
-        self._store(); self.put_right(); self.refresh()
+        changed = self.folder.text().strip() != (self.config.get("backup_folder") or "")
+        self._store()
+        if changed:
+            self.put_right()
+        self.refresh()
 
     def _store(self):
         folder, daily = self.folder.text().strip(), self.daily.isChecked()

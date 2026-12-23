@@ -6,7 +6,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.95"
+APP_VERSION = "2.95.1"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -54,6 +54,7 @@ def default_config() -> dict:
         # v2.88: File → Backup folder… ("" = none chosen)
         "backup_folder": "",
         "backup_folder_daily": True,
+        "backup_folder_as_is": "",   # v2.95.1: you said No to using the folder above this one
     }
 
 def load_config() -> dict:

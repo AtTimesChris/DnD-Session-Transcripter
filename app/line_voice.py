@@ -47,13 +47,14 @@ def reviewed_lines(segments, speaker_map):
     return out
 
 
-def give_ids(segments):
-    """Lines of a transcript never opened in the editor have no id yet: give them one, as the editor does. -> how many."""
-    import uuid
+def give_ids(segments, run_id):
+    """Lines of a transcript never opened in the editor have no id yet: give them the one the editor gives (other_readings.line_id), so that what is kept
+    by id, such as prepared readings, is found again. -> how many."""
+    from .other_readings import line_id
     n = 0
-    for s in segments:
+    for k, s in enumerate(segments):
         if not s.get("_edit_id"):
-            s["_edit_id"] = str(uuid.uuid4()); n += 1
+            s["_edit_id"] = line_id(run_id, k, s); n += 1
     return n
 
 

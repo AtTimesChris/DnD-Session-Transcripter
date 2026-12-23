@@ -2552,6 +2552,58 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(50, lambda: editor.go_to_time(start))
         return True
 
+    def work_out_rolls(self, run_ids, parent=None):
+        """v2.111: find the rolls of these transcript versions again and save their figures, as opening and closing each roll finder would, without
+        showing it. Transcripts and your choices are not changed. -> what changed, in a line ("" when stopped before the first)."""
+        from PySide6.QtWidgets import QApplication
+        from .activity_log import result as log_result
+        from .notices import hushed
+        from .roll_finder_dialog import news
+        done, left, count = 0, [], {"new": 0, "changed": 0, "gone": 0}
+        bar = QProgressDialog("Finding the rolls again…", "Stop", 0, len(run_ids), parent or self); bar.setWindowTitle("Campaign summary"); bar.setWindowModality(Qt.ApplicationModal); bar.setMinimumDuration(0); bar.setAutoReset(False)
+        try:
+            for n, run_id in enumerate(run_ids):
+                row = self.db.conn.execute("SELECT t.*, r.filename FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id WHERE t.id=?", (run_id,)).fetchone()
+                if row is None:
+                    continue
+                name = Path(row["filename"]).stem; bar.setLabelText(f"Finding the rolls of {name} again…"); bar.setValue(n); QApplication.processEvents()
+                if bar.wasCanceled():
+                    break
+                if self._diarizing_run_id == run_id:
+                    left.append(f"{name} (Identify speakers is writing to it)"); continue
+                editor = next((e for e in self._open_editors if e.run["id"] == run_id), None); hidden = editor is None
+                if hidden and (Path(self.config.get("backups_dir", "backups")) / "transcript_drafts" / f"{run_id}.json").exists():
+                    left.append(f"{name} (has edits that were not saved: open it once)"); continue
+                before = self.db.roll_log(run_id)
+                try:
+                    with hushed():
+                        if hidden:
+                            rec = self.db.get_recording(row["recording_id"])
+                            editor = TranscriptEditor(dict(row, recording_name=row["filename"]), self, None, [], [], {}, self.config.get("backups_dir", "backups"), None, str(self.db.path), None,
+                                                      name_db=self.db, campaign_id=rec["campaign_id"])
+                        shown = getattr(editor, "_roll_finder", None); window = editor.roll_finder(quiet=True)
+                        figures = getattr(window, "_progress_figures", None)
+                        if figures and self.db.meta_get(ROLL_PROGRESS_KEY.format(run_id)):   # the main window's Rolls checked, where there was one
+                            self.db.meta_set(ROLL_PROGRESS_KEY.format(run_id), json.dumps({"pct": int(figures[0]), "done": int(figures[1]), "rows": int(figures[2])}))
+                        if window is not None and window is not shown:
+                            window.deleteLater()
+                    after = self.db.roll_log(run_id)
+                    changed = news(before, after) or {"new": [] if before else after, "changed": after if before else {}, "gone": 0}   # None: nothing to compare with
+                    count["new"] += len(changed["new"]); count["changed"] += len(changed["changed"]); count["gone"] += changed["gone"]; done += 1
+                except Exception:
+                    self.logger.exception("Rolls of %s could not be worked out again", name); left.append(f"{name} (see the log)")
+                finally:
+                    if hidden and editor is not None:
+                        editor._discard_unsaved = True; editor.reject(); editor.deleteLater()
+        finally:
+            bar.blockSignals(True); bar.close(); bar.deleteLater()
+        log_result("Campaign figures worked out again", f"{done} sessions", f"{count['new']} new rows", f"{count['changed']} read differently", f"{count['gone']} gone")
+        if not done and not left:
+            return ""
+        self.refresh_recordings()
+        return (f"Worked out again: {done} session(s). {count['new']} rolls or damage rows new, {count['changed']} read differently, {count['gone']} gone." +
+                (f" Left out: {'; '.join(left)}." if left else ""))
+
     def search_transcripts(self):
         """v2.65: Search transcripts: find words in every transcript of the selected campaign (one window per campaign)."""
         cid = self.current_campaign_id

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.110
+# Local SessionKeeper — v2.111
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.110 (current)
+## v2.111 (current)
+
+- **Campaign summary:** it adds up the figures saved when each session's roll finder was last closed, found by the roll finder of that day. A line at the top now says how many sessions are out of date (saved
+  before the roll finder last got better, before you last changed the transcript, or never opened), and **↻ Work them out again** does them all: about four seconds a session, without opening them.
+- No transcript and no choice of yours is changed. A session with edits that were not saved is left out and named. When you open a session's roll finder later it still says what is new since you last saw it.
+- On a copy of your campaign all ten sessions were out of date (the oldest from 7 December): 266 rows are read differently now, and most rolls that stood under a nameless “Speaker 05” have a person.
+
+## v2.110
 
 - **Session and Campaign summary, damage:** when the last time a damage number was said was a repeat of itself (“21.” … “21 damage.”), that damage was counted nowhere. In ten sessions 17 damage numbers were
   missing, 136 of 1,142 points: **the totals per person go up**. The fault is older than v2.109. Close and open the roll finder of a session once to save its new figures.

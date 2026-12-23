@@ -3946,10 +3946,12 @@ class TranscriptEditor(QDialog):
             rf.add_roll_at(edit_id,selected=ids if len(ids)>1 else None)
         else: rf.select_line(edit_id)
 
-    def roll_finder(self):
+    def roll_finder(self,quiet=False):
+        """quiet (v2.111): the window is built and its rows saved, but it is not shown (main_window.work_out_rolls). -> the window, or None."""
         # v2.45: the roll finder stays open beside the editor; pressing the button again brings it to the front
         open_rf=getattr(self,"_roll_finder",None)
         if open_rf is not None and open_rf.isVisible():
+            if quiet: open_rf._reload(); return open_rf
             open_rf.showNormal(); open_rf.raise_(); open_rf.activateWindow(); return
         """v2.37 / v2.39: rolls, pass / fail, damage; lines can be corrected from the window; results kept per version."""
         if self.name_db is None or not self.campaign_id:
@@ -3961,7 +3963,9 @@ class TranscriptEditor(QDialog):
         import time as _time
         opened=_time.perf_counter()
         try: self._read_rows()
-        except Exception as e: self._timestamp_problem(e); return
+        except Exception as e:
+            if quiet: raise
+            self._timestamp_problem(e); return
         rec=self.name_db.get_recording(self.run['recording_id']) if hasattr(self.name_db,"get_recording") else None
         # v2.82: the day it was played, when you set it (the file's date can be a later copy); the level set by hand
         when=str((rec["played_on"] if "played_on" in rec.keys() else "") or rec["file_modified"] or rec["imported_at"] or "") if rec else ""
@@ -4120,6 +4124,19 @@ class TranscriptEditor(QDialog):
             path.parent.mkdir(parents=True,exist_ok=True)
             tmp=path.with_suffix(".tmp")
             tmp.write_text(json.dumps(answers,ensure_ascii=False,indent=1),encoding="utf-8"); tmp.replace(path)
+        from .config import APP_VERSION
+        from .roll_refresh import UNSEEN_KEY
+        unseen=UNSEEN_KEY.format(run_id)
+        def save_log(rows): self.name_db.save_roll_log(run_id,rows,version=APP_VERSION)
+        def last_log():   # v2.111: the rows as you last saw them, also when they were worked out again since, without this window
+            kept=self.name_db.meta_get(unseen) if hasattr(self.name_db,"meta_get") else None
+            if quiet: return self.name_db.roll_log(run_id)
+            if kept:
+                self.name_db.meta_set(unseen,"")
+                try: return json.loads(kept)
+                except ValueError: pass
+            return self.name_db.roll_log(run_id)
+        if quiet: save_answers=None   # it may ask a question; the answers file is written when you open the window
         ctx=RollContext(data=data,session_level=session_level,who=self._who,save_answers=save_answers,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
                         speakers=lambda: [(sid,self._who(sid)) for sid in self._speaker_ids()],
                         spells=lambda: spells_from_books(self.name_db.reference_texts(self.campaign_id)) if hasattr(self.name_db,"reference_texts") else {},
@@ -4133,13 +4150,15 @@ class TranscriptEditor(QDialog):
                         editor_line=lambda: self._row_edit_id(self.table.currentRow()) if self.table.currentRow()>=0 else None,
                         roll_types=lambda: self.name_db.roll_types(self.campaign_id) if hasattr(self.name_db,"roll_types") else [],
                         set_roll_types=lambda names: self.name_db.set_roll_types(self.campaign_id,names) if hasattr(self.name_db,"set_roll_types") else None,
-                        save_log=lambda rows: self.name_db.save_roll_log(run_id,rows),
+                        save_log=save_log,
+                        logs_info=(lambda: self.name_db.roll_log_info(self.campaign_id)) if hasattr(self.name_db,"roll_log_info") else None,   # v2.111
+                        work_out=getattr(self.parent(),"work_out_rolls",None),
                         save_progress=lambda pct,done,rows: self._save_roll_progress(run_id,pct,done,rows),
                         campaign_logs=lambda: self.name_db.campaign_roll_logs(self.campaign_id),
                         apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
                         follow=follow,speed=speed,play_again=lambda a,b: self._play_range(a,b,again=True),
-                        last_log=(lambda: self.name_db.roll_log(run_id)) if hasattr(self.name_db,"roll_log") else None,
+                        last_log=last_log if hasattr(self.name_db,"roll_log") else None,
                         stat_blocks=stat_blocks if hasattr(self.name_db,"reference_source_list") else None,
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
@@ -4152,9 +4171,14 @@ class TranscriptEditor(QDialog):
                         session_name=Path(str(self.run.get("recording_name") or "")).stem)
         d=data()
         if not d["events"]:
+            if quiet: save_log([]); return None
             self._notify("No checks or rolls were found in this transcript."); return
         first_data.append(d)
+        if quiet and hasattr(self.name_db,"meta_get") and not self.name_db.meta_get(unseen):
+            before=self.name_db.roll_log(run_id)
+            if before: self.name_db.meta_set(unseen,json.dumps(before,ensure_ascii=False))
         dlg=RollFinderDialog(ctx,fmt_time,self)
+        if quiet: return dlg   # its rows are saved; it was never shown, and what you had open last stays as it was
         dlg.open_on_last_row()   # v2.65: on the row you were on when you closed it last
         if self.logger: self.logger.info("Roll finder | run=%s | rolls=%s | opened in %d ms",run_id,len(d["events"]),(_time.perf_counter()-opened)*1000)
         # v2.45: not modal, so the editor can be used at the same time (it was blocked while the roll finder was open)

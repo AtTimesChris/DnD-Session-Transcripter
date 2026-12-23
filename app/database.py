@@ -1512,8 +1512,11 @@ class Database:
         return {(r[0], r[1]): r[2] for r in self.conn.execute(
             "SELECT row_key, field, changed_at FROM roll_override_times WHERE run_id=?", (run_id,))}
 
-    def save_roll_log(self, run_id, rows):
+    def save_roll_log(self, run_id, rows, version=None):
+        """version (v2.111): the program version that worked them out (roll_refresh.out_of_date)."""
         with self.conn:
+            if version:
+                self.conn.execute("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)", (f"roll_log_version|{run_id}", str(version)))
             self.conn.execute("INSERT OR REPLACE INTO roll_log(run_id,saved_at,rows_json) VALUES(?,?,?)",
                               (run_id, now_iso(), json.dumps(rows, ensure_ascii=False)))
 
@@ -1602,6 +1605,25 @@ class Database:
         for r in self.conn.execute("SELECT l.run_id, rec.filename, l.rows_json FROM roll_log l JOIN transcript_runs t ON t.id=l.run_id "
                                    "JOIN recordings rec ON rec.id=t.recording_id WHERE rec.campaign_id=? ORDER BY rec.position", (campaign_id,)):
             out.append((r["run_id"], r["filename"], json.loads(r["rows_json"])))
+        return out
+
+    def roll_log_info(self, campaign_id):
+        """v2.111: [{"run", "recording", "name", "saved", "version", "edited"}] of the version of each recording whose rolls count in the Campaign
+        summary; a recording without any roll log has its most Reviewed version, with "saved" None (none when nobody there has a role)."""
+        from .trends import one_version
+        kept = {run for run, _name, _rows in one_version(self.campaign_roll_logs(campaign_id))}
+        out = []
+        for rec in self.recordings(campaign_id):
+            runs = self.transcript_runs(rec["id"])
+            run = next((r for r in runs if r["id"] in kept), None)
+            if run is None:
+                run = max((r for r in runs if '"DM"' in str(r["speaker_map_json"] or "")), key=lambda r: (int(r["reviewed_count"] or 0), str(r["created_at"])), default=None)
+            if run is None:
+                continue
+            log = self.conn.execute("SELECT saved_at FROM roll_log WHERE run_id=?", (run["id"],)).fetchone()
+            last = self.conn.execute("SELECT MAX(edited_at) FROM transcript_edit_events WHERE run_id=?", (run["id"],)).fetchone()
+            out.append({"run": run["id"], "recording": rec["id"], "name": rec["filename"], "saved": log[0] if log else None,
+                        "version": self.meta_get(f"roll_log_version|{run['id']}"), "edited": last[0] if last else None})
         return out
 
     def player_characters(self, campaign_id):

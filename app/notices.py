@@ -7,6 +7,7 @@ View → "Notes stay until clicked" off brings back the 12 seconds.
 Nothing runs between notes: no timers or checks while you work.
 """
 import weakref
+from contextlib import contextmanager
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QLabel, QMainWindow
@@ -67,8 +68,24 @@ def bar_of(window):
     return getattr(window, "_notice_bar", None)
 
 
+_hush = 0
+
+
+@contextmanager
+def hushed():
+    """v2.111: no notes while windows are built that nobody sees."""
+    global _hush
+    _hush += 1
+    try:
+        yield
+    finally:
+        _hush -= 1
+
+
 def notify(text, origin=None, ms=SHOW_MS):
     """Show text in every open window's bar (prefixed with the origin's name in the others)."""
+    if _hush:
+        return
     from .activity_log import result
     result("Note", _name(origin) if origin is not None else "", text)
     if origin is not None and bar_of(origin) is None: attach(origin)

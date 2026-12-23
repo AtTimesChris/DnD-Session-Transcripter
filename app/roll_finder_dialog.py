@@ -4288,7 +4288,24 @@ class RollFinderDialog(QDialog, _RowPlayback):
         names = ", ".join(n for _run, n, _rr in logs)
         SessionSummaryDialog(session_stats(rows), self, title=f"Campaign summary ({len(logs)} session(s): {names})",
                              rows=rows, fmt_time=self.fmt_time, dm_label=self._dm_label(), open_row=self._open_row,
-                             stat_blocks=getattr(self.ctx, "stat_blocks", None)).open_beside(self, "_campaign_win")
+                             stat_blocks=getattr(self.ctx, "stat_blocks", None), age=self._figures_age).open_beside(self, "_campaign_win")
+
+    def _figures_age(self):
+        """v2.111: (what is out of date in the Campaign summary in a line, work it out again: a callable), ("", None) when nothing is."""
+        info, work = getattr(self.ctx, "logs_info", None), getattr(self.ctx, "work_out", None)
+        if not callable(info) or not callable(work):
+            return "", None
+        from .roll_finder import RESULTS_SINCE
+        from .roll_refresh import in_words, out_of_date
+        found = info(); old = out_of_date(found, RESULTS_SINCE)
+
+        def again(window):
+            report = work([x["run"] for x in old], window)
+            if report:
+                self._campaign_summary()
+                from .notices import notify
+                notify(report, self._campaign_win)
+        return in_words(old, len(found)), again if old else None
 
     # ---- v2.65: view and keyboard helps ----
     def _toggle_help(self, on):
@@ -4766,7 +4783,7 @@ def campaign_rows(logs):
 class SessionSummaryDialog(QDialog):
     def __init__(self, stats, parent=None, title="Session summary", rows=None, fmt_time=None, go=None, dm_label="DM",
                  open_row=None, show_only=None, fights=None, set_contest=None, name_fight=None, award_names=None, name_award=None,
-                 checked_pct=None, stat_blocks=None):
+                 checked_pct=None, stat_blocks=None, age=None):
         super().__init__(parent)
         self.award_names, self.name_award, self.checked_pct, self.stat_blocks = dict(award_names or {}), name_award, checked_pct, stat_blocks   # v2.84
         self.fights_of, self.set_contest, self.name_fight = fights, set_contest, name_fight   # v2.84: the Fights tab (one session)
@@ -4781,6 +4798,13 @@ class SessionSummaryDialog(QDialog):
                      "character attacked and in the DM row (with the DM's own rolls). Rolls you marked No roll are only counted under No roll. "
                      "Double-click a number to see the rolls behind it.")
         tip.setWordWrap(True); layout.addWidget(tip)
+        words, again = age() if age else ("", None)
+        if words:   # v2.111: the campaign's figures are the ones saved when each roll finder was last closed
+            line = QHBoxLayout(); self.age_label = tone(QLabel("⚠ " + words), "warn"); self.age_label.setWordWrap(True); line.addWidget(self.age_label, 1)
+            self.again_btn = QPushButton("↻ Work them out again"); self.again_btn.setAutoDefault(False); self.again_btn.clicked.connect(lambda: again(self))
+            self.again_btn.setToolTip("Finds the rolls of those sessions again, with the transcripts as they are now and your choices as you made them, and saves the new figures. About three "
+                                      "seconds a session. No transcript and no choice of yours is changed; a session's roll finder still tells you what is new when you open it.")
+            line.addWidget(self.again_btn); layout.addLayout(line)
         # v2.72: one tab per part (the window had grown to five boxes stacked, each too small to read)
         from PySide6.QtWidgets import QTabWidget
         self.tabs = QTabWidget(); layout.addWidget(self.tabs, 1)

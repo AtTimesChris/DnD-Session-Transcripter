@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.110)
+# CLAUDE.md (current: v2.111)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -50,7 +50,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
   `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
   `manual_roll`, `coverage`, `roll_eval`, `dedupe`, `transcript_search`, `death_saves`, `talk_time`, `doubt`, `talk_kind`,
-  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`, `recap`, `local_model`, `packed`, `backup_folder`, `ddb_log`, `people`, `other_readings`, `session_check`, `show_list`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
+  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`, `recap`, `local_model`, `packed`, `backup_folder`, `ddb_log`, `people`, `other_readings`, `session_check`, `show_list`, `roll_refresh`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
   Windows AppUserModelID shared with `make_shortcut.ps1`. Put new logic in these. Review windows (duplicates, Unknown speakers) are in
   `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
 - Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);
@@ -59,6 +59,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Roll finder: rows are of three types (`roll`, `taken`, `line`); only `roll` / `taken` reach the roll log and stats.
   Choices live in `roll_overrides` by line key; detection changes are re-scored with `roll_eval.py` before keeping.
   Details: docs/DESIGN_NOTES "Roll finder: how it is built".
+- `roll_finder.RESULTS_SINCE`: raise it to the new version with every change of what is found or counted, so the Campaign summary offers to work old figures out again.
 - Whisper settings (prompt = campaign names only, hotwords off, punctuation hint, faster-whisper 1.2.1) and book-name
   levels: docs/DESIGN_NOTES "Whisper settings in force". Re-test before changing them.
 - UI: short notes via `notices.notify` / `self._notify` (yellow bar, not pop-ups); colours from `theme.tone`; working

@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.113"
+RESULTS_SINCE = "2.114"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -333,7 +333,12 @@ _DESCRIBES = re.compile(
     rf"|(?:\w+\s+(?:that|which)|can|could|lets?\s+(?:me|you))\s+(?:flips?|turns?|changes?)\s+(?:(?:it|that|any|a|an|the|my|your|one)\s+)?(?:roll\s+|dice?\s+)?"
     rf"(?:in)?to\s+(?:be\s+)?an?\s+nat(?:ural)?\s+(?:20|twenty|1|one)"
     rf"|(?:if|when|whenever|every\s+time|any\s*time)\s+(?:you|i|we|he|she|they|someone|anyone)\s+(?:rolls?|gets?)\s+an?\s+nat(?:ural)?\s+(?:20|twenty|1|one)"
-    rf"|(?:counts?|counted|treat(?:s|ed)?\s+(?:it|that|them)?)\s*as\s+an?\s+nat(?:ural)?\s+(?:20|twenty|1|one))\b", re.I)
+    rf"|(?:counts?|counted|treat(?:s|ed)?\s+(?:it|that|them)?)\s*as\s+an?\s+nat(?:ural)?\s+(?:20|twenty|1|one)"
+    # v2.114: talk of one: "I didn't get a nat 20", "you need to roll me a nat 20", "nothing else for nat 20?", "nat 20 doesn't always mean", "I use my nat 20 too early"
+    rf"|(?:did\s*n[o']?t|never|not|isn'?t|wasn'?t|no)\s+(?:(?:even|actually|get|got|roll(?:ed)?|have|an?)\s+){{0,3}}nat(?:ural)?\s+(?:20|twenty|1|one)"
+    rf"|(?:need(?:s|ed)?|want(?:s|ed)?|wish|imagine|hop(?:e|ing))\s+(?:\w+\s+){{0,5}}?nat(?:ural)?\s+(?:20|twenty|1|one)"
+    rf"|(?:nothing|anything|something)\s+(?:\w+\s+){{0,2}}for\s+(?:an?\s+|my\s+|that\s+)?nat(?:ural)?\s+(?:20|twenty|1|one)|us(?:e|ed|ing)\s+(?:up\s+)?(?:my|your|his|her)\s+nat(?:ural)?\s+(?:20|twenty)"
+    rf"|(?:an?\s+)?nat(?:ural)?\s+(?:20|twenty|1|one)s?\s+(?:does\s*n[o']?t|do\s*n[o']?t|always|usually|means?))\b", re.I)
 
 
 # v2.83: an amount of something, not a roll: "it is a 5%", "I got one person", "you got two more goes", "not 20 minutes"
@@ -2465,6 +2470,11 @@ def _row_total(x):
     return r.get("total") if isinstance(r, dict) else None
 
 
+def _number_of(x):
+    """What a row says: its total, or 20 / 1 for a natural one without a total."""
+    return _row_total(x) if _row_total(x) is not None else (x.get("result") or {}).get("nat")
+
+
 def _row_family(x):
     return {"damage": "damage", "roll": "d20"}.get(x.get("kind"))
 
@@ -2544,6 +2554,22 @@ def repeat_rows(rows, dm=lambda row: False):
                   and y["key"] not in dice_used):
                 fold[x["key"]] = y["key"]; uncounted.add(y["key"]); dice_used.add(y["key"])
                 break
+    for i, x in enumerate(rolls):   # v2.114: a natural 20 or 1 said again ("Nat twenty." … "Nat twenty? You pass."): one roll, one natural 20
+        r = x.get("result") or {}
+        if _row_family(x) != "d20" or not r.get("nat") or _row_total(x) is not None or x["key"] in fold or _ONE_MORE.search(str(r.get("text") or "")):
+            continue
+        for y in reversed(rolls[:i]):
+            if float(x["start"]) - float(y["start"]) > REPEAT_OTHER_WHO:
+                break
+            ry = y.get("result") or {}
+            if (not ry or y["key"] in fold or _row_family(y) != "d20" or not _kinds_fit(x, y) or (r.get("nat_dice") or 1) != (ry.get("nat_dice") or 1)
+                    or not (ry.get("nat") == r["nat"] or not ry.get("nat") and ry.get("bonus") is None and _row_total(y) == r["nat"])):
+                continue
+            if _row_who(x) and _row_who(y) and _row_who(x) != _row_who(y) and _two_rolls(x, y, dm):
+                continue
+            a, b = (x, y) if ry.get("nat") else (y, x)   # "20." … "nat 20": the row that says natural is the one kept
+            fold[a["key"]] = b["key"]; uncounted.add(a["key"])
+            break
     for i, x in enumerate(rolls):   # v2.57: "19." … "19 plus 2": the bare number was the die of the same roll
         r = x.get("result") or {}
         if _row_family(x) != "d20" or r.get("die") is None or r.get("bonus") is None or x["key"] in fold:
@@ -2584,7 +2610,7 @@ def repeat_rows(rows, dm=lambda row: False):
     by_key = {x["key"]: x for x in rolls}
     for k, under in list(fold.items()):   # v2.113: the player's own number counts, not the DM's echo of it or announcement before it
         x, y = by_key[k], by_key[under]
-        if (k in uncounted and under not in uncounted and under not in fold and dm(y) and not dm(x) and _row_total(x) is not None and _row_total(x) == _row_total(y)
+        if (k in uncounted and under not in uncounted and under not in fold and dm(y) and not dm(x) and _number_of(x) is not None and _number_of(x) == _number_of(y)
                 and x.get("outcome") not in ("ignore", "none") and _row_who(x) and not _NO_NAME.fullmatch(_row_who(x))):
             del fold[k]; uncounted.discard(k)
             fold[under] = k; uncounted.add(under)

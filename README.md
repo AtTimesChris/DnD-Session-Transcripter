@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.103.1
+# Local SessionKeeper — v2.104
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.103.1 (current)
+## v2.104 (current)
+
+- **Roll finder:** when the DM says which die to roll in a player's attack (“1d10.”), the number the player then says is the player's damage; it was given to the DM. In the eleven sessions five damage
+  numbers go from the DM to the player who said them. Choices you made yourself stay as they are.
+
+## v2.103.1
 
 - **Possible rolls, a number said alone:** the DM saying the same number twice no longer counts as “the DM says it back” (it went to the top of the list), and after you dismiss a row, the same number said
   again a moment later no longer takes its place.

@@ -1053,7 +1053,10 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 if pend and t - pend["t"] <= late_total and (plain or said_total) and seg.get("_edit_id") != pend["edit_id"]:
                     # the total of the damage dice said a moment ago, by the roller or read out by someone else
                     r = {**r, "kind": "damage", "dice": [], "bonus": None, "die": None}
-                    extra.update(speaker=pend["speaker"], said_by=speaker, total_for=pend["said"], named=pend["named"])
+                    if pend["speaker"] in dm and speaker not in dm and kind != "dm_attack" and _roller(current) not in dm:
+                        extra.update(total_for=pend["said"])   # v2.104: the DM only said which die to roll; the number is the player's
+                    else:
+                        extra.update(speaker=pend["speaker"], said_by=speaker, total_for=pend["said"], named=pend["named"])
                     current["_pending"] = None
                 elif r["kind"] == "damage" and r["dice"] and r["total"] is None:
                     current["_pending"] = {"t": t, "speaker": speaker, "edit_id": seg.get("_edit_id"), "said": r["said"],

@@ -5,7 +5,7 @@ checked, rolls checked) and the fingerprint that says whether voiceprints need s
 import hashlib
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 # app_metadata keys, one per transcript version
@@ -64,6 +64,26 @@ def format_day(value):
         return ""
     d = date.fromisoformat(iso)
     return f"{d.day} {d.strftime('%b')} {d.year}"
+
+
+NIGHT_ENDS = 6   # a file finished before 6 in the morning belongs to the evening before
+
+
+def likely_day(file_modified):
+    """The day a recording was probably played, from its file's date and time -> "YYYY-MM-DD" or None. A file finished
+    after midnight (before NIGHT_ENDS) belongs to the evening before; a date without a time is taken as it is."""
+    day = parse_day(file_modified)
+    m = re.match(r"^\d{4}-\d{2}-\d{2}[T ](\d{2}):", str(file_modified or "").strip())
+    if day and m and int(m.group(1)) < NIGHT_ENDS:
+        return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    return day
+
+
+def played_too_late(played_on, file_modified):
+    """The likely day when the played-on date is later than the file itself (a session cannot be played after its
+    recording was finished), else None."""
+    played, made = parse_day(played_on), parse_day(file_modified)
+    return likely_day(file_modified) if played and made and played > made else None
 
 
 def share(done, total):
@@ -192,7 +212,7 @@ def sort_value(column, rec, run=None, meta=None):
     if column == "title":
         return natural_key(shown_title(get("display_title") or "", get("filename") or ""))
     if column == "played":
-        return parse_day(get("played_on")) or parse_day(get("file_modified")) or None
+        return parse_day(get("played_on")) or likely_day(get("file_modified")) or None
     if column == "imported":
         return str(get("imported_at") or "") or None
     if column == "size":

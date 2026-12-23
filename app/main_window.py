@@ -34,7 +34,7 @@ def QColorGrey():
     return QColor("#8b949e")
 from datetime import datetime
 from .session_list import (shown_title, default_title, format_day, parse_day, speakers_progress, gaps_progress, rolls_progress,
-                           ROLL_PROGRESS_KEY, GAP_PROGRESS_KEY, VOICEPRINT_SIG_KEY, review_signature, share)
+                           ROLL_PROGRESS_KEY, GAP_PROGRESS_KEY, VOICEPRINT_SIG_KEY, review_signature, share, likely_day, played_too_late)
 
 RECORDING_ID_ROLE = Qt.UserRole
 # v2.66: the session list. Progress, Status, Speaker review and Voice samples became three progress bars.
@@ -1029,9 +1029,16 @@ class MainWindow(QMainWindow):
                 self.recording_table.setItem(r, c, QTableWidgetItem(str(values.get(c, ""))))
             self.recording_table.item(r, COL_TITLE).setToolTip(f"{title}\nFile: {row['filename']}\n{row['original_path']}")
             self.recording_table.item(r, COL_PLAYED).setToolTip("Right-click → Set played-on date… to change it.")
-            if not played and format_day(row["file_modified"]):   # v2.67: the file's date, grey, as a suggestion
+            late = played_too_late(row["played_on"], row["file_modified"]) if played else None
+            if late:   # v2.99: marked only, never changed by itself
                 item = self.recording_table.item(r, COL_PLAYED)
-                item.setText(format_day(row["file_modified"]) + "?"); item.setForeground(QColorGrey())
+                item.setText("⚠ " + played)
+                item.setToolTip(f"This date cannot be right: the recording was already finished on {format_day(row['file_modified'])}, "
+                                f"so it was probably played on {format_day(late)}. Select the session and press the ✓ button "
+                                "under the list to take that date, or right-click → Set played-on date….")
+            if not played and likely_day(row["file_modified"]):   # v2.67: the file's date, grey, as a suggestion
+                item = self.recording_table.item(r, COL_PLAYED)
+                item.setText(format_day(likely_day(row["file_modified"])) + "?"); item.setForeground(QColorGrey())
                 item.setToolTip("Suggested from the file's date (not saved). Select the session and press ✓ Use this date, "
                                 "or right-click → Set played-on date…. The file is never renamed.")
             self.recording_table.item(r, COL_IMPORTED).setToolTip(f"Imported {self._when(row['imported_at'])}")
@@ -1122,8 +1129,13 @@ class MainWindow(QMainWindow):
         title = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
         self.session_title_label.setText(title + (f"  (+{len(ids) - 1} more selected)" if len(ids) > 1 else ""))
         played = format_day(rec["played_on"]) if "played_on" in keys else ""
-        suggested = "" if played else format_day(rec["file_modified"])
-        if played:
+        late = played_too_late(rec["played_on"], rec["file_modified"]) if played else None   # v2.99
+        suggested = format_day(late or "") if played else format_day(likely_day(rec["file_modified"]))
+        if late:
+            self.session_played_label.setText(f"⚠ Played on {played}?  The recording was already finished on "
+                                              f"{format_day(rec['file_modified'])}.")
+            self.session_played_label.setStyleSheet("")
+        elif played:
             self.session_played_label.setText(f"Played on {played}"); self.session_played_label.setStyleSheet("")
         elif suggested:   # v2.67: the file's date as a grey suggestion you can accept
             self.session_played_label.setText(f"Played on {suggested}?  (the file's date)")
@@ -1131,6 +1143,8 @@ class MainWindow(QMainWindow):
         else:
             self.session_played_label.setText("Played on: not set"); tone(self.session_played_label, "dim")
         self.played_accept_btn.setVisible(bool(suggested))
+        self.played_accept_btn.setText(f"✓ Use {suggested}" if late else "✓ Use this date")
+        self._played_shown = rid
         from .session_level import levels_of   # v2.82
         level, set_on = levels_of(self.db, self.current_campaign_id).get(rid, (None, None))
         if level:
@@ -1189,13 +1203,25 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, editor, {"missed": editor.missed_speech, "points": editor.points_window, "rolls": editor.roll_finder}.get(key, lines))
 
     def accept_suggested_played_on(self):
-        """v2.67: save the file's date as the played-on date of the selected session(s) that have none."""
+        """v2.67: save the file's date as the played-on date of the selected session(s) that have none. v2.99: a date later
+        than the file is replaced only for the session the strip names (the button says the new date)."""
         ids = self._selected_recording_ids()
         saved = 0
+        shown = getattr(self, "_played_shown", None)
+        rec = self.db.get_recording(shown) if shown in ids else None
+        late = played_too_late(rec["played_on"], rec["file_modified"]) if rec else None
+        if late:
+            was = rec["played_on"]
+            self.db.set_recording_played_on(shown, late)
+            self.refresh_recordings()
+            from .activity_log import result as log_result
+            log_result("Played-on date", "later than the file, corrected")
+            self._notify(f"Played on {format_day(late)} (it said {format_day(was)}). Right-click → Set played-on date… to change it.")
+            return
         for rid in ids:
             rec = self.db.get_recording(rid)
-            if rec and not (rec["played_on"] or "") and parse_day(rec["file_modified"]):
-                self.db.set_recording_played_on(rid, parse_day(rec["file_modified"])); saved += 1
+            if rec and not (rec["played_on"] or "") and likely_day(rec["file_modified"]):
+                self.db.set_recording_played_on(rid, likely_day(rec["file_modified"])); saved += 1
         if saved:
             self.refresh_recordings()
             self._notify(f"Played-on date saved from the file's date for {saved} session(s).")
@@ -1253,9 +1279,17 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(dlg)
         lay.addWidget(QLabel(f"The day {shown_title(rec['display_title'], rec['filename'])} was played:"))
         edit = QDateEdit(); edit.setCalendarPopup(True); edit.setDisplayFormat("d MMM yyyy")
-        start = parse_day(rec["played_on"]) or parse_day(rec["file_modified"]) or datetime.now().date().isoformat()
+        start = parse_day(rec["played_on"]) or likely_day(rec["file_modified"]) or datetime.now().date().isoformat()
         edit.setDate(QDate.fromString(start, "yyyy-MM-dd"))
         lay.addWidget(edit)
+        made = parse_day(rec["file_modified"])
+        if made:   # v2.99: said at once when the day picked is later than the recording itself
+            warn = QLabel(); warn.setWordWrap(True); lay.addWidget(warn)
+            def check(_day=None):
+                late = played_too_late(edit.date().toString("yyyy-MM-dd"), rec["file_modified"])
+                warn.setText(f"⚠ The recording was already finished on {format_day(made)}: probably played on {format_day(late)}."
+                             if late else f"The recording was finished on {format_day(made)}.")
+            edit.dateChanged.connect(check); check(); dlg._date_note = warn
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         clear = buttons.addButton("No date", QDialogButtonBox.ResetRole)
         chosen = {"clear": False}

@@ -2644,7 +2644,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     # ---- v2.67: Possible rolls ----
     def _possible_list(self):
-        from .possible_rolls import possible_rolls
+        """The rows of Possible rolls, best first. v2.108: the ones with "less" (why it is probably no roll) come last."""
+        from .possible_rolls import less_likely, possible_rolls
         taken = [float(x["start"]) for x in getattr(self, "all_rows", [])]
         for e in getattr(self, "events", []):
             taken += [float(r["start"]) for r in e.get("results", []) if r.get("start") is not None]
@@ -2660,6 +2661,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
         taken += [float(by_id[i]["start"]) for i in used_ids if i in by_id]
         points = self.ctx.points() if callable(getattr(self.ctx, "points", None)) else ()   # v2.83: What happened tells of rolls too
         out = possible_rolls(getattr(self, "segments", []), taken, dm, dismissed, points=points)
+        mine = [(float(x["start"]), (x.get("result") or {}).get(k), (x.get("result") or {}).get("speaker")) for x in getattr(self, "all_rows", [])
+                if x["type"] == "roll" for k in ("total", "die")]
+        for c in out:
+            c["less"] = less_likely(c, mine)
         # v2.73: healing whose amount was never said (an item eaten, its die rolled silently), with an estimate
         from .possible_rolls import key_of
         from .unsaid_healing import unsaid_healing
@@ -2695,7 +2700,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         rest, heard = [c for c in rest if c.get("edit_id") not in gone], [c for c in heard if c.get("edit_id") not in gone]
         first = [c for c in rest if c.get("told") or c.get("back")]   # v2.83: What happened tells of it, or the DM says it back
         rest = [c for c in rest if not (c.get("told") or c.get("back"))]
-        return logged + first + extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
+        all_of_it = logged + first + extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
+        return [c for c in all_of_it if not c.get("less")] + [c for c in all_of_it if c.get("less")]
 
     def _log_beside(self):
         """v2.88: the rolls of the D&D Beyond log made during this session, each with its state (ddb_log.compare); [] without a log."""
@@ -4428,6 +4434,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
 def why_with_ask(c, fmt_time):
     """v2.75.1: a possible roll's Why, with the time of the ask that set it off when that is another line."""
     why, t = str(c.get("why") or ""), c.get("trigger_start")
+    why = f"Less likely: {c['less']}; {why}" if c.get("less") else why   # v2.108
     if c.get("trigger_text") and t is not None and abs(float(t) - float(c.get("start") or 0)) >= 1.0:
         return f"{why} (asked at {fmt_time(float(t))[:8]})"
     return why
@@ -4498,10 +4505,13 @@ class PossibleRollsDialog(QDialog):
                                 "rolls in this session by their numbers. A roll that was also said here but is not in your list comes first above. Rolls nobody "
                                 "said, perhaps only tries, are only listed. Nothing is counted by itself.")
         self.log_btn.setVisible(callable(getattr(finder.ctx, "fetch_ddb", None)))
+        self.less_btn = QPushButton(); self.less_btn.setCheckable(True); self.less_btn.toggled.connect(self._show_less)   # v2.108
+        self.less_btn.setToolTip("Rows that are probably no roll: the number counts something (“two of them”), is a modifier (“plus five”), or is in your list already. In ten sessions 229 "
+                                 "rows were such; about 5 were doubtful, none was clearly a missing roll. They come last, with the reason under Why; nothing is dismissed.")
         for w in (self.add_btn, self.dismiss_btn, play, self.ask_btn, self.listen_btn, self.asks_btn, self.log_btn):
             row.addWidget(w)
         row.addStretch(); lay.addLayout(row)
-        lay.addWidget(self.count)
+        under = QHBoxLayout(); under.addWidget(self.count); under.addWidget(self.less_btn); under.addStretch(); lay.addLayout(under)
         for key, fn in (("A", self.accept_current), ("D", self.dismiss_current), ("Space", self.play_current), ("Shift+Space", self.play_from_ask)):
             QShortcut(QKeySequence(key), self.table, activated=fn)
         for n, kind in enumerate(self.KINDS, 1):
@@ -4513,7 +4523,9 @@ class PossibleRollsDialog(QDialog):
 
     def refill(self):
         keep = self.table.currentRow()
-        self.items = self.finder._possible_list()
+        everything = self.finder._possible_list(); less = sum(bool(c.get("less")) for c in everything)
+        self.items = [c for c in everything if self.less_btn.isChecked() or not c.get("less")]
+        self.less_btn.setVisible(bool(less)); self.less_btn.setText(f"Hide the {less} less likely" if self.less_btn.isChecked() else f"Show {less} less likely")
         self.table.setRowCount(len(self.items))
         from PySide6.QtGui import QColor
         grey = QColor("#8b949e")
@@ -4533,9 +4545,14 @@ class PossibleRollsDialog(QDialog):
         if self.items:
             self.table.selectRow(min(max(keep, 0), len(self.items) - 1))
         told, back = (sum(1 for c in self.items if c.get(k)) for k in ("told", "back"))
-        self.count.setText(f"{len(self.items)} possible roll(s)" + (f" · {told} from What happened" if told else "") + (f" · {back} said back by the DM" if back else ""))
+        hidden = 0 if self.less_btn.isChecked() else less
+        self.count.setText(f"{len(self.items)} possible roll(s)" + (f" · {hidden} less likely not shown" if hidden else "") + (f" · {told} from What happened" if told else "") + (f" · {back} said back by the DM" if back else ""))
         from .activity_log import once
-        once("Possible rolls list", f"{len(self.items)} rows", f"{told} from What happened", f"{back} said back")
+        once("Possible rolls list", f"{len(self.items)} rows", f"{told} from What happened", f"{back} said back", f"{less} less likely")
+
+    def _show_less(self, on):
+        from .activity_log import result
+        result("Possible rolls, less likely", "shown" if on else "hidden"); self.refill()
 
     def listen_again(self):
         self.finder.ctx.listen_numbers(self.refill)

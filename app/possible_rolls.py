@@ -80,12 +80,10 @@ def _number_in(text):
     """The roll-like number said in a line (1-45), or None."""
     if _NOT_A_ROLL.search(text) or _MEASURE.search(text):
         return None
-    best = None
-    for m in _NUMBER_WORD.finditer(text):
-        n = number(m.group("n"))
-        if n is not None and 1 <= n <= 45:
-            best = n
-    return best
+    said = [n for n in (number(m.group("n")) for m in _NUMBER_WORD.finditer(text)) if n is not None and 1 <= n <= 45]
+    if said and said[-1] <= 4 and max(said) >= 5:   # v2.108: "That is 7 for the first one.": 7, not 1
+        return [n for n in said if n >= 5][-1]
+    return said[-1] if said else None
 
 
 def said_back(segs, i, n, dm, within=6.0):
@@ -236,7 +234,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         listed.append((t, n))
         score = 3.0 - gap / window
         score -= 2.0 if asked is not None else 0.0   # v2.84: below a number the roller said
-        said_plainly = plain is not None and not near and not told and not back
+        said_so = plain is not None and not near and not told and not back
         score += 2.0 if plain is not None else 0.0   # v2.91: 3 of 3 of these were rolls where every roll is known, against 16 of 75 of the others
         score += {"ask": 1.5, "attack": 1.0, "turn": 0.5, "": 0.0}[why]
         score += (3.0 if told else 0.0) + (2.0 if back else 0.0)   # v2.83
@@ -247,14 +245,54 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
                     "speaker_id": s.get("speaker_id") or "", "text": text, "number": n, "score": round(score, 2),
                     "why": "; ".join(x for x in ("What happened: " + told if told else "", "the DM says it back" if back else "",
                                                  "asked back by someone else: set Who" if asked is not None else "",
-                                                 "said the way a roll is said, with talk of rolls around it" if said_plainly else "",
+                                                 "said the way a roll is said, with talk of rolls around it" if said_so else "",
                                                  "a number alone, soon after talk of rolls" if only_alone else "",
                                                  {"ask": "after an ask for a roll", "attack": "after a declared attack",
                                                   "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)" if why else "") if x),
                     "reviewed": bool(s.get("speaker_confirmed")), "probably": (told_kind(told, n) if told else "") or probably(why, said, text),
                     "trigger_text": said, "trigger_start": t - gap, "told": bool(told), "back": back, "asked_back": asked is not None})
-    out.sort(key=lambda c: (not c["told"], not c["back"], -c["score"], c["start"]))   # as the score only, a told one could come later
+    # as the score only, a told one could come later; v2.108: then the lines that are the number and little else
+    out.sort(key=lambda c: (not c["told"], not c["back"], not said_plainly(c["text"]), -c["score"], c["start"]))
     return out
+
+
+# v2.108: what makes a row unlikely: the number counts things ("one of them", "two scimitars", "5, 10, 15, 20"), is a modifier ("plus five"), or the
+# same roll is in the list already. Every row of ten sessions was read: 498 rows with 149 real rolls; without these 269, with the same 149.
+_LITTLE_ELSE = re.compile(rf"\W*(?:(?:so|oh|and|yeah|yep|yes|okay|ok|well|um|uh|er|now|then|no|sorry|not|net|nat|natural|another|an?|like)\b\W*)*(?:\d{{1,2}}|{_NUM})\W*"
+                          r"(?:again|sorry|flat|straight)?\W*", re.I)
+_THING_AFTER = re.compile(r"\s+(?!(?:to|on|damage|points?|plus|minus|total|flat|again|and|or|hit|in|for|with|then|is|was|as|that|so|if|but|because|wisdom|dexterity|strength|"
+                          r"charisma|intelligence|constitution|initiative|stealth|perception|insight|wasn't|isn't|look|sorry|straight|there|here|now|though|anyway|yeah|okay)\b)[a-z]{2,}", re.I)
+_MODIFIER = re.compile(r"(?:\b(?:plus|minus|negative)|[+-])\s*(?:an?\s+)?$", re.I)
+_SMALL_BUT_ROLLED = re.compile(r"\b(?:is it|nat(?:ural)?|rolled|got) (?:an? )?$", re.I)
+SAME_NUMBER = 12.0   # seconds
+
+
+def said_plainly(text):
+    """The line is the number and little else ("Fifteen.", "Not 20.", "It's a six", "I got 12")."""
+    return bool(_LITTLE_ELSE.fullmatch(text) or _SAID_AS_A_ROLL.match(text))
+
+
+def less_likely(c, rolls=()):
+    """v2.108: why a row of possible_rolls is probably no roll of its own, or "". rolls: [(start, number, speaker id)] of the rolls in the list,
+    their totals and their dice. A row is never dismissed for it: Possible rolls only shows it on request."""
+    text, n = c["text"], c["number"]
+    if not (c.get("told") or c.get("back") or said_plainly(text)):
+        found = [m for m in _NUMBER_WORD.finditer(text) if number(m.group("n")) == n]
+        if found:
+            before, after = text[:found[-1].start()], text[found[-1].end():]
+            said = [number(m.group("n")) for m in _NUMBER_WORD.finditer(text)]
+            if n <= 4 and not _SMALL_BUT_ROLLED.search(before):
+                return "a small number in a sentence"
+            if _MODIFIER.search(before):
+                return "a modifier"
+            if _THING_AFTER.match(after) and not re.search(r"\bdamage\b", after, re.I):
+                return "a number of something"
+            if len(said) >= 3 and all(b - a == 5 for a, b in zip(said, said[1:])):
+                return "counting feet"
+    # two players can roll the same number: only one said before this line, or by the same person
+    if any(n == x and abs(t - c["start"]) <= SAME_NUMBER and (t <= c["start"] or who == c["speaker_id"]) for t, x, who in rolls):
+        return "that number is in the list already"
+    return ""
 
 
 def key_of(seg):

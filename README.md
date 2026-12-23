@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.107
+# Local SessionKeeper — v2.108
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.107 (current)
+## v2.108 (current)
+
+- **Roll finder, Possible rolls:** rows that are probably no roll are no longer in the way: a number that counts something (“two of them”), a modifier (“plus five”), counting feet, or a number that is in your
+  list already. **Show N less likely** brings them back, last, with the reason under Why; nothing is dismissed. In ten sessions 269 rows are left of 498, with all 149 real rolls among them.
+- Lines that are the number and little else (“Fifteen.”) come before longer ones. “That is 7 for the first one” is read as 7, not as 1.
+
+## v2.107
 
 - **Correct names…, Tick known mishearings (N):** ticks every shown row that is exactly a spelling you corrected before. On the Reviewed sessions these were right 67 times out of 67 (near misses about half the
   time). Nothing changes until Apply ticked, and Reviewed lines are not ticked.

@@ -5,6 +5,10 @@ The group without a heading comes first; the speakers of the session follow unde
 
 SHORT_LINE_SECONDS = 1.5   # v2.51: most speaker mistakes are on lines shorter than this (measured on reviewed sessions)
 SPEAKERS = "One speaker"
+# v2.106: how "next line" goes through a list. WALKED: every line shown that is not Reviewed yet, in order. TICKED: lists whose lines may be ticked
+# already, so a tick does not say that you had a look. Everywhere else the words most likely wrong come first (doubt.check_order).
+WALKED = ("voice_key", "voice", "short", "over", "check:rest", "doubt")
+TICKED = ("words", "heard", "readings", "readings_key")
 
 GROUPS = (
     ("", (
@@ -16,7 +20,7 @@ GROUPS = (
     ("Start here: what matters most", (
         ("voice_key", "⚠ Voice fits nobody well, and it matters",
          "Of the lines whose voice fits nobody well, the ones worth your time: six words or more, a number in them, or a roll or a point of What happened rests "
-         "on them. The others are mostly “yeah” and “okay”. About one in four is left."),
+         "on them. The others are mostly “yeah” and “okay”. About one in four is left. ✓ Right, next (Alt+Enter) ticks a line and plays the next one."),
         ("readings_key", "⚠ Another reading fits better, and it matters",
          "Start here when a whole session is too much to correct: only the lines of “Another reading fits better” where a number, a name or a game word "
          "differs, or that a roll or a point of What happened rests on. The small words elsewhere change nothing in your notes and stats."),
@@ -91,6 +95,6 @@ GROUPS = (
          "Alt+J plays the next one; put it right, or press Alt+Enter when the words are right: it leaves the list."),
         ("heard", "⚠ Reviewed, words as Whisper heard them",
          "Reviewed lines whose words are still exactly what Whisper heard (punctuation and capitals aside): the speaker was checked, the words may not have "
-         "been. A line whose words were already right stays in this list."),
+         "been. Put a line right, or press ✓ Right, next when its words are right: it leaves the list."),
     )),
 )

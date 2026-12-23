@@ -588,6 +588,10 @@ class TranscriptEditor(QDialog):
         self.play_previous_same_btn=QPushButton("◀ Previous same speaker")
         self.set_end_btn=QPushButton("▶ Play start / set end")
         self.play_segment_btn=QPushButton("▶ Play segment")
+        self.right_next_btn=QPushButton("✓ Right, next ▶"); self.right_next_btn.clicked.connect(self.right_next)   # v2.106
+        self.right_next_btn.setAutoDefault(False)   # Enter in another field must never tick a line
+        self.right_next_btn.setToolTip("The selected line is right: tick it Reviewed, go to the next line of the list Show has chosen, and play it. One click instead of three. In a list of "
+                                       "lines that are ticked already it says that the words are right, and the line leaves the list. Ctrl+Z takes back the tick.")
         self.play_from_btn=QPushButton("▶ Play from here")
         self.play_filtered_btn=QPushButton("▶ Play shown lines")
         self.play_filtered_btn.setToolTip("Play only the lines the Show filter shows, one after another, from the selected line to the last (from the first when none is selected there).")
@@ -647,7 +651,7 @@ class TranscriptEditor(QDialog):
         # v2.68: three groups with a gap between them: play, times, more
         from .button_group import tag, segment   # v2.89: every group of buttons has its title
         for b,wide in ((self.stop_btn,44),(self.rewind_btn,56),(self.speed_label,56)): b.setMaximumWidth(wide)
-        for title,group in (("Play",(self.play_previous_btn,self.play_segment_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn)),
+        for title,group in (("Play",(self.play_previous_btn,self.play_segment_btn,self.right_next_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn)),
                             ("Times",(self.set_end_btn,self.set_start_here_btn,self.set_end_here_btn)),("",(self.more_btn,))):
             if title: self.transport.addWidget(tag(title))
             for w in group: self.transport.addWidget(w)
@@ -1093,10 +1097,13 @@ class TranscriptEditor(QDialog):
     def jump_unreviewed(self,backwards=False):
         n=self.table.rowCount(); cur=self.table.currentRow()
         order=list(range(cur-1,-1,-1))+list(range(n-1,cur,-1)) if backwards else list(range(cur+1,n))+list(range(0,max(cur,0)+1 if cur>=0 else 0))
+        from .show_list import TICKED
+        ticked=self.speaker_filter.currentData() in TICKED   # v2.106: these lists hold ticked lines: the next one shown
         for r in order:
-            if r<0 or r>=n or self.table.isRowHidden(r) or self._row_reviewed(r): continue
-            self._go_to_row(r); return
-        self._notify("Every segment currently shown is ticked Reviewed.")
+            if r<0 or r>=n or self.table.isRowHidden(r) or (self._row_reviewed(r) and not ticked): continue
+            self._go_to_row(r); return True
+        self._notify("There is no other line in this list." if ticked else "Every segment currently shown is ticked Reviewed.")
+        return False
 
     def _check_groups(self):
         """{"first", "next", "rest"}: the ids of the lines not yet Reviewed, by how likely their words are wrong (doubt.check_order)."""
@@ -1111,10 +1118,12 @@ class TranscriptEditor(QDialog):
         """v2.85 (N71, Alt+J): the next shown line of ① Check first (when none is left, ② Check next), with every other line still there
         to read: it plays, and the cursor stands before the word Whisper was least sure of. Nothing is changed."""
         from .doubt import doubtful_words
+        from .show_list import WALKED
         n=self.table.rowCount(); cur=self._selected_row()
         mode=self.speaker_filter.currentData(); ticked=mode in ("words","readings","readings_key")   # v2.87: the ticked lines whose words nobody checked; v2.90
-        groups={"first":self._words_to_check() if mode=="words" else self.readings.key_rows(self._words_ok()) if mode=="readings_key" else self.readings.better_rows(self._words_ok()),"next":set()} if ticked else self._check_groups()
+        groups={"first":self._words_to_check() if mode=="words" else self.readings.key_rows(self._words_ok()) if mode=="readings_key" else self.readings.better_rows(self._words_ok()),"next":set()} if ticked else {} if mode in WALKED else self._check_groups()
         shown=[(r,self._row_edit_id(r)) for r in list(range(cur+1,n))+list(range(0,cur+1)) if not self.table.isRowHidden(r)]
+        if mode in WALKED: groups={"first":{eid for r,eid in shown if not self._row_reviewed(r)},"next":set()}   # v2.106: a third of the voice list was passed over
         for name in ("first","next"):
             left=[r for r,eid in shown if eid in groups[name]]
             if not left: continue
@@ -1125,12 +1134,13 @@ class TranscriptEditor(QDialog):
                 at=box.textCursor(); at.setPosition(min(marks,key=lambda m: m[3])[0]); box.setTextCursor(at)
                 if box.hasFocus(): self._cursor_in=self._cursor_of(box)   # put there by the program: the review keys go on working
             from .activity_log import once
-            once("Next line to check","Check first" if name=="first" else "Check next")
+            once("Next line to check",str(mode) if mode in WALKED else "Check first" if name=="first" else "Check next")
             self.play_selected_segment()
             self._notify(f"Line {row+1}: {len(left)} left with words to check. Alt+Enter: these words are right." if ticked else
+                         f"Line {row+1}: {len(left)} left in this list. ✓ Right, next (Alt+Enter) when it is right as it is." if mode in WALKED else
                          f"Line {row+1}: {len(left)} left of {'① Check first' if name=='first' else '② Check next'} in the lines shown.")
             return
-        self._notify("No line left to check first or next in the lines shown.")
+        self._notify("No line left in this list." if mode in WALKED else "No line left to check first or next in the lines shown.")
 
     # ---- v2.96: Check session (session_check, session_check_window)
     def check_session(self):
@@ -1196,7 +1206,7 @@ class TranscriptEditor(QDialog):
             if self.speaker_filter.currentData()==mode: self.apply_speaker_filter()   # the same list again, as it is now
             else: self.speaker_filter.setCurrentIndex(self.speaker_filter.findData(mode))
             self.raise_(); self.activateWindow()
-            if mode=="readings_key": self.next_to_check()
+            if mode in ("readings_key","voice_key"): self.next_to_check()   # v2.106: the voices too
         if key=="voices": self.match_voices() if start else show("voice_key")
         elif key=="missed": self.missed_speech()
         elif key=="words": self.readings_btn.setChecked(True) if start else show("readings_key")
@@ -1232,13 +1242,38 @@ class TranscriptEditor(QDialog):
         row=self._key_row()
         if row<0: return
         if self.speaker_filter.currentData()=="words":   # v2.87: ticked already: this line's words are right as they are
-            if hasattr(self.name_db,"meta_set") and self._row_reviewed(row):
-                self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
+            if self._row_reviewed(row): self._say_words_ok(row)
             self.next_to_check(); return
-        if str(self.speaker_filter.currentData()).startswith("readings") and hasattr(self.name_db,"meta_set"):   # v2.90: right as it is, so it leaves this list
-            self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
+        if str(self.speaker_filter.currentData()).startswith("readings"): self._say_words_ok(row)   # v2.90: right as it is, so it leaves this list
         self._on_heard_line(self._tick_selected)
         if not self.table.isRowHidden(row): self.next_to_check()   # else the note says the line you hear is not in the list; apart from the tick: that takes the cursor out of the text
+
+    def right_next(self):
+        """v2.106 (✓ Right, next): the line is right: tick it, go to the next one of the list chosen under Show, and play it. With no line
+        selected yet it starts with the first one. The user of this program works with the mouse, and this was three clicks."""
+        from .activity_log import once
+        from .show_list import WALKED
+        mode=self.speaker_filter.currentData(); once("Right, next",str(mode) if not str(mode).startswith("SPEAKER") else "one speaker")
+        row=self._key_row(); walk=mode in WALKED or mode in ("words","readings","readings_key") or str(mode).startswith("check:")
+        if row<0 or self.table.isRowHidden(row):   # nothing chosen in this list yet: begin at its first line, without a tick
+            if walk: self.next_to_check()
+            elif self.jump_unreviewed(): self.play_selected_segment()
+            return
+        if walk: self.review_and_check_next(); return
+        if mode=="heard":
+            self._say_words_ok(row); after=row+1
+            while after<self.table.rowCount() and self.table.isRowHidden(after): after+=1
+            self.table.setRowHidden(row,True)   # it left the list; the others are as they were
+            if after>=self.table.rowCount(): after=next((r for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)),-1)
+            if after<0: self._notify("No line left in this list."); return
+            self._go_to_row(after); self.play_selected_segment(); return
+        self._on_heard_line(self._tick_selected)
+        if self.jump_unreviewed(): self.play_selected_segment()
+
+    def _say_words_ok(self,row):
+        """You looked at the words of this line and they are right as they are (kept per version, in app_metadata)."""
+        if hasattr(self.name_db,"meta_set"):
+            self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
 
     def _tick_selected(self):
         box=self._cw(self._selected_row(),4)
@@ -4304,6 +4339,8 @@ class TranscriptEditor(QDialog):
         """v2.46.1 (Ctrl+Enter): tick the selected segment Reviewed and go to the next unreviewed one (one Ctrl+Z undoes the tick)."""
         row=self._selected_row()
         if row<0: return
+        from .show_list import TICKED
+        if self.speaker_filter.currentData() in TICKED: self.right_next(); return   # v2.106: ticked already, so it did nothing here
         self._tick_selected()
         if self._ear_on() and self._ear_playing() and not self._typing():   # v2.83: the sound goes on to the next line by itself
             self._notify(f"Line {row+1}: Reviewed"); return
@@ -4446,8 +4483,8 @@ class TranscriptEditor(QDialog):
               ("⌨ Keys follow the sound","When ticked (above the lines): the review keys act on the line you hear, marked ⌨, not on the line you clicked"),
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),
-              ("Alt+J","Next line whose words are most likely wrong: plays it, the cursor before the word Whisper was least sure of"),
-              ("Alt+Enter","Tick Reviewed, then the same as Alt+J"),
+              ("Alt+J","Next line whose words are most likely wrong, or the next of the list you chose under Show: plays it, the cursor before the word Whisper was least sure of"),
+              ("Alt+Enter","Tick Reviewed, then the same as Alt+J (✓ Right, next is the same for the mouse)"),
               ("Ctrl+1, 2, 3","Take another reading of the line (while 🔊 Other readings is on)"),   # v2.90
               ("Shift+> / Shift+<","Faster / slower playback, 0.25x a step (Ctrl+] / Ctrl+[ too)"),("Ctrl+F","Find / replace"),("F3 / Shift+F3","Next / previous match"),
               ("Ctrl+Z / Ctrl+Y","Undo / redo (in a line you typed in: the typing)"),("Enter in a line with |","Split that line there (Ctrl+Z undoes it)"),
@@ -4539,6 +4576,7 @@ class TranscriptEditor(QDialog):
         if str(mode).startswith("check:"):   # v2.83: the words live in self.segments; the ticks are the editor's as they are now
             checks=self._check_groups()[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
+        words_ok=self._words_ok() if mode=="heard" else set()   # v2.106: the ones you called right leave this list too
         if mode=="voice_key": checks=self._voice_key_rows()   # v2.98
         if mode=="words": checks=self._words_to_check()   # v2.87
         if mode in ("readings","readings_key"):   # v2.90
@@ -4581,7 +4619,7 @@ class TranscriptEditor(QDialog):
                 visible=not seg["speaker_confirmed"] and seg["end"]-seg["start"]<SHORT_LINE_SECONDS
             elif mode=="heard":
                 seg=self._row_segment(row)
-                visible=seg["speaker_confirmed"] and words_as_heard(seg,heard)
+                visible=seg["speaker_confirmed"] and words_as_heard(seg,heard) and seg["_edit_id"] not in words_ok
             else: visible=(sid==mode)
             self.table.setRowHidden(row,not visible); shown+=bool(visible)
         from .activity_log import once

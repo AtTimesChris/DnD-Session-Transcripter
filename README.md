@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.105
+# Local SessionKeeper — v2.106
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.105 (current)
+## v2.106 (current)
+
+- **Editor, ✓ Right, next ▶** (beside ▶ Segment): ticks the selected line Reviewed, goes to the next line of the list chosen under Show, and plays it. One click instead of three. Ctrl+Z takes back the tick.
+- **Alt+J, Alt+Enter** and the new button go through every line of the voice lists, Short lines, Talked over, Probably right and Least sure lines. They passed over the lines whose words looked fine: a third of
+  the list Check session opens first (40 of 126 in Session 8). Check session now begins with the first of them by itself.
+- **Reviewed, words as Whisper heard them:** a line leaves the list when you say its words are right, so the list gets shorter while you work. Ctrl+J and Ctrl+Enter did nothing in the lists of lines that are
+  ticked already; they work there now.
+
+## v2.105
 
 - **Match voices:** a line whose voice fits nobody for certain kept the speaker of its group, right in about 4 of 10; now it gets the person it sounds most like, right in about 6 of 10. On five Reviewed
   sessions with the ticks taken away, 20 of 100 lines had the wrong speaker afterwards; now 14. That is about 220 lines fewer to put right in a session of 4,000.

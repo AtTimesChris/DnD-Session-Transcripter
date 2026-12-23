@@ -182,7 +182,8 @@ def fight_details(rows, segments=(), dm=(), who=None, max_hp=None, party=(), eve
     """[fight] in time order; each is the dict of stats_more.fights plus title, event, contest, maybe_contest, rounds,
     order, no_number, dealt, taken, kills, falls, enemies, hp and missed (a fall that may not be set). who: speaker id
     -> character ('' for the DM); max_hp: {character: the sheet's maximum}; events: the session's named events."""
-    rows = [dict(r, contest=False) for r in rows if r.get("kind") not in SKIP]
+    # v2.117: a kill or a fall you chose on a row that repeats another number ("9" ... "9") still happened: the row stays, its number does not count
+    rows = [dict(r, contest=False) for r in rows if r.get("kind") not in SKIP or r.get("effect") and str(r.get("kind")).endswith("_repeat")]
     party = list(dict.fromkeys(p for p in party if p))
     max_hp, dm = max_hp or {}, set(dm or ())
     contests = contest_spans(overrides)

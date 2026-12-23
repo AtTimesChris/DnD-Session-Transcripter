@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.116
+# Local SessionKeeper — v2.117
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.116 (current)
+## v2.117 (current)
+
+- **Fights tab:** a kill or a fall you chose on a row that repeats another number (“9” … “9”) was missing: 1 of 3 kills showed. Its number still counts once. The list of enemies says who killed them then too.
+- **Combat tab, Damage dealt:** no longer lists the DM (329 points in ten sessions), and shows damage with nobody set under (not set), as Stats does. Damage dealt and taken are now the same in both tabs.
+
+## v2.116
 
 - **Roll finder, Who:** “I got five” or “I rolled a 12” is the speaker's roll, whoever asked for it. A number another player says after somebody's ask is their own, unless the words (“you got 15”) or the asker
   saying the same number show that it was read out. “The rabbits need to make a con save”, asked by a player, is rolled by the DM's creatures, not by that player.

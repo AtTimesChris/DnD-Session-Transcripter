@@ -2343,8 +2343,8 @@ def combat_log(rows):
             out["kills"].append(dict(base, killer=who or "(not set)", target=vs or "(target not set)"))
         elif r.get("effect") in ("down", "died"):
             out["falls"].append(dict(base, who=who or "(not set)", what=r["effect"], cause=vs or "(not set)"))
-        if kind == "damage" and r.get("damage") is not None and who:
-            k = (who, vs or "(target not set)")
+        if kind == "damage" and r.get("damage") is not None and r.get("role") != "DM":   # v2.117: as in Stats: not the DM's, and with nobody set too
+            k = (who or "(not set)", vs or "(target not set)")
             out["damage_by_target"][k] = out["damage_by_target"].get(k, 0) + int(r["damage"])
             out["keys"].setdefault(("dealt",) + k, []).append(r.get("key"))
         if kind == "taken" and who and not r.get("twice"):
@@ -2843,8 +2843,9 @@ def enemy_tally(rows):
     out, index = [], {}
     for r in sorted(rows, key=lambda r: (str(r.get("session") or ""), float(r.get("start") or 0))):
         kind, vs = r.get("kind"), (r.get("vs") or "").strip()
-        if not vs or r.get("contest") or kind in ("ignored", "cancelled", "taken", "dm_attack", "dm_attack_repeat", "dm_damage",
-                              "damage_repeat", "roll_repeat"):
+        if not vs or r.get("contest") or kind in ("ignored", "cancelled", "taken", "dm_attack", "dm_attack_repeat", "dm_damage"):
+            continue
+        if kind in ("damage_repeat", "roll_repeat") and r.get("effect") != "killed":   # v2.117: a kill chosen on a repeated number counts as the kill
             continue
         is_attack = kind == "roll" and _r_check(r) in _ATTACK_KINDS
         if kind != "damage" and not is_attack and r.get("effect") != "killed":

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import QProgressBar, QApplication
 # worked (Witchlight 07: 49 ms a page with 300 built rows, 1.2 s with 2,100).
 MAX_BUILT_ROWS = 240
 KEEP_BUILT_ROWS = 160
-SHORT_LINE_SECONDS = 1.5   # v2.51: most speaker mistakes are on lines shorter than this (measured on reviewed sessions)
+from .show_list import SHORT_LINE_SECONDS   # v2.51: under this a line is short
 REVIEWED_TINT = "QPlainTextEdit{background-color: rgba(88,166,255,0.13);}"   # v2.47: faint blue, readable on light and dark
 
 def fmt_time(seconds):
@@ -682,78 +682,13 @@ class TranscriptEditor(QDialog):
         from .flow_layout import FlowLayout
         filter_row=FlowLayout(spacing=6); filter_row.addWidget(tag("Show"))
         self.speaker_filter=QComboBox(); self.speaker_filter.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); self.speaker_filter.setMinimumContentsLength(18)   # v2.72: not as wide as its longest entry
-        self.speaker_filter.addItem("All segments", "all")
-        self.speaker_filter.addItem("All Speaker_## only", "speaker_ids")
-        self.speaker_filter.addItem("Unassigned", "unassigned")
-        self.speaker_filter.addItem("Guests", "role:Guest")
-        self.speaker_filter.addItem("Background / non-player", "role:Background")
-        self.speaker_filter.addItem("Unknown speakers", "role:Unknown")
-        self.speaker_filter.addItem("⚠ Possible duplicates", "dupes")
-        self.speaker_filter.addItem("⚠ Repeating text (possible Whisper loop)", "loops")
-        self.speaker_filter.setItemData(self.speaker_filter.findData("loops"),
-            "Lines that repeat the same words over and over, and (v2.75) lines that say the same words as a line up to "
-            "20 seconds before them. Only shown: nothing is removed.", Qt.ToolTipRole)
-        self.speaker_filter.addItem("⧉ Lines on top of another line", "stacked")   # v2.80.3
-        self.speaker_filter.setItemData(self.speaker_filter.findData("stacked"),
-            "Pairs of lines with (almost) the same start and end time: often a line added or split for talk-over while "
-            "the line it came from stayed, e.g. Whisper's original beside your corrected copy. Real talk-over is fine: "
-            "delete only a leftover. Only shown: nothing is removed.", Qt.ToolTipRole)
-        for key,label,tip in (("check:first","① Check first (words most likely wrong)","The third of the lines whose words are most likely wrong. On your Reviewed "
-                               "sessions about half of all the lines you had to correct were among these."),
-                              ("check:next","② Check next","The next fifth. With ① that found about three quarters of the lines you had to correct."),
-                              ("check:rest","③ Probably right","The other half: about 1 line in 10 here needed a correction, against 1 in 3 under ①.")):   # v2.83
-            self.speaker_filter.addItem(label,key)
-            self.speaker_filter.setItemData(self.speaker_filter.findData(key),tip+" Only lines not yet Reviewed, from Whisper's own certainty about each word; "
-                "it says nothing about the speaker (Match voices does). Lines you edited are not shown. Ctrl+J walks only these while this is chosen.",Qt.ToolTipRole)
-        self.speaker_filter.addItem("⚠ Least sure lines (Whisper under 60% sure)", "doubt")
-        self.speaker_filter.setItemData(self.speaker_filter.findData("doubt"),
-            "Lines not yet Reviewed whose words Whisper was, on average, less than 60% sure of: where the text is most "
-            "likely wrong (about 1 line in 10). Edited lines have lost Whisper's word list and are not shown. "
-            "Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
-        self.speaker_filter.addItem("⚠ Voice fits nobody well, and it matters", "voice_key")   # v2.98
-        self.speaker_filter.setItemData(self.speaker_filter.findData("voice_key"),
-            "Of the lines whose voice fits nobody well, the ones worth your time: six words or more, a number in them, or a roll or a point of What happened rests on them. "
-            "The others are mostly “yeah” and “okay”. About one in four is left.",Qt.ToolTipRole)
-        self.speaker_filter.addItem("⚠ Voice fits nobody well (Match voices)", "voice")   # v2.82 (B1)
-        self.speaker_filter.setItemData(self.speaker_filter.findData("voice"),
-            "After Match voices…: lines not yet Reviewed whose voice was less than 90% like anyone's. Most wrong speakers "
-            "left are among these, often very short lines or two people at once.", Qt.ToolTipRole)
-        self.speaker_filter.addItem("⇄ Talked over (two people at once)", "over")   # v2.83 (N12)
-        self.speaker_filter.setItemData(self.speaker_filter.findData("over"),
-            "Lines not yet Reviewed where two people talk at once for about a third of the line or more. On your Reviewed sessions the words "
-            "were wrong here about half as often again as elsewhere, and the speaker nearly twice as often. Known after "
-            "Identify speakers or Match voices…. Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
-        for kind,label in (("character","🎭 Said in character"),("npc","🗨 The DM as an NPC"),("narration","📜 The DM describing"),("table","🎲 About the game"),
-                           ("chat","😂 Joking / off topic")):   # v2.77 (N23), v2.79 chat
-            self.speaker_filter.addItem(label,f"talk:{kind}")
-            self.speaker_filter.setItemData(self.speaker_filter.findData(f"talk:{kind}"),
-                "Lines whose Said as column shows this, set by you or guessed (grey).", Qt.ToolTipRole)
-        self.speaker_filter.addItem("★ Bookmarked lines", "marks")
-        self.speaker_filter.setItemData(self.speaker_filter.findData("marks"),
-            "Lines you bookmarked with Ctrl+B (press it again on a line to take the bookmark off).", Qt.ToolTipRole)
-        self.speaker_filter.addItem("⚠ Possible split sentences (same speaker, with context rows)", "split")
-        # v2.51: short lines first (most wrong speakers are there), and Reviewed lines whose words nobody corrected
-        self.speaker_filter.addItem(f"⚠ Short lines not yet Reviewed (under {SHORT_LINE_SECONDS:g} s)", "short")
-        self.speaker_filter.addItem("⚠ Another reading fits better, and it matters", "readings_key")   # v2.94
-        self.speaker_filter.setItemData(self.speaker_filter.findData("readings_key"),
-            "Start here when a whole session is too much to correct: only the lines of “Another reading fits better” where a number, a name or a game word differs, or "
-            "that a roll or a point of What happened rests on. The small words elsewhere change nothing in your notes and stats.",Qt.ToolTipRole)
-        self.speaker_filter.addItem("⚠ Another reading fits better", "readings")   # v2.90
-        self.speaker_filter.setItemData(self.speaker_filter.findData("readings"),
-            "Lines where Whisper, listening again (🔊 Other readings), gives other words that clearly fit the sound better. In a stretch that was corrected by "
-            "hand, 6 in 10 of these lines were wrong. Alt+J plays the next one; Ctrl+1, 2 or 3 takes a reading; Alt+Enter: the line is right as it is.",Qt.ToolTipRole)
-        self.speaker_filter.addItem("⚠ Reviewed for the speaker, words probably wrong", "words")   # v2.87
-        self.speaker_filter.addItem("⚠ Reviewed, words as Whisper heard them", "heard")
-        self.speaker_filter.setItemData(self.speaker_filter.findData("words"),
-            "Reviewed lines whose words are still Whisper's and are among the 30% it was least sure of: ticked for the speaker, the words "
-            "perhaps never checked. Alt+J plays the next one; put it right, or press Alt+Enter when the words are right: it leaves the list.",Qt.ToolTipRole)
-        self.speaker_filter.setItemData(self.speaker_filter.findData("short"),
-            "Lines shorter than 1.5 seconds that are not Reviewed yet. Most wrong speakers are on short lines. "
-            "Ctrl+J and Ctrl+Enter walk only these while this is chosen.", Qt.ToolTipRole)
-        self.speaker_filter.setItemData(self.speaker_filter.findData("heard"),
-            "Reviewed lines whose words are still exactly what Whisper heard (punctuation and capitals aside): the "
-            "speaker was checked, the words may not have been. A line whose words were already right stays in this list.",
-            Qt.ToolTipRole)
+        from . import show_list   # v2.100: the choices, their tips and their headings
+        for heading,choices in show_list.GROUPS:
+            if heading: self._filter_heading(heading)
+            for key,label,tip in choices:
+                self.speaker_filter.addItem(label,key)
+                if tip: self.speaker_filter.setItemData(self.speaker_filter.count()-1,tip,Qt.ToolTipRole)
+        self._filter_heading(show_list.SPEAKERS)
         self._fixed_filters=self.speaker_filter.count(); self.speaker_filter.setMaxVisibleItems(40)   # all of them without scrolling
         self.speaker_filter.currentIndexChanged.connect(self.apply_speaker_filter)
         filter_row.addWidget(self.speaker_filter)
@@ -1662,6 +1597,12 @@ class TranscriptEditor(QDialog):
             ids.update(k for k in self.speaker_map.keys() if not str(k).startswith("_"))
             self._speaker_ids_cache=sorted(ids)
         return self._speaker_ids_cache
+
+    def _filter_heading(self,text):
+        """v2.100: a heading in the Show list: read, not chosen (the mouse, the arrow keys and typing pass over it)."""
+        self.speaker_filter.addItem(text); item=self.speaker_filter.model().item(self.speaker_filter.count()-1)
+        item.setFlags(Qt.NoItemFlags); font=item.font(); font.setBold(True); item.setFont(font)
+        from .theme import palette_link; from PySide6.QtGui import QBrush,QColor; item.setForeground(QBrush(QColor(palette_link())))
 
     def _refresh_filter_speakers(self):
         current=self.speaker_filter.currentData() if hasattr(self,"speaker_filter") else "all"

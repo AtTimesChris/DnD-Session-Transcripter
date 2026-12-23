@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.99
+# Local SessionKeeper — v2.100
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.99 (current)
+## v2.100 (current)
+
+- **Editor, Show:** the list of 28 choices has headings: Start here: what matters most (the two “and it matters” lists), Who speaks, The words, Lines there twice, What kind of talk, Reviewed: were the words
+  checked too?, One speaker. All segments and Bookmarked lines are at the top. Every choice is still there under its old name; a heading cannot be chosen.
+
+## v2.99
 
 - **Main window, Played on:** a session cannot be played after its recording was finished, so a date later than the file's own is marked ⚠. Select the session: the strip under the list says why, and
   **✓ Use (date)** takes the likely day. Nothing is changed by itself. A recording finished after midnight (before 6 in the morning) belongs to the evening before, also where a date is suggested for a

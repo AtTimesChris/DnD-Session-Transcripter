@@ -94,7 +94,7 @@ def test_short_lines_filter_and_ctrl_j(app, tmp_path):
         # the speaker entries after the fixed filters are still rebuilt in the right place
         ed._refresh_filter_speakers()
         assert ed.speaker_filter.itemData(ed._fixed_filters) == "SPEAKER_00"
-        assert ed.speaker_filter.findData("heard") == ed._fixed_filters - 1
+        assert ed.speaker_filter.findData("heard") == ed._fixed_filters - 2   # v2.100: then the heading "One speaker"
     finally:
         _close(ed)
 

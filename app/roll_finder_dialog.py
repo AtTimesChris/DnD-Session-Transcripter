@@ -4787,15 +4787,22 @@ class SessionSummaryDialog(QDialog):
         self.stat_across = QCheckBox("Characters across the top")
         self.stat_across.setToolTip("One column per character and one line per number: narrow, and easier to compare people.")
         self.stat_zero = QCheckBox("Hide numbers that are 0 for everyone")
+        # v2.97: how sure the numbers are, and only the checked rolls
+        self.stat_ticked = QCheckBox("Only rolls you ticked ✓")
+        self.stat_ticked.setToolTip("On: the table counts only rows ticked ✓ in the roll finder: fewer, but each one is right. Off: every row the roll finder counts, as below says how many of them "
+                                    "you checked.")
+        self.stat_ticked.setChecked(str(get_value("summary/stat_ticked", "false")).lower() == "true")
+        self.sure = QLabel(); self.sure.setWordWrap(True)
         self.stat_view.setCurrentIndex(max(0, self.stat_view.findText(str(get_value("summary/stat_view", "Everything")))))
         self.stat_across.setChecked(str(get_value("summary/stat_across", "false")).lower() == "true")
         self.stat_zero.setChecked(str(get_value("summary/stat_zero", "true")).lower() == "true")
         from .flow_layout import FlowLayout
         srow = FlowLayout(spacing=6)
         show_label = QLabel("Show")
-        for w in (show_label, self.stat_view, self.stat_across, self.stat_zero):
+        for w in (show_label, self.stat_view, self.stat_across, self.stat_zero, self.stat_ticked):
             srow.addWidget(w)
-        stats_tab = self._tab("Stats"); stats_tab.addLayout(srow); stats_tab.addWidget(table, 1)
+        stats_tab = self._tab("Stats"); stats_tab.addLayout(srow); stats_tab.addWidget(self.sure); stats_tab.addWidget(table, 1)
+        self.stat_ticked.toggled.connect(lambda on: (set_value("summary/stat_ticked", "true" if on else "false"), self._fill_stats()))
         self._fill_stats()
         self.stat_view.currentTextChanged.connect(lambda v: (set_value("summary/stat_view", v), self._fill_stats()))
         self.stat_across.toggled.connect(lambda on: (set_value("summary/stat_across", "true" if on else "false"), self._fill_stats()))
@@ -4841,7 +4848,7 @@ class SessionSummaryDialog(QDialog):
         screen_w, screen_h = (avail.width(), avail.height()) if avail else (1600, 900)
         rows_h = table.horizontalHeader().sizeHint().height() + table.verticalHeader().length() + 2 * table.frameWidth() + 4
         others = self.sizeHint().height() - table.sizeHint().height()   # the note, Notable moments and Close
-        wanted_h = max(620 if self.fights else 360, others + rows_h + 20)
+        wanted_h = max(620 if self.fights else 360, others + rows_h + 20 + (2 * self.sure.fontMetrics().height() if self.sure.text() else 0))   # v2.97: that line may wrap
         self.resize(max(1000, min(wanted, screen_w - 40)), min(wanted_h, screen_h - 60))
         from .window_state import remember
         remember(self, "campaign_summary_v3" if title.startswith("Campaign") else "session_summary_v3")   # v2.72: tabs, a new size
@@ -4881,6 +4888,15 @@ class SessionSummaryDialog(QDialog):
     def _fill_stats(self):
         """v2.73: the Stats table for the Show choice, characters down the side or across the top."""
         table = self.table
+        from .roll_finder import ticked_of
+        self.counted = [r for r in self.rows if r.get("checked")] if self.stat_ticked.isChecked() else self.rows   # what a double-click shows too
+        if self.rows:
+            self.stats = session_stats(self.counted)
+        behind = ticked_of(self.rows); a, b = behind.pop(None)
+        # the line at the bottom has the total; here it is per person
+        self.sure.setText("" if not b else "Rolls you checked ✓: " + " · ".join(f"{self.dm_label if w == DM_ROW else w} {x} of {y}" for w, (x, y) in sorted(behind.items(), key=lambda kv: kv[0].casefold())) +
+                          ("." if a == b else ". Numbers with few checked rolls behind them are a guide, not a fact."))
+        tone(self.sure, "warn" if b and a < 0.7 * b else "dim"); self.sure.setVisible(bool(b))
         people = sorted(self.stats.items(), key=lambda kv: kv[0].casefold())
         cols = stat_columns(self.stats, self.stat_view.currentText(), self.stat_zero.isChecked())
         self._stat_people, self._stat_keys = [who for who, _s in people], cols
@@ -5234,7 +5250,7 @@ class SessionSummaryDialog(QDialog):
         else:
             who, (key, label) = table.item(r, 0).data(Qt.UserRole), self._stat_keys[c - 1]
             shown_who = table.item(r, 0).text()
-        found = stat_rows(self.rows, who, key)
+        found = stat_rows(getattr(self, "counted", self.rows), who, key)   # v2.97: only ticked ones when only those are counted
         dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {summary_label(label)} ({len(found)})"); dlg.resize(1000, 420)
         lay = QVBoxLayout(dlg)
         many = any(x.get("session") for x in found)

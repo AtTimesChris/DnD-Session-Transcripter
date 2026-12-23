@@ -2231,6 +2231,21 @@ def combat_log(rows):
     return out
 
 
+def ticked_of(rows):
+    """v2.97: {who: (rolls you ticked, all rolls)} behind each person's numbers, and None: the same for the whole table."""
+    out, every = {}, [0, 0]
+    for r in rows:
+        who = {w for w, _key, _amount in contributions(r)}
+        if not who:
+            continue
+        tick = 1 if r.get("checked") else 0
+        every[0] += tick; every[1] += 1
+        for w in who:
+            a, b = out.get(w, (0, 0)); out[w] = (a + tick, b + 1)
+    out[None] = tuple(every)
+    return out
+
+
 def session_stats(rows):
     """Per character (or player when no character is set) from the roll log rows:
     {who: {'rolls','pass','fail','unknown','nat20','nat1','attacks','hits','misses','damage_dealt','damage_rolls_no_total',

@@ -9,7 +9,7 @@ KEY = "session_check|{}"
 
 
 def steps(c):
-    """c: what the editor counted (None: not known yet): voices_known, voices, voices_other, voices_new, missed_known, missed, unread, listened, words, rolls_known,
+    """c: what the editor counted (None: not known yet): voices_known, voices (the unsure ones that matter), voices_small (all unsure ones), voices_other, voices_new, missed_known, missed, unread, listened, words, rolls_known,
     rolls, rolls_all, points_known, points, good ({step: how much was left when you called it good enough, None when nothing was counted yet}).
     -> [{"key", "title", "text", "left", "button", "state": "done" / "todo" / "start", "minutes", "good"}]"""
     good, out = c.get("good") or {}, []
@@ -33,11 +33,13 @@ def steps(c):
     unsure, other, new = c.get("voices") or 0, c.get("voices_other") or 0, c.get("voices_new") or 0
     more = " and ".join(t for t in (f"{other} lines have the voice of somebody else than their speaker" if other else "", f"{new} lines were never compared" if new else "") if t)
     more = f" {more[0].upper()}{more[1:]}: Match voices… looks at them." if more else ""
+    small = max(0, (c.get("voices_small") or 0) - unsure)
+    rest = f" The {small} other unsure lines are a few words each and change no roll or point." if small else ""
     if c.get("voices_known") and not unsure and more:   # nothing in the list, and yet not finished
         step("voices", "1  Who speaks", False, 0, "", "", more.strip(), "", "Match voices…")
     else:
-        step("voices", "1  Who speaks", c.get("voices_known"), unsure, "Every line has a voice that fits, or is Reviewed.",
-             "{n} lines whose voice fits nobody well. Most wrong speakers are among them." + more, "The voices were not compared yet. It takes about a minute.", "Show them", "Match voices…")
+        step("voices", "1  Who speaks", c.get("voices_known"), unsure, "Every line that matters has a voice that fits, or is Reviewed." + rest,
+             "{n} lines whose voice fits nobody well and that matter: a sentence, a number, or a roll or point rests on them." + rest + more, "The voices were not compared yet. It takes about a minute.", "Show them", "Match voices…")
     step("missed", "2  Speech without a line", c.get("missed_known"), c.get("missed") or 0, "Nothing left that was heard and has no line.",
          "{n} short stretches where Whisper heard words and there is no line.", "Not listened for yet. It takes about two minutes.", "Look at them", "Listen…")
     unread, listened = c.get("unread") or 0, c.get("listened") or 0

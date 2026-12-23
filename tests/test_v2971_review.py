@@ -31,7 +31,7 @@ def test_good_enough_holds_for_what_was_there():
 
 
 def test_the_editor_counts_them_and_the_list_is_made_again(ed):   # noqa: F811
-    ids = [ed._row_edit_id(r) for r in range(40)]; ed._voice_cache = {i: ["Pat", 0.95] for i in ids[:30]}; ed._voice_cache[ids[12]] = ["Robin", 0.97]; ed._voice_cache[ids[13]] = ["Robin", 0.5]
+    ids = [ed._row_edit_id(r) for r in range(40)]; ed._voice_cache = {i: ["Pat", 0.95] for i in ids[:30]}; ed._voice_cache[ids[12]] = ["Robin", 0.97]; ed._voice_cache[ids[13]] = ["Robin", 0.5]; ed._set_row_text(13, "Line 13 is fine"); ed._set_row_text(20, "Line 20 is wrong")
     c = ed._check_counts(); assert (c["voices"], c["voices_other"], c["voices_new"]) == (1, 1, 10)
     ed._check_go("voices", False); shown = lambda: [r for r in range(40) if not ed.table.isRowHidden(r)]; assert shown() == [13]
     ed._voice_cache[ids[20]] = ["Robin", 0.4]; ed._check_go("voices", False); assert shown() == [13, 20]   # the same list chosen again

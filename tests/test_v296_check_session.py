@@ -42,7 +42,7 @@ def test_the_window_counts_goes_there_and_remembers(ed, monkeypatch):   # noqa: 
     w = ed.check_session(); assert ed.check_session() is w and len(w.rows) == 6
     w.press("rolls"); assert went == ["rolls"]
     w.press("words"); assert ed.speaker_filter.currentData() == "readings_key" and [r for r in range(40) if not ed.table.isRowHidden(r)] == [5, 10]
-    w.press("voices"); assert ed.speaker_filter.currentData() == "voice" and went == ["rolls"]
+    w.press("voices"); assert ed.speaker_filter.currentData() == "voice_key" and went == ["rolls"]
     w.rows["voices"][4].setChecked(True); w.refresh(); assert w.rows["voices"][0].text() == "✓" and json.loads(db.meta_get("session_check|probe")) == {"voices": 1}
     ed._voice_cache = {}; db.meta_set("session_check|probe", "[]"); w.refresh(); w.press("voices"); assert went[-1] == "match"
     ed.close_btn.click(); assert not w.isVisible()
@@ -50,3 +50,16 @@ def test_the_window_counts_goes_there_and_remembers(ed, monkeypatch):   # noqa: 
 
 def test_the_button_is_in_the_check_group(ed):   # noqa: F811
     assert "✔ Check session" in [b.text() for b in ed.findChildren(QPushButton)] and ed.check_btn.isVisibleTo(ed)
+
+
+def test_of_the_unsure_voices_the_ones_that_matter(ed):   # noqa: F811
+    """v2.98: a sentence, a number, or a roll or a point rests on the line."""
+    ids = [ed._row_edit_id(r) for r in range(40)]; db = ed.name_db; ed._voice_cache = {i: ["Pat", 0.5] for i in ids[10:16]}
+    for r, t in ((10, "Yeah."), (11, "I think we should go over there now"), (12, "Okay 17"), (13, "Right then"), (14, "Yes"), (15, "Hm")): ed._set_row_text(r, t)
+    db.save_roll_log("probe", [{"kind": "roll", "start": 39.0}])   # line 13
+    db.change_session_points("r", add=[{"start": 42.0, "end": 44.0, "kind": "event", "who": "", "text": "x", "state": "kept", "source": "you", "lines": [ids[14]]}])
+    assert ed._voice_key_rows() == {ids[11], ids[12], ids[13], ids[14]}
+    c = ed._check_counts(); assert (c["voices"], c["voices_small"]) == (4, 6)
+    s = sc.steps(c)[0]; assert "4 lines" in s["text"] and "The 2 other unsure lines" in s["text"]
+    ed._check_go("voices", False); assert ed.speaker_filter.currentData() == "voice_key" and [r for r in range(40) if not ed.table.isRowHidden(r)] == [11, 12, 13, 14]
+    assert sc.steps({"voices_known": True, "voices_small": 9})[0]["state"] == "done"

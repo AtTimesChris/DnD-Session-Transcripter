@@ -156,7 +156,7 @@ def test_possible_rolls_share_the_width_and_told_ones_come_first(app):   # noqa:
         assert not any(c.get("told") for c in win.items[1:]) and "from What happened" in win.count.text()
         assert abs(win.table.columnWidth(4) - win.table.columnWidth(5)) <= 2 and win.table.columnWidth(4) > 150
         win._row_timer.timeout.emit(); wide = win.table.rowHeight(0)
-        win.resize(900, 500); app.processEvents(); assert win._row_timer.isActive()
+        win.resize(900, 500); app.processEvents(); assert win._row_timer.isActive() or win.table.rowHeight(0) > wide   # on a busy PC its 60 ms are over already
         win._row_timer.timeout.emit(); assert win.table.rowHeight(0) > wide
     finally:
         win.close(); d.close()

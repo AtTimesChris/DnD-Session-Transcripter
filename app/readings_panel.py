@@ -241,6 +241,18 @@ class ReadingsPanel(QFrame):
         ed, kept = self.ed, self.readings()
         return {eid for r in range(ed.table.rowCount()) for eid in [ed._row_edit_id(r)] if eid in kept and eid not in done and o.better(kept[eid], ed._row_text(r))}
 
+    def rests_on(self):
+        """v2.98: the ids of the lines a roll of your list or a point of What happened (not dismissed) rests on."""
+        from bisect import bisect_left
+        ed, db = self.ed, self.ed.name_db
+        out = {str(i) for p in db.session_points(ed.run["recording_id"]) if p["state"] != "dismissed" for i in p["lines"]} if ed.run.get("recording_id") else set()
+        rolls = sorted(float(x["start"]) for x in db.roll_log(ed.run["id"]) if x.get("start") is not None and x.get("kind") != "taken")
+        for r in range(ed.table.rowCount()) if rolls else ():
+            seg = ed._row_segment(r); k = bisect_left(rolls, float(seg["start"]) - 0.05)
+            if k < len(rolls) and rolls[k] <= float(seg["end"]):
+                out.add(seg["_edit_id"])
+        return out
+
     def key_rows(self, done=()):
         """v2.94: those of better_rows that matter for the notes and the stats: another number, name or game word, or a line a roll of your list or a
         point of What happened rests on."""
@@ -253,19 +265,8 @@ class ReadingsPanel(QFrame):
         names = [str(e["canonical_name"]) for e in db.campaign_dictionary_entries(ed.campaign_id)]
         names += [n for snap in db.character_snapshots(ed.campaign_id) for n in o.sheet_names(snap["summary"])]
         words = o.key_words(names, lowercase_vocabulary(t for _eid, t in rows))
-        rests = {str(i) for p in db.session_points(ed.run["recording_id"]) if p["state"] != "dismissed" for i in p["lines"]}
-        rolls = sorted(float(x["start"]) for x in db.roll_log(ed.run["id"]) if x.get("start") is not None and x.get("kind") != "taken")
-        from bisect import bisect_left
-        out = set()
-        for r, (eid, text) in enumerate(rows):
-            if eid not in better:
-                continue
-            if eid in rests or o.matters(self.kept[eid], text, words):
-                out.add(eid); continue
-            seg = ed._row_segment(r); k = bisect_left(rolls, float(seg["start"]) - 0.05)
-            if k < len(rolls) and rolls[k] <= float(seg["end"]):
-                out.add(eid)
-        return out
+        rests = self.rests_on()
+        return {eid for eid, text in rows if eid in better and (eid in rests or o.matters(self.kept[eid], text, words))}
 
     # ---- the selected line
     def show_line(self):

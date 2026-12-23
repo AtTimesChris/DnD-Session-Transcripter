@@ -710,6 +710,10 @@ class TranscriptEditor(QDialog):
             "Lines not yet Reviewed whose words Whisper was, on average, less than 60% sure of: where the text is most "
             "likely wrong (about 1 line in 10). Edited lines have lost Whisper's word list and are not shown. "
             "Ctrl+J walks only these while this is chosen.", Qt.ToolTipRole)
+        self.speaker_filter.addItem("⚠ Voice fits nobody well, and it matters", "voice_key")   # v2.98
+        self.speaker_filter.setItemData(self.speaker_filter.findData("voice_key"),
+            "Of the lines whose voice fits nobody well, the ones worth your time: six words or more, a number in them, or a roll or a point of What happened rests on them. "
+            "The others are mostly “yeah” and “okay”. About one in four is left.",Qt.ToolTipRole)
         self.speaker_filter.addItem("⚠ Voice fits nobody well (Match voices)", "voice")   # v2.82 (B1)
         self.speaker_filter.setItemData(self.speaker_filter.findData("voice"),
             "After Match voices…: lines not yet Reviewed whose voice was less than 90% like anyone's. Most wrong speakers "
@@ -1202,6 +1206,15 @@ class TranscriptEditor(QDialog):
                                Path(str(self.run.get("recording_name") or "")).stem,self)
         win.setAttribute(Qt.WA_DeleteOnClose,True); self._check_win=win; win.show(); return win
 
+    def _voice_key_rows(self):
+        """v2.98: the ids of the unsure voices that matter: a sentence, a number, or a roll or point rests on the line."""
+        from .line_voice import is_unsure
+        from .other_readings import words_of
+        found=self._voice_found(); rows=[s for s in (self._row_segment(r) for r in range(self.table.rowCount())) if is_unsure(s,found)]
+        if not rows: return set()
+        rests=self.readings.rests_on(); words={s["_edit_id"]:words_of(s["text"]) for s in rows}
+        return {eid for eid,w in words.items() if len(w)>=6 or eid in rests or any(x.isdigit() for x in w)}
+
     def _check_counts(self):
         from . import missed_speech as ms
         from .compare_logic import heard_words_index,words_as_heard
@@ -1221,7 +1234,7 @@ class TranscriptEditor(QDialog):
         who=lambda s: str(person(self.speaker_map,s["speaker_id"]) or "").casefold()
         points=[p for p in db.session_points(self.run["recording_id"])] if self.run.get("recording_id") else []
         reviewed=bool(rows) and all(s["speaker_confirmed"] for s in rows)
-        return {"voices_known":bool(voices) or reviewed,"voices":sum(is_unsure(s,voices) for s in rows),
+        return {"voices_known":bool(voices) or reviewed,"voices":len(self._voice_key_rows()),"voices_small":sum(is_unsure(s,voices) for s in rows),
                 "voices_other":sum(s["_edit_id"] in voices and float(voices[s["_edit_id"]][1])>=SURE and str(voices[s["_edit_id"]][0]).casefold()!=who(s) for s in open_lines),
                 "voices_new":sum(s["_edit_id"] not in voices and has_sound(s) for s in open_lines) if voices else 0,
                 "missed_known":missed is not None,"missed":len(ms.still_missing(missed,rows)) if missed else 0,
@@ -1237,7 +1250,7 @@ class TranscriptEditor(QDialog):
             else: self.speaker_filter.setCurrentIndex(self.speaker_filter.findData(mode))
             self.raise_(); self.activateWindow()
             if mode=="readings_key": self.next_to_check()
-        if key=="voices": self.match_voices() if start else show("voice")
+        if key=="voices": self.match_voices() if start else show("voice_key")
         elif key=="missed": self.missed_speech()
         elif key=="words": self.readings_btn.setChecked(True) if start else show("readings_key")
         elif key=="names": self.correct_names()
@@ -4573,6 +4586,7 @@ class TranscriptEditor(QDialog):
         if str(mode).startswith("check:"):   # v2.83: the words live in self.segments; the ticks are the editor's as they are now
             checks=self._check_groups()[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
+        if mode=="voice_key": checks=self._voice_key_rows()   # v2.98
         if mode=="words": checks=self._words_to_check()   # v2.87
         if mode in ("readings","readings_key"):   # v2.90
             checks=self.readings.better_rows(self._words_ok()) if mode=="readings" else self.readings.key_rows(self._words_ok())
@@ -4600,7 +4614,7 @@ class TranscriptEditor(QDialog):
                 from .doubt import is_least_sure
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and is_least_sure({"words":words.get(seg["_edit_id"]) or []})
-            elif mode in ("words","readings","readings_key") or str(mode).startswith("check:"):   # v2.83
+            elif mode in ("words","readings","readings_key","voice_key") or str(mode).startswith("check:"):   # v2.83
                 visible=self._row_edit_id(row) in checks
             elif mode=="voice":   # v2.82 (B1)
                 from .line_voice import is_unsure

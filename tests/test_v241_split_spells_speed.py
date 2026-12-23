@@ -58,7 +58,7 @@ def test_advantage_guesses():
             {"_edit_id": 4, "start": 9, "end": 11, "text": "12 plus 3.", "speaker_id": "S1"}]
     e = find_rolls(segs, dm={"S0"})[0]
     assert detect_advantage(e)[0] == "dis"
-    assert session_stats([{"kind": "roll", "character": "A", "adv": "dis", "outcome": ""}])["A"]["disadvantage"] == 1
+    assert session_stats([{"kind": "roll", "character": "A", "adv": "dis", "outcome": "", "total": 9}])["A"]["disadvantage"] == 1
 
 
 def test_number_prefilter_keeps_results():

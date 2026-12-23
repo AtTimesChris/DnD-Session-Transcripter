@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.114"
+RESULTS_SINCE = "2.115"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -2175,6 +2175,13 @@ def ac_outcome(total, ac):
     return "pass" if total >= ac else "fail"
 
 
+def _roll_heard(r):
+    """v2.115: a roll that happened as far as anybody can tell: a number was heard, you ticked the row or set its Pass / fail, or an attack whose hit
+    or miss was said. The rest is somebody asking for a roll, or talking about one."""
+    return (r.get("total") is not None or bool(r.get("nat")) or r.get("die") is not None or bool(r.get("checked"))
+            or bool(r.get("outcome")) and (r.get("outcome_source") == "you" or r.get("check_kind") in ("attack", "spell_attack")))
+
+
 def contributions(r):
     """v2.44: what one roll-log row adds to the summary: [(who, column, amount)]. session_stats adds these up;
     stat_rows lists the rows behind one number (double-click in the summary)."""
@@ -2209,6 +2216,9 @@ def contributions(r):
         elif r.get("outcome") == "fail":
             out.append((who, "missed_by_dm", 1))
         return out
+    if kind == "roll" and not _roll_heard(r):   # v2.115: "Do I need to do a wisdom save?" was a roll of whoever said it
+        name = DM_ROW if r.get("role") == "DM" else who or "(not set)"
+        return [(name, "no_number", 1)] if r.get("check_kind") != "damage" else []
     if r.get("role") == "DM":
         if kind != "roll":
             return []
@@ -2256,7 +2266,7 @@ COMBAT_KEYS = {"attacks", "hits", "misses", "damage_dealt", "damage_rolls_no_tot
                "missed_by_dm", "kills", "downs", "deaths"}
 
 STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hits", "misses", "damage_dealt",
-             "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "advantage", "disadvantage",
+             "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "no_roll", "no_number", "advantage", "disadvantage",
              "kills", "downs", "deaths", "healing_done", "healing_received", "healing_est", "healing_est_received")
 
 
@@ -2368,7 +2378,8 @@ def session_stats(rows):
     {who: {'rolls','pass','fail','unknown','nat20','nat1','attacks','hits','misses','damage_dealt','damage_rolls_no_total',
            'damage_taken','attacked','hit_by_dm','missed_by_dm','no_roll','advantage','disadvantage'}}.
     Rows are what the roll finder saves: kind 'roll' | 'damage' | 'damage_repeat' | 'taken' | 'dm_attack' | 'cancelled'
-    | 'ignored' (v2.44). A cancelled roll ("No roll") is only counted under no_roll; the DM attacking a character counts
+    | 'ignored' (v2.44). A cancelled roll ("No roll") is only counted under no_roll, one without a number
+    (_roll_heard) only under no_number; the DM attacking a character counts
     under that character; an ignored number is not counted."""
     stats = {}
     for r in rows:

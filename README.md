@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.114
+# Local SessionKeeper — v2.115
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.114 (current)
+## v2.115 (current)
+
+- **Summaries, Rolls:** “Do I need to do a wisdom save?” or “Roll initiative.” with no number heard after it was counted as a roll of the one who said it, 79 of 504 in ten sessions. Those now stand in a column of
+  their own, **Asked, no number**, and “How much damage?” counts nowhere. A row you ticked, or whose Pass / fail you set, is a roll, and so is an attack whose hit or miss was said.
+
+## v2.114
 
 - **Roll finder, natural 20s and 1s:** “I didn't get a nat 20”, “you need to roll me a nat 20”, “do I get nothing else for nat 20?” and “nat 20 doesn't always mean…” are talk, not rolls. A natural 20 said again
   within 20 seconds (“Nat twenty.” … “Nat twenty? You pass.”) is one, and it is the player's, not the DM's. Two players with a natural 20 each stay two.

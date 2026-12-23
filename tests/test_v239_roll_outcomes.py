@@ -36,8 +36,8 @@ def test_damage_taken_needs_the_word_damage():
 
 def test_session_stats():
     rows = [{"kind": "roll", "character": "Wobbin", "outcome": "pass", "check_kind": "attack", "nat": 20},
-            {"kind": "roll", "character": "Wobbin", "outcome": "fail", "check_kind": "skill"},
-            {"kind": "roll", "character": "Wobbin", "outcome": "", "check_kind": "attack"},
+            {"kind": "roll", "character": "Wobbin", "outcome": "fail", "check_kind": "skill", "total": 4},
+            {"kind": "roll", "character": "Wobbin", "outcome": "", "check_kind": "attack", "total": 11},
             {"kind": "damage", "character": "Wobbin", "damage": 9}, {"kind": "damage", "character": "Wobbin", "damage": None},
             {"kind": "taken", "target": "Wobbin", "amount": 4}, {"kind": "roll", "player": "Lorne", "role": "DM", "outcome": "pass"}]
     s = session_stats(rows)

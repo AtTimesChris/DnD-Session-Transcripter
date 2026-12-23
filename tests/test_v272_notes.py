@@ -26,7 +26,7 @@ def roll(who, t, check="Attack roll", check_kind="attack", outcome="", checked=T
     return r
 
 
-ROWS = ([roll("Mira", t, outcome="pass", total=12 + t) for t in range(1, 5)] + [roll("Mira", 9, outcome="fail", adv="adv"), roll("Mira", 10, adv="adv")]
+ROWS = ([roll("Mira", t, outcome="pass", total=12 + t) for t in range(1, 5)] + [roll("Mira", 9, outcome="fail", adv="adv", total=5), roll("Mira", 10, adv="adv", total=9)]
         + [roll("Tov", 20 + i, c, "skill", "fail") for i, c in enumerate(["Stealth check", "Arcana check", "Insight check", "Athletics check"])]
         + [roll("Tov", 30, kind="damage", check="Damage", check_kind="damage", damage=6, vs="Grik"),
            roll("Mira", 31, kind="damage", check="Damage", check_kind="damage", damage=9),

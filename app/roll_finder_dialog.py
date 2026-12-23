@@ -4722,7 +4722,7 @@ SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("un
                 ("nat1", "Nat 1"), ("attacks", "Attacks"), ("hits", "Hits"), ("misses", "Misses"),
                 ("damage_dealt", "Damage dealt\n(said)"), ("damage_rolls_no_total", "Damage rolls\nwithout a total"),
                 ("damage_taken", "Damage\ntaken"), ("attacked", "Attacked\nby DM"), ("hit_by_dm", "Hit\nby DM"),
-                ("missed_by_dm", "DM\nmissed"), ("no_roll", "No roll"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage"),
+                ("missed_by_dm", "DM\nmissed"), ("no_roll", "No roll"), ("no_number", "Asked,\nno number"), ("advantage", "Advantage"), ("disadvantage", "Disadvantage"),
                 ("kills", "Kills"), ("downs", "Went\ndown"), ("deaths", "Died"), ("healing_done", "Healing\ndone"),
                 ("healing_received", "Healing\nreceived"), ("healing_est", "Healing done\n(estimated)"),
                 ("healing_est_received", "Healing received\n(estimated)")]   # v2.53, v2.58, v2.72, v2.73
@@ -4730,7 +4730,7 @@ SUMMARY_COLS = [("rolls", "Rolls"), ("pass", "Passed"), ("fail", "Failed"), ("un
 
 # v2.73: the Stats tab was one very wide table. "Show" picks a group of columns; all-zero columns can be hidden.
 STAT_VIEWS = [("Everything", None),
-              ("Rolls", ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "advantage", "disadvantage", "no_roll")),
+              ("Rolls", ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "advantage", "disadvantage", "no_roll", "no_number")),
               ("Attacks and damage", ("attacks", "hits", "misses", "damage_dealt", "damage_rolls_no_total", "kills")),
               ("Being attacked", ("damage_taken", "attacked", "hit_by_dm", "missed_by_dm", "downs", "deaths")),
               ("Healing", ("healing_done", "healing_received", "healing_est", "healing_est_received"))]
@@ -4960,6 +4960,11 @@ class SessionSummaryDialog(QDialog):
                 table.setItem(r, 0, item)
                 for c, (k, _label) in enumerate(cols, 1):
                     table.setItem(r, c, QTableWidgetItem(str(s.get(k, 0))))
+        for c, (k, _label) in enumerate(cols, 1):   # v2.115
+            head = table.item(c - 1, 0) if across else table.horizontalHeaderItem(c)
+            if k == "no_number" and head is not None:
+                head.setToolTip("Asked for or talked about (“Do I need to do a wisdom save?”), with no number heard after it: not counted as a roll. Tick the row in the roll finder, or set "
+                                "its Pass / fail, and it is one.")
         table.resizeColumnsToContents(); table.resizeRowsToContents()
 
     def _more_box(self, layout):

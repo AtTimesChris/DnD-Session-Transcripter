@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.93
+# Local SessionKeeper — v2.94
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.93 (current)
+## v2.94 (current)
+
+- **Editor, Show → ⚠ Another reading fits better, and it matters:** of the lines where another reading clearly fits the sound better, only those where a number, a name or a game word differs, or that a
+  roll of your list or a point of What happened rests on. The place to start when a whole session is too much to correct. In the 245 lines of Session 8 listened to so far: 6 of 49.
+
+## v2.93
 
 - **D&D Beyond log:** the session's place in the log is found from the rolls already in your list: two with the same person, kind and total (initiative, for instance) are enough. Until now at least four
   numbers had to fit. The session's date narrows the log down; the file's own clock is not used, because most files carry the time of an export or copy.

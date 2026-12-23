@@ -124,6 +124,23 @@ def better(kept, text):
     return bool(r) and r[0][0] >= BETTER and " ".join(words_of(text)) == " ".join(words_of(kept.get("text")))
 
 
+# v2.94: the words notes, rolls and stats are made of
+GAME_WORDS = frozenset("""attack attacks damage hit hits miss misses crit critical initiative advantage disadvantage reaction bonus concentration stealth perception insight investigation persuasion
+deception intimidation athletics acrobatics arcana religion survival medicine performance save saves saving throw check spell spells cantrip slot slots level rest rage smite sneak heal heals healing hp
+dead dies died unconscious prone poisoned charmed frightened grappled restrained stunned paralyzed blinded invisible gold silver platinum copper potion nat natural dice d4 d6 d8 d10 d12 d20""".split())
+
+
+def key_words(names, common):
+    """The single words of these names that are not ordinary words here (common: name_review.lowercase_vocabulary), with the game words."""
+    return GAME_WORDS | {w for n in names for w in words_of(n) if len(w) > 3 and not w.isdigit() and w not in common}
+
+
+def matters(kept, text, words):
+    """True when a reading that fits clearly better differs from the line in a number, a name or a game word."""
+    now = set(words_of(text))
+    return any(w.isdigit() or w in words for gain, t in (kept or {}).get("r") or [] if gain >= BETTER for w in now ^ set(words_of(t)))
+
+
 def marked(old, new):
     """The new wording as HTML with the words that differ in bold."""
     import difflib

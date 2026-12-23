@@ -729,6 +729,10 @@ class TranscriptEditor(QDialog):
         self.speaker_filter.addItem("⚠ Possible split sentences (same speaker, with context rows)", "split")
         # v2.51: short lines first (most wrong speakers are there), and Reviewed lines whose words nobody corrected
         self.speaker_filter.addItem(f"⚠ Short lines not yet Reviewed (under {SHORT_LINE_SECONDS:g} s)", "short")
+        self.speaker_filter.addItem("⚠ Another reading fits better, and it matters", "readings_key")   # v2.94
+        self.speaker_filter.setItemData(self.speaker_filter.findData("readings_key"),
+            "Start here when a whole session is too much to correct: only the lines of “Another reading fits better” where a number, a name or a game word differs, or "
+            "that a roll or a point of What happened rests on. The small words elsewhere change nothing in your notes and stats.",Qt.ToolTipRole)
         self.speaker_filter.addItem("⚠ Another reading fits better", "readings")   # v2.90
         self.speaker_filter.setItemData(self.speaker_filter.findData("readings"),
             "Lines where Whisper, listening again (🔊 Other readings), gives other words that clearly fit the sound better. In a stretch that was corrected by "
@@ -1159,8 +1163,8 @@ class TranscriptEditor(QDialog):
         to read: it plays, and the cursor stands before the word Whisper was least sure of. Nothing is changed."""
         from .doubt import doubtful_words
         n=self.table.rowCount(); cur=self._selected_row()
-        mode=self.speaker_filter.currentData(); ticked=mode in ("words","readings")   # v2.87: the ticked lines whose words nobody checked; v2.90
-        groups={"first":self._words_to_check() if mode=="words" else self.readings.better_rows(self._words_ok()),"next":set()} if ticked else self._check_groups()
+        mode=self.speaker_filter.currentData(); ticked=mode in ("words","readings","readings_key")   # v2.87: the ticked lines whose words nobody checked; v2.90
+        groups={"first":self._words_to_check() if mode=="words" else self.readings.key_rows(self._words_ok()) if mode=="readings_key" else self.readings.better_rows(self._words_ok()),"next":set()} if ticked else self._check_groups()
         shown=[(r,self._row_edit_id(r)) for r in list(range(cur+1,n))+list(range(0,cur+1)) if not self.table.isRowHidden(r)]
         for name in ("first","next"):
             left=[r for r,eid in shown if eid in groups[name]]
@@ -1210,7 +1214,7 @@ class TranscriptEditor(QDialog):
             if hasattr(self.name_db,"meta_set") and self._row_reviewed(row):
                 self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
             self.next_to_check(); return
-        if self.speaker_filter.currentData()=="readings" and hasattr(self.name_db,"meta_set"):   # v2.90: right as it is, so it leaves this list
+        if str(self.speaker_filter.currentData()).startswith("readings") and hasattr(self.name_db,"meta_set"):   # v2.90: right as it is, so it leaves this list
             self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
         self._on_heard_line(self._tick_selected)
         if not self.table.isRowHidden(row): self.next_to_check()   # else the note says the line you hear is not in the list; apart from the tick: that takes the cursor out of the text
@@ -4508,9 +4512,9 @@ class TranscriptEditor(QDialog):
             checks=self._check_groups()[mode[6:]]
         heard=heard_words_index(self.raw_segments) if mode=="heard" else None   # v2.51: built once, not per row
         if mode=="words": checks=self._words_to_check()   # v2.87
-        if mode=="readings":   # v2.90
-            checks=self.readings.better_rows(self._words_ok())
-            if not checks: self._notify("No line in this list. 🔊 Other readings fills it: switch it on and let it listen to the session." if not self.readings.readings() else "No line left where another reading fits clearly better.")
+        if mode in ("readings","readings_key"):   # v2.90
+            checks=self.readings.better_rows(self._words_ok()) if mode=="readings" else self.readings.key_rows(self._words_ok())
+            if not checks: self._notify("No line in this list. 🔊 Other readings fills it: switch it on and let it listen to the session." if not self.readings.readings() else "No line left in this list. 🔊 Other readings adds more while it listens to the rest of the session.")
         for row in range(self.table.rowCount()):
             sid=self._row_speaker(row)
             mapping=self.speaker_map.get(sid,{})
@@ -4534,7 +4538,7 @@ class TranscriptEditor(QDialog):
                 from .doubt import is_least_sure
                 seg=self._row_segment(row)
                 visible=not seg["speaker_confirmed"] and is_least_sure({"words":words.get(seg["_edit_id"]) or []})
-            elif mode in ("words","readings") or str(mode).startswith("check:"):   # v2.83
+            elif mode in ("words","readings","readings_key") or str(mode).startswith("check:"):   # v2.83
                 visible=self._row_edit_id(row) in checks
             elif mode=="voice":   # v2.82 (B1)
                 from .line_voice import is_unsure

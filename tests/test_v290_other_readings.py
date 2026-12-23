@@ -121,3 +121,20 @@ def test_the_lines_after_a_correction_are_heard_again_with_the_corrected_talk(ed
 
 def test_it_says_why_it_cannot_start(ed):
     ed.audio_path = ""; ed.readings_btn.setChecked(True); assert not ed.readings_btn.isChecked() and ed.readings.reader is None
+
+
+def test_first_the_lines_that_matter(ed):
+    """v2.94: a number, a name or a game word differs, or a roll or a point rests on the line."""
+    words = o.key_words(["Bramblewick Inn", "Fire Bolt"], {"fire", "bolt"})
+    assert "bramblewick" in words and "fire" not in words and "initiative" in words
+    k = lambda *r: {"text": "I got seven teen", "r": list(r)}
+    assert o.matters(k([5.0, "I got 17"]), "I got seven teen", words) and not o.matters(k([5.0, "I had seven teen"]), "I got seven teen", words)
+    assert not o.matters(k([1.0, "I got 17"]), "I got seven teen", words) and not o.matters(None, "x", words)
+    ids = [ed._row_edit_id(r) for r in range(40)]; panel = ed.readings; db = ed.name_db
+    panel.kept = {ids[n]: {"text": f"Line {n} is wrong", "r": [[9.0, t]]} for n, t in ((0, "Line 0 is right"), (5, "Line 5 initiative wrong"), (10, "Line 10 is long"), (15, "Line 15 is right"), (20, "Line 20 is right"))}
+    db.save_roll_log("probe", [{"kind": "roll", "start": 30.0}, {"kind": "taken", "start": 60.0}])
+    db.change_session_points("r", add=[{"start": 45.0, "end": 47.0, "kind": "event", "who": "", "text": "x", "state": "kept", "source": "you", "lines": [ids[15]]}])
+    assert panel.key_rows() == {ids[5], ids[10], ids[15]} and panel.key_rows({ids[5]}) == {ids[10], ids[15]} and len(panel.better_rows()) == 5
+    ed.speaker_filter.setCurrentIndex(ed.speaker_filter.findData("readings_key")); ed.app.processEvents()
+    assert [r for r in range(40) if not ed.table.isRowHidden(r)] == [5, 10, 15]
+    ed.table.setCurrentCell(0, 3); ed.next_to_check(); assert ed.table.currentRow() == 5

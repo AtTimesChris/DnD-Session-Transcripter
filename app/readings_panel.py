@@ -180,7 +180,7 @@ class ReadingsPanel(QFrame):
     def _say(self):
         left = max(0, self._total - (len(self.kept) - self._begun))
         self.state.setText((f"{left} lines of this session still to listen to" if left else "Every line that has Whisper's own words was listened to") +
-                           f" · {len(self.better_ids)} where another reading fits the sound better (Show → Another reading fits better)")
+                           f" · {len(self.better_ids)} where another reading fits the sound better (Show → Another reading fits better; start with the ones that matter)")
 
     def _count_better(self):
         self.better_ids = {eid for eid, k in self.readings().items() if k.get("r") and k["r"][0][0] >= o.BETTER}
@@ -189,6 +189,32 @@ class ReadingsPanel(QFrame):
         """The ids for the list in Show: the line still reads as it was heard, another reading fits clearly better, and you did not say it is right."""
         ed, kept = self.ed, self.readings()
         return {eid for r in range(ed.table.rowCount()) for eid in [ed._row_edit_id(r)] if eid in kept and eid not in done and o.better(kept[eid], ed._row_text(r))}
+
+    def key_rows(self, done=()):
+        """v2.94: those of better_rows that matter for the notes and the stats: another number, name or game word, or a line a roll of your list or a
+        point of What happened rests on."""
+        from .name_review import lowercase_vocabulary
+        ed, db = self.ed, self.ed.name_db
+        better = self.better_rows(done)
+        if not better:
+            return set()
+        rows = [(ed._row_edit_id(r), ed._row_text(r)) for r in range(ed.table.rowCount())]
+        names = [str(e["canonical_name"]) for e in db.campaign_dictionary_entries(ed.campaign_id)]
+        names += [n for snap in db.character_snapshots(ed.campaign_id) for n in o.sheet_names(snap["summary"])]
+        words = o.key_words(names, lowercase_vocabulary(t for _eid, t in rows))
+        rests = {str(i) for p in db.session_points(ed.run["recording_id"]) if p["state"] != "dismissed" for i in p["lines"]}
+        rolls = sorted(float(x["start"]) for x in db.roll_log(ed.run["id"]) if x.get("start") is not None and x.get("kind") != "taken")
+        from bisect import bisect_left
+        out = set()
+        for r, (eid, text) in enumerate(rows):
+            if eid not in better:
+                continue
+            if eid in rests or o.matters(self.kept[eid], text, words):
+                out.add(eid); continue
+            seg = ed._row_segment(r); k = bisect_left(rolls, float(seg["start"]) - 0.05)
+            if k < len(rolls) and rolls[k] <= float(seg["end"]):
+                out.add(eid)
+        return out
 
     # ---- the selected line
     def show_line(self):

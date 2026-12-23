@@ -2,7 +2,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QHeaderView,
                                QDialogButtonBox, QAbstractItemView, QPlainTextEdit, QCheckBox, QHBoxLayout, QPushButton)
 
-from .edit_learning import mine_corrections
+from .edit_learning import add_left, everyday, mine_corrections
 
 
 class ShiftCheckTable(QTableWidget):
@@ -44,17 +44,21 @@ class LearnedCorrectionsDialog(QDialog):
             "corrections: the correct spelling is added to this campaign's names (given to Whisper only if Campaign context is on), "
             "the editor will suggest the fix, and Correct names… will find it. Select rows and press \u201cNever offer selected rows again\u201d to hide mistakes for good."))
         layout.itemAt(0).widget().setWordWrap(True)
-        self.table = ShiftCheckTable(0, 4)
-        self.table.setHorizontalHeaderLabels(["Use", "Heard as", "Should be", "Times corrected"])
+        self.table = ShiftCheckTable(0, 5)
+        self.table.setHorizontalHeaderLabels(["Use", "Heard as", "Should be", "Times corrected", "Left as it was"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         layout.addWidget(self.table, 1)
         controls = QHBoxLayout()
         self.show_single = QCheckBox("Also show corrections made only once")
         self.show_single.toggled.connect(self._load)
+        self.show_everyday = QCheckBox("Also show everyday words")   # v2.107
+        self.show_everyday.setToolTip("Words like “you” that you corrected now and then but left as they were far more often (at least 20 times in your Reviewed lines). Added to the "
+                                      "vocabulary they would be offered as a mistake in every line where they are right.")
+        self.show_everyday.toggled.connect(self._load)
         tick_all, untick_all = QPushButton("Tick all"), QPushButton("Untick all")
         tick_all.clicked.connect(lambda: self._set_all(Qt.Checked)); untick_all.clicked.connect(lambda: self._set_all(Qt.Unchecked))
-        controls.addWidget(self.show_single); controls.addStretch(); controls.addWidget(tick_all); controls.addWidget(untick_all)
+        controls.addWidget(self.show_single); controls.addWidget(self.show_everyday); controls.addStretch(); controls.addWidget(tick_all); controls.addWidget(untick_all)
         layout.addLayout(controls)
         hint = QLabel("Tip: tick one box, then hold Shift and click another to tick everything between them.")
         layout.addWidget(hint)
@@ -74,6 +78,14 @@ class LearnedCorrectionsDialog(QDialog):
         events = self.db.campaign_text_correction_events(self.campaign_id)
         found = mine_corrections(events, self.db.known_correction_pairs(self.campaign_id),
                                  min_count=1 if self.show_single.isChecked() else 2)
+        if not hasattr(self, "_texts"):   # read once: it does not change while this window is open
+            versions = self.db.reviewed_versions(self.campaign_id) if hasattr(self.db, "reviewed_versions") else []
+            self._texts = [str(s.get("text") or "") for _rec, segments, _map in versions for s in segments if s.get("speaker_confirmed")]
+        add_left(found, self._texts)
+        plenty = sum(map(everyday, found))
+        if not self.show_everyday.isChecked():
+            found = [f for f in found if not everyday(f)]
+        self.show_everyday.setText(f"Also show everyday words ({plenty})"); self.show_everyday.setEnabled(bool(plenty))
         self.table._anchor = None
         self.table.setRowCount(len(found))
         for r, item in enumerate(found):
@@ -88,7 +100,9 @@ class LearnedCorrectionsDialog(QDialog):
             count = QTableWidgetItem(str(item["count"]))
             count.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             self.table.setItem(r, 3, count)
-        self.empty.setText("" if found else "No corrections repeated at least twice yet. Tick \u201cAlso show corrections made only once\u201d to see the rest, or correct more words in the editor.")
+            left = QTableWidgetItem(str(item.get("left", 0))); left.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.table.setItem(r, 4, left)
+        self.empty.setText("" if found else "Only everyday words are left: see the box above." if plenty else "No corrections repeated at least twice yet. Tick \u201cAlso show corrections made only once\u201d to see the rest, or correct more words in the editor.")
         self.apply_btn.setEnabled(bool(found)); self.dismiss_btn.setEnabled(bool(found))
 
     def _set_all(self, state):

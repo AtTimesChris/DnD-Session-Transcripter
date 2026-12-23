@@ -50,6 +50,24 @@ def diff_pairs(before, after, max_words=3):
     return out
 
 
+LEFT_LEAST = 20   # v2.107: heard and left as it was this often, and more often than corrected: an everyday word
+
+
+def add_left(found, texts):
+    """v2.107: for each pair of mine_corrections, "left": how often the heard words still stand in your Reviewed lines (texts). "you" corrected to
+    "I" ten times and left a thousand times is no mishearing but a slip here and there. -> found, the same list."""
+    spaced = lambda text: " " + "  ".join(w.casefold() for w in _tokens(text)) + " "   # each word has its own two spaces: "you, you" is two
+    whole = "\n".join(spaced(t) for t in texts)
+    for f in found:
+        f["left"] = whole.count(spaced(f["heard"]))
+    return found
+
+
+def everyday(pair):
+    """An everyday word that was corrected now and then: as an alias it would be offered in every line it is right in."""
+    return pair.get("left", 0) >= LEFT_LEAST and pair["left"] > pair["count"]
+
+
 def mine_corrections(events, known=(), min_count=1):
     """Return [{'heard','intended','count'}] most frequent first, skipping `known` pairs
     (case-insensitive tuples of (heard, intended))."""

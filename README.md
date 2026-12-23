@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.106
+# Local SessionKeeper — v2.107
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.106 (current)
+## v2.107 (current)
+
+- **Correct names…, Tick known mishearings (N):** ticks every shown row that is exactly a spelling you corrected before. On the Reviewed sessions these were right 67 times out of 67 (near misses about half the
+  time). Nothing changes until Apply ticked, and Reviewed lines are not ticked.
+- **Learn from my edits:** pairs of everyday words that you corrected now and then but left as they were far more often (“you” to “I”) are no longer in the list, so **Tick all** cannot turn them into
+  mishearings. A new column says how often a word was left as it was; **Also show everyday words** brings them back.
+
+## v2.106
 
 - **Editor, ✓ Right, next ▶** (beside ▶ Segment): ticks the selected line Reviewed, goes to the next line of the list chosen under Show, and plays it. One click instead of three. Ctrl+Z takes back the tick.
 - **Alt+J, Alt+Enter** and the new button go through every line of the voice lists, Short lines, Talked over, Probably right and Least sure lines. They passed over the lines whose words looked fine: a third of

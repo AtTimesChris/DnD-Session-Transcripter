@@ -34,14 +34,15 @@ def QColorGrey():
     return QColor("#8b949e")
 from datetime import datetime
 from .session_list import (shown_title, default_title, format_day, parse_day, speakers_progress, gaps_progress, rolls_progress,
-                           ROLL_PROGRESS_KEY, GAP_PROGRESS_KEY, VOICEPRINT_SIG_KEY, review_signature, share, likely_day, played_too_late)
+                           ROLL_PROGRESS_KEY, GAP_PROGRESS_KEY, VOICEPRINT_SIG_KEY, review_signature, share, check_progress, likely_day, played_too_late)
+from .session_check import STATE_KEY
 
 RECORDING_ID_ROLE = Qt.UserRole
 # v2.66: the session list. Progress, Status, Speaker review and Voice samples became three progress bars.
-RECORDING_COLUMNS = ["Session", "Played on", "Transcription", "Speakers reviewed", "Gaps checked", "Rolls checked", "Size",
+RECORDING_COLUMNS = ["Session", "Played on", "Transcription", "Speakers reviewed", "Gaps checked", "Rolls checked", "Check session", "Size",
                      "Imported", "Error"]
-COL_TITLE, COL_PLAYED, COL_VERSION, COL_SPEAKERS, COL_GAPS, COL_ROLLS, COL_SIZE, COL_IMPORTED, COL_ERROR = range(len(RECORDING_COLUMNS))
-BAR_COLUMNS = (COL_SPEAKERS, COL_GAPS, COL_ROLLS)
+COL_TITLE, COL_PLAYED, COL_VERSION, COL_SPEAKERS, COL_GAPS, COL_ROLLS, COL_CHECK, COL_SIZE, COL_IMPORTED, COL_ERROR = range(len(RECORDING_COLUMNS))
+BAR_COLUMNS = (COL_SPEAKERS, COL_GAPS, COL_ROLLS, COL_CHECK)
 
 class MainWindow(QMainWindow):
     def __init__(self, db, config, logger):
@@ -578,7 +579,9 @@ class MainWindow(QMainWindow):
                          (COL_VERSION, "Which transcript version the bars show: ◀ ▶ step through the versions."),
                          (COL_SPEAKERS, "Lines ticked Reviewed out of all lines, in the version shown. Voice samples are in the tooltip."),
                          (COL_GAPS, "Gaps with sound marked checked in Suggested ranges, out of all of them (as it was last closed)."),
-                         (COL_ROLLS, "The roll finder's own “% checked” when it was last closed. “not opened” until then.")):
+                         (COL_ROLLS, "The roll finder's own “% checked” when it was last closed. “not opened” until then."),
+                         (COL_CHECK, "Steps of Check session (in the editor) that are done or good enough, and about how many minutes are left, as last counted there. "
+                                     "“+”: some steps were not started, so they are not in the minutes.")):
             self.recording_table.horizontalHeaderItem(col).setToolTip(tip)
         # v2.68: click a column title to sort by it (again: reversed; a third time: your own order). A view only.
         self._rec_sort = None
@@ -936,7 +939,8 @@ class MainWindow(QMainWindow):
         meta = getattr(self, "_run_meta", {})
         gaps = gaps_progress(meta.get(GAP_PROGRESS_KEY.format(run["id"]))) if run else (None, "—", "Not transcribed yet.")
         rolls = rolls_progress(meta.get(ROLL_PROGRESS_KEY.format(run["id"]))) if run else (None, "—", "Not transcribed yet.")
-        for col, (p, t, w) in ((COL_SPEAKERS, (pct, text, why)), (COL_GAPS, gaps), (COL_ROLLS, rolls)):
+        check = check_progress(meta.get(STATE_KEY.format(run["id"]))) if run else (None, "—", "Not transcribed yet.")   # v2.101
+        for col, (p, t, w) in ((COL_SPEAKERS, (pct, text, why)), (COL_GAPS, gaps), (COL_ROLLS, rolls), (COL_CHECK, check)):
             self._set_bar(r, col, p, t, w)
 
     @staticmethod
@@ -1014,8 +1018,11 @@ class MainWindow(QMainWindow):
         # v2.66: the gaps and rolls figures are saved when Suggested ranges / the roll finder close: read, not worked out
         run_ids = [run["id"] for runs in self._run_stats.values() for run in runs]
         if run_ids and hasattr(self.db, "meta_many"):
-            self._run_meta = self.db.meta_many([ROLL_PROGRESS_KEY.format(i) for i in run_ids] + [GAP_PROGRESS_KEY.format(i) for i in run_ids])
+            self._run_meta = self.db.meta_many([ROLL_PROGRESS_KEY.format(i) for i in run_ids] + [GAP_PROGRESS_KEY.format(i) for i in run_ids]
+                                              + [STATE_KEY.format(i) for i in run_ids])
         recs = self._sorted_recordings(recs)
+        counted = any(k.startswith(STATE_KEY.format("")) for k in self._run_meta)   # v2.101: the column only once Check session was used
+        self.recording_table.setColumnHidden(COL_CHECK, not counted)
         for row in recs:
             r = self.recording_table.rowCount()
             self.recording_table.insertRow(r)
@@ -1701,7 +1708,7 @@ class MainWindow(QMainWindow):
         self.db.move_recordings(self.current_campaign_id, ids, delta)
         self.refresh_recordings(); self._select_recordings(ids)
 
-    SORT_COLUMNS = {COL_TITLE: "title", COL_PLAYED: "played", COL_SPEAKERS: "speakers", COL_GAPS: "gaps", COL_ROLLS: "rolls",
+    SORT_COLUMNS = {COL_TITLE: "title", COL_PLAYED: "played", COL_SPEAKERS: "speakers", COL_GAPS: "gaps", COL_ROLLS: "rolls", COL_CHECK: "check",
                     COL_SIZE: "size", COL_IMPORTED: "imported"}
 
     def _sorted_recordings(self, recs):

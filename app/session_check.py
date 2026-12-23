@@ -6,6 +6,8 @@ counts what is worth your time, and you may call a step good enough yourself."""
 
 SECONDS = {"voices": 6, "missed": 8, "words": 12, "names": 0, "rolls": 12, "possible": 10, "points": 10}   # about, a piece; lines and text: 300 an hour measured
 KEY = "session_check|{}"
+# v2.101: app_metadata, one per transcript version: what Check session last counted, for the main window's list (nothing is counted there)
+STATE_KEY = "session_check_state|{}"
 
 
 def steps(c):
@@ -60,6 +62,13 @@ def steps(c):
     step("points", "6  What happened", c.get("points_known"), c.get("points") or 0, "Every point is kept or dismissed.", "{n} suggested points to keep or dismiss.",
          "No points yet: they become your notes.", "Open", "Open")
     return out
+
+
+def state(found, day=""):
+    """What the main window keeps of one count: {"done", "of", "minutes", "waits" (steps not started), "text", "day"}."""
+    left = [s for s in found if s["state"] != "done" and not s["good"]]
+    return {"done": len(found) - len(left), "of": len(found), "minutes": sum(s["minutes"] for s in left), "waits": sum(s["state"] == "start" for s in left),
+            "text": summary(found), "day": day}
 
 
 def summary(found):

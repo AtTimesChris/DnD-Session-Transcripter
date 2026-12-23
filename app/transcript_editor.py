@@ -1138,8 +1138,15 @@ class TranscriptEditor(QDialog):
         except RuntimeError: pass
         rid=self.run["id"]
         win=SessionCheckWindow(self._check_counts,self._check_go,lambda: read_good(self.name_db,rid),lambda keys: self.name_db.meta_set(KEY.format(rid),json.dumps(keys)),
-                               Path(str(self.run.get("recording_name") or "")).stem,self)
+                               Path(str(self.run.get("recording_name") or "")).stem,self,counted=self._keep_check_state)
         win.setAttribute(Qt.WA_DeleteOnClose,True); self._check_win=win; win.show(); return win
+
+    def _keep_check_state(self,steps):
+        """v2.101: what Check session just counted, kept with this version for the main window's list (written only when it changed)."""
+        from datetime import date
+        from .session_check import STATE_KEY,state
+        key=STATE_KEY.format(self.run["id"]); now=json.dumps(state(steps,date.today().isoformat()),ensure_ascii=False)
+        if self.name_db.meta_get(key)!=now: self.name_db.meta_set(key,now)
 
     def _voice_key_rows(self):
         """v2.98: the ids of the unsure voices that matter: a sentence, a number, or a roll or point rests on the line."""

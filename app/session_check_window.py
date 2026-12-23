@@ -13,9 +13,10 @@ class SessionCheckWindow(QDialog):
     """count(): the numbers for session_check.steps. go(key, start): does that step in the editor."""
     notice_name = "Check session"
 
-    def __init__(self, count, go, get_good, set_good, title="", parent=None):
+    def __init__(self, count, go, get_good, set_good, title="", parent=None, counted=None):
         super().__init__(parent)
         self.count, self.go, self.get_good, self.set_good, self.steps = count, go, get_good, set_good, []
+        self.counted = counted   # v2.101: told the steps after every count
         self.setWindowTitle(f"Check session · {title}" if title else "Check session"); self.resize(760, 430)
         layout = QVBoxLayout(self)
         self.head = QLabel(); self.head.setWordWrap(True); f = self.head.font(); f.setBold(True); f.setPointSizeF(f.pointSizeF() + 1); self.head.setFont(f); layout.addWidget(self.head)
@@ -39,6 +40,7 @@ class SessionCheckWindow(QDialog):
         finally:
             QApplication.restoreOverrideCursor()
         self.head.setText(sc.summary(self.steps))
+        if self.counted is not None: self.counted(self.steps)
         for n, s in enumerate(self.steps):
             if s["key"] not in self.rows:
                 mark, name, text, button, good = QLabel(), QLabel(f"<b>{s['title']}</b>"), QLabel(), QPushButton(), QCheckBox("Good enough")

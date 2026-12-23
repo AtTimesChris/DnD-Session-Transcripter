@@ -143,6 +143,21 @@ def rolls_progress(saved):
     return pct, f"{pct}%", tip + "."
 
 
+def check_progress(saved):
+    """v2.101: (percent or None, bar text, tooltip) for the Check session column, from the saved session_check.STATE_KEY value."""
+    data = read_json(saved, None) if isinstance(saved, (str, bytes)) or saved is None else saved
+    try:
+        done, of, minutes, waits = (int(data.get(k) or 0) for k in ("done", "of", "minutes", "waits"))
+    except (AttributeError, TypeError, ValueError):
+        of = 0
+    if of <= 0:
+        return None, "not counted", "Check session has not been opened for this transcript version yet (in the editor: ✔ Check session)."
+    tip = str(data.get("text") or "") + f"\nAs Check session last counted it on {format_day(data.get('day')) or 'an earlier day'}; it counts again when you open it in the editor."
+    if done >= of:
+        return 100, "✓ good enough", tip
+    return share(done, of), f"{done}/{of}" + (f" · {minutes}{'+' if waits else ''} min" if minutes else ""), tip
+
+
 def next_steps(run, missed=None, points=(), rolls=None):
     """v2.83: what is left to do for a session, the most useful for its notes first: [(key, text, why)]. run: a
     run_stats_list entry or None; missed: the Missed speech list kept for this version (None: never listened); points: the
@@ -204,7 +219,7 @@ def natural_key(text):
 
 def sort_value(column, rec, run=None, meta=None):
     """What a session sorts by in this column, or None when it has nothing there (those go last either way).
-    column: title / played / speakers / gaps / rolls / size / imported. rec: a recordings row (mapping); run: the
+    column: title / played / speakers / gaps / rolls / check / size / imported. rec: a recordings row (mapping); run: the
     run_stats_list entry shown; meta: {key: saved value} holding the roll and gap progress."""
     meta = meta or {}
     keys = rec.keys() if hasattr(rec, "keys") else rec
@@ -221,6 +236,9 @@ def sort_value(column, rec, run=None, meta=None):
         return speakers_progress(run)[0]
     if column == "gaps":
         return gaps_progress(meta.get(GAP_PROGRESS_KEY.format(run["id"])))[0] if run else None
+    if column == "check":
+        from .session_check import STATE_KEY
+        return check_progress(meta.get(STATE_KEY.format(run["id"])))[0] if run else None
     if column == "rolls":
         return rolls_progress(meta.get(ROLL_PROGRESS_KEY.format(run["id"])))[0] if run else None
     return None

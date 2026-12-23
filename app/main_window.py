@@ -1522,8 +1522,10 @@ class MainWindow(QMainWindow):
         if self.diarization_worker is None:
             return
         self.diarization_worker.cancel()
-        self._diarization_status_text = "Stopping speaker identification…"
-        self.statusBar().showMessage("Stopping speaker identification at the next step (nothing is saved)…")
+        step = getattr(self, "_follow_title", "")
+        self._diarization_status_text = f"Stopping {step or 'speaker identification'}…"
+        self.statusBar().showMessage(f"Stopping {step} at the next piece (what Identify speakers did is kept)…" if step else
+                                     "Stopping speaker identification at the next step (nothing is saved)…")
 
     def _close_diarization_progress(self):
         dialog = getattr(self, "diarization_progress", None)
@@ -2892,6 +2894,7 @@ class MainWindow(QMainWindow):
         self._diarization_status_text = "Speaker identification started…"
         self._diarizing_run_id = run['id']
         self._voice_follow = None
+        self._follow_title = ""   # v2.104.1: Identify speakers itself, not a step after it
         self._run_starting()
         self.diarization_thread = QThread(self)
         # Diarization is a separate stage; the user-selected device is used only after transcription has finished.
@@ -3340,7 +3343,7 @@ class MainWindow(QMainWindow):
 
     def _follow_failed(self, message):
         self._close_diarization_progress()
-        title = getattr(self, "_follow_title", "Match voices")
+        title = getattr(self, "_follow_title", "") or "Match voices"
         if "Stopped." in str(message):
             self._voice_follow = None   # Stop means the steps after it too
             self._notify(f"{title} stopped. The result of Identify speakers is kept."); return
@@ -3604,8 +3607,10 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         if self.diarization_worker is not None:   # v2.50.1: offer to stop it and close
+            step = getattr(self, "_follow_title", "")   # v2.104.1: the step after Identify speakers that is running
             if not getattr(self, "_close_after_diarize", False) and QMessageBox.question(
-                    self, "Speaker identification is running",
+                    self, f"{step or 'Speaker identification'} is running",
+                    f"Stop {step} and close the program?\n\nThe speakers already found are kept" + (", and so is what was heard so far." if step == "Other readings" else ".") if step else
                     "Stop speaker identification and close the program?\n\nThe transcript is not changed.",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
                 self._close_after_diarize = True

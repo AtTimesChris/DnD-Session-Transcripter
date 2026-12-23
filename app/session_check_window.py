@@ -15,7 +15,7 @@ class SessionCheckWindow(QDialog):
 
     def __init__(self, count, go, get_good, set_good, title="", parent=None):
         super().__init__(parent)
-        self.count, self.go, self.get_good, self.set_good = count, go, get_good, set_good
+        self.count, self.go, self.get_good, self.set_good, self.steps = count, go, get_good, set_good, []
         self.setWindowTitle(f"Check session · {title}" if title else "Check session"); self.resize(760, 430)
         layout = QVBoxLayout(self)
         self.head = QLabel(); self.head.setWordWrap(True); f = self.head.font(); f.setBold(True); f.setPointSizeF(f.pointSizeF() + 1); self.head.setFont(f); layout.addWidget(self.head)
@@ -34,6 +34,8 @@ class SessionCheckWindow(QDialog):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             self.steps = sc.steps(dict(self.count(), good=self.get_good()))
+        except ValueError:
+            self.head.setText("A line has a time that cannot be read. Put it right in the editor, then press Count again."); return
         finally:
             QApplication.restoreOverrideCursor()
         self.head.setText(sc.summary(self.steps))
@@ -57,7 +59,11 @@ class SessionCheckWindow(QDialog):
         self.go(key, s["state"] == "start"); self._timer.start()
 
     def call_good(self, key, on):
-        self.set_good(sorted((set(self.get_good()) | {key}) if on else (set(self.get_good()) - {key})))
+        good = dict(self.get_good()); left = next((x["left"] for x in self.steps if x["key"] == key), None)
+        good.pop(key, None)
+        if on:
+            good[key] = left   # with how much was left: clearly more later opens the step again
+        self.set_good(good)
         result("Check session", key, "good enough" if on else "not good enough yet"); self._timer.start()
 
     def changeEvent(self, event):
@@ -67,7 +73,9 @@ class SessionCheckWindow(QDialog):
 
 
 def read_good(db, run_id):
+    """{step: how much was left when you called it good enough}"""
     try:
-        return list(json.loads(db.meta_get(sc.KEY.format(run_id)) or "[]"))
+        kept = json.loads(db.meta_get(sc.KEY.format(run_id)) or "{}")
+        return kept if isinstance(kept, dict) else {k: None for k in kept}
     except Exception:
-        return []
+        return {}

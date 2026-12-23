@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.97
+# Local SessionKeeper — v2.97.1
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.97 (current)
+## v2.97.1 (current)
+
+Faults in v2.96 and v2.97, found by a reviewer before you had started them:
+- **Check session** never says "good enough" too early: a few lines listened to again are not the whole session, and lines with somebody else's voice, or never compared, keep "Who speaks" open. "Good enough"
+  holds for what was left when you ticked it: clearly more later opens the step again. An open roll finder gives its figures as they are now, and "Show them" makes the list again. A half-typed time is told.
+- **D&D Beyond log:** a roll that is missing from your list is no longer hidden by another roll with the same number (another person and another kind, or damage for a d20 roll).
+
+## v2.97
 
 - **Roll finder → Session summary / Campaign summary, Stats:** a line says per person how many of the rolls behind their numbers you checked ("Rolls you checked ✓: … 12 of 14 · … 4 of 9"), in orange when it
   is under 7 in 10. **Only rolls you ticked ✓** counts just those, also behind a double-click on a number.

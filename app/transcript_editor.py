@@ -1205,17 +1205,27 @@ class TranscriptEditor(QDialog):
     def _check_counts(self):
         from . import missed_speech as ms
         from .compare_logic import heard_words_index,words_as_heard
-        from .line_voice import is_unsure
+        from .line_voice import SURE,has_sound,is_unsure,person
+        from .other_readings import LONGEST,words_of
         from .session_list import ROLL_PROGRESS_KEY,read_json
         db,rid=self.name_db,self.run["id"]; rows=[self._row_segment(r) for r in range(self.table.rowCount())]
         voices=self._voice_found(); kept=self.readings.readings(); ok=self._words_ok(); heard=heard_words_index(self.raw_segments)
         missed=self._missed_kept(); rolls=read_json(db.meta_get(ROLL_PROGRESS_KEY.format(rid)),None)
         rolls=rolls if isinstance(rolls,dict) and rolls.get("rows") is not None else None
+        rf=getattr(self,"_roll_finder",None)   # open: its figures as they are now (they are saved when it closes)
+        try:
+            now=getattr(rf,"_progress_figures",None) if rf is not None and rf.isVisible() else None
+            if now and len(now)>2 and now[2] is not None: rolls={"done":now[1],"rows":now[2]}
+        except RuntimeError: pass
+        open_lines=[s for s in rows if not s["speaker_confirmed"]]
+        who=lambda s: str(person(self.speaker_map,s["speaker_id"]) or "").casefold()
         points=[p for p in db.session_points(self.run["recording_id"])] if self.run.get("recording_id") else []
         reviewed=bool(rows) and all(s["speaker_confirmed"] for s in rows)
         return {"voices_known":bool(voices) or reviewed,"voices":sum(is_unsure(s,voices) for s in rows),
+                "voices_other":sum(s["_edit_id"] in voices and float(voices[s["_edit_id"]][1])>=SURE and str(voices[s["_edit_id"]][0]).casefold()!=who(s) for s in open_lines),
+                "voices_new":sum(s["_edit_id"] not in voices and has_sound(s) for s in open_lines) if voices else 0,
                 "missed_known":missed is not None,"missed":len(ms.still_missing(missed,rows)) if missed else 0,
-                "listened":len(kept),"unread":sum(s["_edit_id"] not in kept and s["_edit_id"] not in ok and words_as_heard(s,heard) for s in rows if s["text"].strip()),
+                "listened":len(kept),"unread":sum(s["_edit_id"] not in kept and s["_edit_id"] not in ok and words_as_heard(s,heard) for s in rows if words_of(s["text"]) and 0.15<=float(s["end"])-float(s["start"])<=LONGEST),
                 "words":len(self.readings.key_rows(ok)) if kept else 0,
                 "rolls_known":rolls is not None,"rolls":max(0,int(rolls["rows"])-int(rolls.get("done") or 0)) if rolls else 0,"rolls_all":int(rolls["rows"]) if rolls else 0,
                 "points_known":bool(points),"points":sum(p["state"]=="suggested" for p in points)}
@@ -1223,7 +1233,9 @@ class TranscriptEditor(QDialog):
     def _check_go(self,key,start):
         """Do a step of Check session: start what has to run first, or show what is left."""
         def show(mode):
-            self.speaker_filter.setCurrentIndex(self.speaker_filter.findData(mode)); self.raise_(); self.activateWindow()
+            if self.speaker_filter.currentData()==mode: self.apply_speaker_filter()   # the same list again, as it is now
+            else: self.speaker_filter.setCurrentIndex(self.speaker_filter.findData(mode))
+            self.raise_(); self.activateWindow()
             if mode=="readings_key": self.next_to_check()
         if key=="voices": self.match_voices() if start else show("voice")
         elif key=="missed": self.missed_speech()

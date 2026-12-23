@@ -275,6 +275,16 @@ def in_session(rolls, start, duration):
     return [dict(r, t=r["at"] - start) for r in sorted(rolls, key=lambda r: r["at"]) if -30 <= r["at"] - start <= duration + 30]
 
 
+def _maybe(roll, row):
+    """The same number, and at most one of person and kind is another one: the program may have guessed it. Damage or healing is never a d20 roll."""
+    if not (row.get("total") == roll["total"] or (row.get("die") and row["die"] == roll.get("natural"))):
+        return False
+    a, b = family(roll), FAMILY.get(str(row.get("kind") or "").casefold(), "")
+    who, other = str(roll.get("who") or "").strip().casefold(), str(row.get("who") or "").strip().casefold()
+    kind_differs, who_differs = bool(a and b and a != b), bool(who and other and who != other)
+    return not (kind_differs and (who_differs or {a, b} & {"damage", "healing"}))
+
+
 def compare(rolls, said, listed):
     """rolls (in_session) beside the transcript and the roll finder's list (as in place()). Each gets "state":
     "listed" (that number is a roll in the list then), "said" (the number is said then, but no roll in the list has it; "said_at"),
@@ -293,8 +303,8 @@ def compare(rolls, said, listed):
             if place_said:
                 used.add(place_said[2])
     for r in out:   # then one with only the number: the person or kind in your list may be a guess of the program
-        near = [(abs(row["t"] - r["t"]), k) for k, row in enumerate(listed) if r["state"] != "listed" and k not in taken and -20 <= row["t"] - r["t"] <= 60
-                and (row.get("total") == r["total"] or (row.get("die") and row["die"] == r.get("natural")))]
+        at = heard(r); at = said[at[2]][0] if at else r["t"]   # nearest to where its number is said
+        near = [(abs(row["t"] - at), k) for k, row in enumerate(listed) if r["state"] != "listed" and k not in taken and -20 <= row["t"] - r["t"] <= 60 and _maybe(r, row)]
         if near:
             k = min(near)[1]; taken.add(k); r["state"], r["said_at"] = "listed", listed[k]["t"]
             place_said = heard(r)

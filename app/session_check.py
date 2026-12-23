@@ -9,30 +9,49 @@ KEY = "session_check|{}"
 
 
 def steps(c):
-    """c: what the editor counted (None: not known yet): voices_known, voices, missed_known, missed, unread, listened, words, rolls_known, rolls, rolls_all,
-    points_known, points, good (step keys you called good enough), reading (Other readings is on now).
+    """c: what the editor counted (None: not known yet): voices_known, voices, voices_other, voices_new, missed_known, missed, unread, listened, words, rolls_known,
+    rolls, rolls_all, points_known, points, good ({step: how much was left when you called it good enough, None when nothing was counted yet}).
     -> [{"key", "title", "text", "left", "button", "state": "done" / "todo" / "start", "minutes", "good"}]"""
-    good, out = set(c.get("good") or ()), []
+    good, out = c.get("good") or {}, []
+    good = good if isinstance(good, dict) else {k: None for k in good}   # v2.96 kept only the names
+
+    def called_good(key, left):
+        """Your word holds for what was there then: clearly more now, and the step is open again."""
+        if key not in good:
+            return False
+        then = good[key]
+        return left in (None, 0) if then is None else (left or 0) <= then + max(5, then // 10)
 
     def step(key, title, known, left, nothing, some, start, button, first):
         state = "start" if not known else "todo" if left else "done"
         text = start if not known else (some.format(n=left) if left else nothing)
-        out.append({"key": key, "title": title, "text": text, "left": left if known else None, "button": first if not known else button, "state": state,
-                    "minutes": round((left or 0) * SECONDS[key] / 60) if known else 0, "good": key in good})
-    step("voices", "1  Who speaks", c.get("voices_known"), c.get("voices") or 0, "Every line has a voice that fits, or is Reviewed.",
-         "{n} lines whose voice fits nobody well. Most wrong speakers are among them.", "The voices were not compared yet. It takes about a minute.", "Show them", "Match voices…")
+        count = left if known else None; fine = called_good(key, count)
+        if key in good and not fine and state != "done":
+            text += " You called this good enough" + (f" at {good[key]}." if good[key] is not None else " before it was counted.")
+        out.append({"key": key, "title": title, "text": text, "left": count, "button": first if not known else button, "state": state,
+                    "minutes": round((left or 0) * SECONDS[key] / 60) if known else 0, "good": fine})
+    unsure, other, new = c.get("voices") or 0, c.get("voices_other") or 0, c.get("voices_new") or 0
+    more = " and ".join(t for t in (f"{other} lines have the voice of somebody else than their speaker" if other else "", f"{new} lines were never compared" if new else "") if t)
+    more = f" {more[0].upper()}{more[1:]}: Match voices… looks at them." if more else ""
+    if c.get("voices_known") and not unsure and more:   # nothing in the list, and yet not finished
+        step("voices", "1  Who speaks", False, 0, "", "", more.strip(), "", "Match voices…")
+    else:
+        step("voices", "1  Who speaks", c.get("voices_known"), unsure, "Every line has a voice that fits, or is Reviewed.",
+             "{n} lines whose voice fits nobody well. Most wrong speakers are among them." + more, "The voices were not compared yet. It takes about a minute.", "Show them", "Match voices…")
     step("missed", "2  Speech without a line", c.get("missed_known"), c.get("missed") or 0, "Nothing left that was heard and has no line.",
          "{n} short stretches where Whisper heard words and there is no line.", "Not listened for yet. It takes about two minutes.", "Look at them", "Listen…")
     unread, listened = c.get("unread") or 0, c.get("listened") or 0
     rest = f" {unread} lines were not listened to again yet: leave 🔊 Other readings on, or use Transcript → Prepare other readings… in the main window." if unread else ""
-    step("words", "3  Words that matter", bool(listened), c.get("words") or 0, "No line left where another reading changes a name, a number or a game word." + rest,
+    enough = unread <= max(20, (listened + unread) // 50)   # nearly every line was listened to again
+    step("words", "3  Words that matter", bool(listened) and bool(c.get("words") or enough), c.get("words") or 0, "No line left where another reading changes a name, a number or a game word." + rest,
          "{n} lines where another reading fits better and changes a name, a number, a game word, or a line a roll or point rests on." + rest,
-         f"Whisper has not listened again yet: {unread} lines, about {max(1, round(unread * 0.35 / 60))} minutes, while you do something else." if unread else
+         (f"Nothing left in the {listened} lines listened to again. {unread} are still to do" if listened else f"Whisper has not listened again yet: {unread} lines") +
+         f", about {max(1, round(unread * 0.35 / 60))} minutes while you do something else." if unread else
          "Every line's words were corrected already, or there is nothing to listen to.", "Show them", "🔊 Start")
     if not listened and not unread:
         out[-1].update(state="done", button="Show them", left=0)
-    out.append({"key": "names", "title": "4  Names", "text": "Misheard names, put right in every line at once.", "left": None, "button": "Correct names…", "state": "done" if "names" in good else "start",
-                "minutes": 0, "good": "names" in good})
+    out.append({"key": "names", "title": "4  Names", "text": "Misheard names, put right in every line at once. Tick it when you have looked.", "left": None, "button": "Correct names…",
+                "state": "done" if "names" in good else "start", "minutes": 0, "good": "names" in good})
     step("rolls", "5  Rolls", c.get("rolls_known"), c.get("rolls") or 0, f"All {c.get('rolls_all') or 0} rows of the roll finder are ticked. Look at Possible rolls there too.",
          "{n} of " + str(c.get("rolls_all") or 0) + " rows of the roll finder are not ticked yet. Possible rolls there lists the ones it did not take.",
          "The roll finder was not opened for this version yet.", "Open", "Open")

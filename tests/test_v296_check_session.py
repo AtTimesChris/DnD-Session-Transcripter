@@ -24,8 +24,8 @@ def test_what_is_left_and_about_how_long():
 
 
 def test_good_enough_is_your_word():
-    everything = ["voices", "words", "names", "rolls", "points"]
-    assert sc.summary(sc.steps(dict(BUSY, good=everything))).startswith("This session is good enough") and "1 of 6" in sc.summary(sc.steps(dict(BUSY, good=everything[1:])))
+    everything = {"voices": 50, "words": 3, "names": None, "rolls": 4, "points": 6}   # v2.97.1: with how much was left then
+    assert sc.summary(sc.steps(dict(BUSY, good=everything))).startswith("This session is good enough") and "1 of 6" in sc.summary(sc.steps(dict(BUSY, good={k: v for k, v in everything.items() if k != "voices"})))
     done = sc.steps({"voices_known": True, "missed_known": True, "rolls_known": True, "rolls_all": 3, "points_known": True, "good": ["names"]})
     assert all(x["state"] == "done" for x in done) and sc.summary(done).startswith("This session is good enough")   # nothing to listen to: every line was corrected
 
@@ -43,7 +43,7 @@ def test_the_window_counts_goes_there_and_remembers(ed, monkeypatch):   # noqa: 
     w.press("rolls"); assert went == ["rolls"]
     w.press("words"); assert ed.speaker_filter.currentData() == "readings_key" and [r for r in range(40) if not ed.table.isRowHidden(r)] == [5, 10]
     w.press("voices"); assert ed.speaker_filter.currentData() == "voice" and went == ["rolls"]
-    w.rows["voices"][4].setChecked(True); w.refresh(); assert w.rows["voices"][0].text() == "✓" and json.loads(db.meta_get("session_check|probe")) == ["voices"]
+    w.rows["voices"][4].setChecked(True); w.refresh(); assert w.rows["voices"][0].text() == "✓" and json.loads(db.meta_get("session_check|probe")) == {"voices": 1}
     ed._voice_cache = {}; db.meta_set("session_check|probe", "[]"); w.refresh(); w.press("voices"); assert went[-1] == "match"
     ed.close_btn.click(); assert not w.isVisible()
 

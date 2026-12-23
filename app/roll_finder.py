@@ -2115,8 +2115,10 @@ def damage_total(result):
 
 
 def roll_key(event, result_index):
-    """A stable-enough key for one row (to keep a pass/fail the user set)."""
-    return f"{event['start']:.1f}|{event['check'][0]}|{event['check'][1] or ''}|{result_index}"
+    """A stable-enough key for one row (to keep a pass/fail the user set). v2.110: an attack only known by the hit said after it keeps the key it
+    had while its kind was not known, so choices saved before v2.109 still find their row."""
+    kind, detail = ("unknown", "") if event.get("by_hit") else event["check"]
+    return f"{event['start']:.1f}|{kind}|{detail or ''}|{result_index}"
 
 
 def ac_outcome(total, ac):

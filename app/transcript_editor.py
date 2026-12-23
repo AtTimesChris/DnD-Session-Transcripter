@@ -494,7 +494,10 @@ class TranscriptEditor(QDialog):
                 rows=self._read_rows()
                 if level<=0:   # v2.105: every line its likeliest person, but not for a new voice or somebody who is not here
                     turns=self.name_db.diarization_turns(self.run["id"]) if hasattr(self.name_db,"diarization_turns") else ()
-                    return lv.fill(rows,found,ids,self._values_raw(rows)[2],turns)
+                    from .campaign_settings import settings_for
+                    from .config import load_config
+                    short=float(settings_for(load_config(),self.name_db,self.campaign_id).get("diarization_short_unknown_seconds",0) or 0)
+                    return lv.fill(rows,found,ids,self._values_raw(rows)[2],turns,blanks=not short)
                 return lv.changes(rows,found,ids,level)
             except Exception: return []
         people=[(lv.person({**mapping,**new},sid),sid) for sid in dict.fromkeys(ids.values())]
@@ -561,13 +564,15 @@ class TranscriptEditor(QDialog):
             if n<len(guesses): b.setText(f"{'Alt+Q' if n==0 else 'Alt+W'}: {guesses[n][1]} {guesses[n][2]:.0%}".replace("&","&&"))
 
     def take_voice_guess(self,n):
-        """Alt+Q / Alt+W: the selected line is the likeliest / next likeliest person."""
+        """Alt+Q / Alt+W: the selected line is the likeliest / next likeliest person. v2.110: in the lists of doubtful voices the next line follows
+        and plays, as after ✓ Right, next: one click a line, whether its speaker was right or not."""
         from .activity_log import result as log_result
         guesses=self._voice_guesses()
         if n>=len(guesses):
             self._notify("No guess here: these keys work on lines not yet Reviewed whose voice fits nobody well (Show → Voice fits nobody well), after Match voices…."); return
         self._set_speaker(guesses[n][0]); self._show_voice_guesses()
         log_result("Voice guess taken","first" if n==0 else "second")
+        if self.speaker_filter.currentData() in ("voice_key","voice") and not (self._ear_on() and self._ear_playing()): self.next_to_check()   # while the sound follows, it goes on by itself
 
     def _note_old_lines(self):
         """v2.63: say (once, when the transcript opens) how many unreviewed lines repeat Reviewed lines they overlap: old
@@ -590,6 +595,7 @@ class TranscriptEditor(QDialog):
         self.play_segment_btn=QPushButton("▶ Play segment")
         self.right_next_btn=QPushButton("✓ Right, next ▶"); self.right_next_btn.clicked.connect(self.right_next)   # v2.106
         self.right_next_btn.setAutoDefault(False)   # Enter in another field must never tick a line
+        self.right_next_btn.setFocusPolicy(Qt.NoFocus)   # v2.110: the click must not take you out of the line you type in: with Keys follow the sound another line was ticked
         self.right_next_btn.setToolTip("The selected line is right: tick it Reviewed, go to the next line of the list Show has chosen, and play it. One click instead of three. In a list of "
                                        "lines that are ticked already it says that the words are right, and the line leaves the list. Ctrl+Z takes back the tick.")
         self.play_from_btn=QPushButton("▶ Play from here")
@@ -750,8 +756,9 @@ class TranscriptEditor(QDialog):
         for b in (self.tool_points_btn,self.tool_quotes_btn): self.tools_row.addWidget(b)
         self.voice_guess_btns=[]   # v2.83: who the voice of the selected line is most like, when it is unsure
         for n in range(2):
-            b=QPushButton(); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self._on_heard_line(lambda: self.take_voice_guess(n))); self.voice_guess_btns.append(b)
-            b.setToolTip("Match voices is not sure who says the selected line. This gives it this person and ticks Reviewed: play it first. "
+            b=QPushButton(); b.setAutoDefault(False); b.setFocusPolicy(Qt.NoFocus); b.setVisible(False); b.clicked.connect(lambda _=False,n=n: self._on_heard_line(lambda: self.take_voice_guess(n))); self.voice_guess_btns.append(b)
+            b.setToolTip("Match voices is not sure who says the selected line. This gives it this person and ticks Reviewed: play it first. In the lists of doubtful voices "
+                         "(Show) the next line then plays by itself. "
                          "On your Reviewed sessions the first was right 6 times in 10, one of the two 8 times in 10.")
         tone(self.playback_label,"dim")
         root.addLayout(self.tools_row)
@@ -1026,7 +1033,7 @@ class TranscriptEditor(QDialog):
 
     def _update_undo_buttons(self):
         if hasattr(self,"undo_btn"):
-            self.undo_btn.setEnabled(bool(getattr(self,"_undo_stack",None))); self.redo_btn.setEnabled(bool(getattr(self,"_redo_stack",None)))
+            self.undo_btn.setEnabled(bool(getattr(self,"_undo_stack",None) or getattr(self,"_ok_said",None))); self.redo_btn.setEnabled(bool(getattr(self,"_redo_stack",None)))
 
     def _restore_state(self,state,label):
         from .activity_log import result
@@ -1041,6 +1048,7 @@ class TranscriptEditor(QDialog):
 
     def undo(self):
         self._undo_capture()
+        if self._take_back_ok(): return
         if not self._undo_stack: return
         self._redo_stack.append(self._undo_state); state=self._undo_stack.pop()
         self._restore_state(state,"Undo")
@@ -1241,6 +1249,7 @@ class TranscriptEditor(QDialog):
         """v2.85 (N71, Alt+Enter): tick the line the review keys act on Reviewed and go to the next line to check (one Ctrl+Z undoes the tick)."""
         row=self._key_row()
         if row<0: return
+        if self.speaker_filter.currentData()=="heard": self.right_next(); return   # v2.110: the same as the button there
         if self.speaker_filter.currentData()=="words":   # v2.87: ticked already: this line's words are right as they are
             if self._row_reviewed(row): self._say_words_ok(row)
             self.next_to_check(); return
@@ -1271,9 +1280,22 @@ class TranscriptEditor(QDialog):
         if self.jump_unreviewed(): self.play_selected_segment()
 
     def _say_words_ok(self,row):
-        """You looked at the words of this line and they are right as they are (kept per version, in app_metadata)."""
-        if hasattr(self.name_db,"meta_set"):
-            self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{str(self._row_edit_id(row))})))
+        """You looked at the words of this line and they are right as they are (kept per version, in app_metadata). Ctrl+Z takes it back (v2.110)."""
+        if not hasattr(self.name_db,"meta_set"): return
+        if self._undo_timer.isActive(): self._undo_capture()   # an edit just before is its own undo step
+        eid=str(self._row_edit_id(row))
+        if eid in self._words_ok(): return
+        self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()|{eid})))
+        self._ok_said=[*getattr(self,"_ok_said",[])[-99:],(eid,self._undo_key)]; self._update_undo_buttons()
+
+    def _take_back_ok(self):
+        """Ctrl+Z when nothing was edited since you called a line's words right: it is in the list again. -> True when that was the last step."""
+        said=getattr(self,"_ok_said",[])
+        if not said or said[-1][1]!=self._undo_key: return False
+        eid,_key=said.pop(); self.name_db.meta_set(f"words_ok|{self.run['id']}",json.dumps(sorted(self._words_ok()-{eid})))
+        self.apply_speaker_filter(); row=self._row_for_edit_id(eid)
+        if row is not None and row>=0: self._go_to_row(row)
+        self._update_undo_buttons(); self._notify("Taken back: the words of this line are not called right any more."); return True
 
     def _tick_selected(self):
         box=self._cw(self._selected_row(),4)
@@ -4479,7 +4501,7 @@ class TranscriptEditor(QDialog):
         keys=" · ".join(f"Alt+{n} = {self._speaker_label(sid)}" for n,sid in numbered) or "no Speaker 00 … 09 here"
         rows=[("Alt+0 … Alt+9",f"Set the selected line's speaker and tick Reviewed (stays on the line). Here: {keys}. "
                                "Speakers numbered 10 and above have no key."),
-              ("Alt+Q / Alt+W","Voice unsure (after Match voices): give the line the likeliest / next likeliest person and tick Reviewed"),
+              ("Alt+Q / Alt+W","Voice unsure (after Match voices): give the line the likeliest / next likeliest person and tick Reviewed; in the lists of doubtful voices the next line then plays"),
               ("⌨ Keys follow the sound","When ticked (above the lines): the review keys act on the line you hear, marked ⌨, not on the line you clicked"),
               ("Ctrl+Space","Play the selected segment, or pause / resume"),("Alt+← / Alt+→","Select and play the segment before / after"),
               ("Ctrl+Enter","Tick Reviewed and go to the next unreviewed segment"),("Ctrl+J / Ctrl+Shift+J","Next / previous unreviewed segment"),

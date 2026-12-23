@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.109
+# Local SessionKeeper — v2.110
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,17 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.109 (current)
+## v2.110 (current)
+
+- **Session and Campaign summary, damage:** when the last time a damage number was said was a repeat of itself (“21.” … “21 damage.”), that damage was counted nowhere. In ten sessions 17 damage numbers were
+  missing, 136 of 1,142 points: **the totals per person go up**. The fault is older than v2.109. Close and open the roll finder of a session once to save its new figures.
+- **Editor, lists of doubtful voices:** a click on one of the voice's two guesses (or Alt+Q / Alt+W) goes on to the next line and plays it, as ✓ Right, next does.
+- Ctrl+Z takes back that you called a line's words right. Alt+Enter does the same as ✓ Right, next in Reviewed, words as Whisper heard them.
+- With Keys follow the sound on, a click on ✓ Right, next or on a voice guess while you typed in another line ticked the line that was playing: it is the line you type in now.
+- Asked for, set on the first row of a roll, covers the whole roll again; choices saved while an attack's kind was not known still find their row; the last choice of Match voices respects “Leave lines under 1
+  second Unknown”.
+
+## v2.109
 
 - **Roll finder:** a number whose kind nobody said (“17 plus 5.”) becomes an attack when a hit or miss is said in the line or within 8 seconds, or when the roller then names a damage die. The roller's next number
   (“Five plus three.” … “Eight damage?”) is then the damage, no longer a roll of its own. Not after talk of a skill or a save, nor for “if you rolled…”.

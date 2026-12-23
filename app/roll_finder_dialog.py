@@ -916,7 +916,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 # v2.50.1: Asked for / Used set on a row under the first one change that row only (they changed the whole
                 # roll). On the first row they still apply to the whole roll.
                 own = check_from_label(self.overrides.get((key, "check"), "")) if i and not dm_attack else None
-                row_e = dict(e, check=own, check_set=True) if own else dict(e, check=r["own_check"]) if r and r.get("own_check") else e
+                row_e = dict(e, check=own, check_set=True) if own else dict(e, check=r["own_check"]) if r and r.get("own_check") and not new_check else e
                 row_used = (self.overrides.get((key, "used"), "") if i else "") or used
                 if own and r:
                     if own[0] == "damage" and r.get("kind") != "damage":
@@ -1845,7 +1845,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         last_damage = {}
         for x in self.all_rows:
             if (x["type"] == "roll" and x["kind"] == "damage" and damage_total(x["result"]) is not None
-                    and x["outcome"] != "ignore"):
+                    and x["outcome"] != "ignore" and not x.get("repeat")):   # v2.110: a repeat was taken as the last one, and then nothing was counted
                 last_damage[(x["event"]["start"], x["character"] or x["player"])] = x["key"]
         cancelled = self._cancelled()
         dm_row = {}   # one counted row per DM attack: the one you set, else the last number said

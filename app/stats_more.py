@@ -87,8 +87,8 @@ def _fights_in(rr, gap, party=frozenset(), ends=()):
                 and any(r.get(k) is not None for k in ("total", "damage", "amount", "nat"))}) < 3:
             continue   # v2.84: one blow, or words without numbers
         dealt = sum(int(r["damage"]) for r in players if r.get("kind") == "damage" and r.get("damage") is not None)
-        taken = sum(int(r.get("amount") or 0) for r in inside if r.get("kind") == "taken" and ours(r.get("target"))) + \
-            sum(int(r["damage"]) for r in inside if r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice") and ours(_who(r)))
+        taken = sum(int(r.get("amount") or 0) for r in inside if r.get("kind") == "taken" and not r.get("twice") and ours(r.get("target"))) + \
+            sum(int(r["damage"]) for r in inside if r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice") and not r.get("no_one") and ours(_who(r)))
         downs = sum(1 for r in inside if r.get("effect") in ("down", "died"))
         out.append({"start": a, "end": b, "minutes": round((b - a) / 60.0, 1), "attacks": len(attacks),
                     "hits": sum(1 for r in attacks if r.get("outcome") == "pass"), "damage_dealt": dealt,
@@ -132,9 +132,9 @@ def dm_targets(rows):
             continue   # the DM's damage with no target set (it shows the DM's own name)
         if r.get("kind") == "dm_attack":
             d = out.setdefault(_who(r), [0, 0, 0]); d[0] += 1; d[1] += r.get("outcome") == "pass"
-        elif r.get("kind") == "taken" and r.get("target"):
+        elif r.get("kind") == "taken" and r.get("target") and not r.get("twice"):
             out.setdefault(r["target"], [0, 0, 0])[2] += int(r.get("amount") or 0)
-        elif r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice"):
+        elif r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice") and not r.get("no_one"):
             out.setdefault(_who(r), [0, 0, 0])[2] += int(r["damage"])
     return sorted(((w, *v) for w, v in out.items()), key=lambda x: (-x[1], -x[3], x[0].casefold()))
 

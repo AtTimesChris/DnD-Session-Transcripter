@@ -6,7 +6,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.111"
+APP_VERSION = "2.112"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.

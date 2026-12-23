@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, session_stats, ac_outcome,
+from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -1863,6 +1863,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if x["type"] == "taken":
                 rows.append({"kind": "taken", "key": x["key"], "start": x["start"], "amount": x["taken"]["amount"], "target": x["target"],
                              "text": x["taken"]["text"], "vs": x.get("vs", ""), "effect": x.get("effect", ""),
+                             "by_dm": self.ctx.role(x["taken"].get("speaker") or "") == "DM",   # v2.112
                              "checked": bool(x.get("checked"))})   # v2.70: achievements count ticked rows only
                 continue
             e, r = x["event"], x["result"]
@@ -1903,11 +1904,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 rows[-1]["reason"] = cancelled[e["start"]]
             if x["outcome"] == "ignore":
                 rows[-1]["kind"] = "ignored"   # v2.44: Ignore this number: shown, never counted
-        # v2.84: one line read as the DM's damage and as damage taken is one hit; a stretch you marked as a contest or game
-        told = {(round(float(r["start"])), r["amount"]) for r in rows if r["kind"] == "taken" and r.get("target")}
-        for r in rows:
-            if r["kind"] == "dm_damage" and (round(float(r["start"])), r.get("damage")) in told:
-                r["twice"] = True
+        # v2.84: one line read as the DM's damage and as damage taken is one hit (v2.112: and a hit said again); a stretch you marked as a contest or game
+        settle_damage(rows, self._dm_names(), {k for (k, f), v in self.overrides.items() if f == "who" and v})
         from .fight_log import mark_contests
         return mark_contests(rows, self.overrides)
 

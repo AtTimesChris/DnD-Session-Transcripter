@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.111
+# Local SessionKeeper — v2.112
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.111 (current)
+## v2.112 (current)
+
+- **Summaries, Damage taken:** the Stats tab left out every hit the DM rolled for a player's character, and the Combat tab counted a hit again each time its number was said. Over ten sessions Stats said 71
+  points and Combat 235; now both say 186, and so do More stats and Fights.
+- One line is damage dealt or damage taken, not both: “you take 13 damage” was also counted as dealt by the one who was hit; “it takes two damage”, said by a player, was also counted as taken by them.
+- The same number for the same person within 30 seconds is one hit, unless the words say it is another one. Who you set yourself stays as you set it. Damage of the DM with nobody set is not counted for the DM.
+- Campaign summary → **↻ Work them out again** brings the older sessions up to date.
+
+## v2.111
 
 - **Campaign summary:** it adds up the figures saved when each session's roll finder was last closed, found by the roll finder of that day. A line at the top now says how many sessions are out of date (saved
   before the roll finder last got better, before you last changed the transcript, or never opened), and **↻ Work them out again** does them all: about four seconds a session, without opening them.

@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.110"
+RESULTS_SINCE = "2.112"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -2111,6 +2111,44 @@ def find_damage_taken(segments, names=()):
     return out
 
 
+# "you take", "I took", "you're taking", "take 4 damage": the person spoken to or speaking is hit; "it takes", "the one that fails taking" is somebody else
+_TAKES_IT = re.compile(r"\b(?:you|i)(?:'?re|'?ve|'?ll|'?m| are| am| have| will)?(?: both| all| only| just| immediately| going to| gonna)*\s+(?:take|took|taken|taking)\b|(?:^|[.,!?]\s*)(?:(?:so|and|okay|ok|now|then|yeah|right|well|alright|sorry|no)[,.]?\s+)*take\b", re.I)
+_ONE_MORE = re.compile(r"\b(?:another|second|other|also|too|as well|each|more)\b", re.I)
+SAID_AGAIN = 30.0   # seconds
+
+
+def settle_damage(rows, dm_names=(), chosen=()):
+    """v2.112: each hit once and on one side, in the rows of a roll log (changed in place). A row gets "twice" when the same person took the same
+    amount up to SAID_AGAIN seconds before ("Nine damage." ... "Yeah, nine damage."), unless the words say it is one more; "no_one" when the damage
+    of the DM's attack stands under the DM. A line read both as damage dealt and as damage taken is only taken when it says so to the one hit, and
+    only dealt when a player says it of somebody else. chosen: keys of the rows whose Who you set, which stay as they are."""
+    low = {str(n).casefold() for n in dm_names if n}
+    who = lambda r: (r.get("target") if r["kind"] == "taken" else r.get("character") or r.get("player")) or ""
+    for t in [r for r in rows if r["kind"] == "taken"]:
+        text = str(t.get("text") or "")
+        named = bool(t.get("target")) and str(t["target"]).split()[0].casefold() in text.casefold()
+        to_them = bool(_TAKES_IT.search(text)) or named
+        for r in rows:
+            if r["kind"] != "damage" or r.get("damage") != t.get("amount") or abs(float(r["start"]) - float(t["start"])) >= 0.6:
+                continue
+            if to_them and r["key"] not in chosen:
+                r["kind"], r["reason"] = "damage_repeat", "damage taken, not dealt"
+        if not to_them and not t.get("by_dm") and t["key"] not in chosen:
+            t["target"] = ""   # "it takes two damage", said by a player: what they hit takes it
+    last = {}
+    for r in sorted((r for r in rows if r["kind"] in ("taken", "dm_damage")), key=lambda r: (float(r["start"]), r["kind"] == "dm_damage")):
+        name, n = who(r), r.get("amount") if r["kind"] == "taken" else r.get("damage")
+        if r["kind"] == "dm_damage" and name.casefold() in low:
+            r["no_one"] = True
+        if not name or n is None or r.get("no_one"):
+            continue
+        k = (name.casefold(), n)
+        if k in last and float(r["start"]) - last[k] <= SAID_AGAIN and (float(r["start"]) - last[k] < 0.6 or not _ONE_MORE.search(str(r.get("text") or ""))):
+            r["twice"] = True
+        last[k] = float(r["start"])
+    return rows
+
+
 def damage_total(result):
     """A damage number that can be added up: a said total, or None (dice without a total)."""
     if result.get("kind") != "damage":
@@ -2142,7 +2180,9 @@ def contributions(r):
     effect = combat_contributions(r)
     if effect is not None:
         return effect + contributions(dict(r, effect=""))
-    if kind in ("ignored", "damage_repeat", "dm_attack_repeat", "dm_damage"):
+    if kind == "dm_damage":   # v2.112: a hit of the DM is damage taken here too (it was only counted under Combat)
+        return [(who, "damage_taken", int(r["damage"]))] if who and r.get("damage") is not None and not r.get("twice") and not r.get("no_one") else []
+    if kind in ("ignored", "damage_repeat", "dm_attack_repeat"):
         return []
     if kind == "reroll":   # v2.56: dice re-rolled (Lucky, Halfling luck): not a roll of its own, but the natural 20 / 1 happened
         n = r.get("nat")
@@ -2174,7 +2214,7 @@ def contributions(r):
     if kind == "cancelled":
         return [(who, "no_roll", 1)] if who and r.get("check_kind") != "damage" else []
     if kind == "taken":
-        return [(r["target"], "damage_taken", int(r.get("amount") or 0))] if r.get("target") else []
+        return [(r["target"], "damage_taken", int(r.get("amount") or 0))] if r.get("target") and not r.get("twice") else []
     who = who or "(not set)"
     if kind == "healing":   # v2.58; v2.72: and who received it (Target / by on the healing row)
         if r.get("total") is None:
@@ -2292,11 +2332,11 @@ def combat_log(rows):
             k = (who, vs or "(target not set)")
             out["damage_by_target"][k] = out["damage_by_target"].get(k, 0) + int(r["damage"])
             out["keys"].setdefault(("dealt",) + k, []).append(r.get("key"))
-        if kind == "taken" and who:
+        if kind == "taken" and who and not r.get("twice"):
             k = (who, vs or "(not set)")
             out["damage_from"][k] = out["damage_from"].get(k, 0) + int(r.get("amount") or 0)
             out["keys"].setdefault(("taken",) + k, []).append(r.get("key"))
-        if kind == "dm_damage" and who and r.get("damage") is not None and not r.get("twice"):
+        if kind == "dm_damage" and who and r.get("damage") is not None and not r.get("twice") and not r.get("no_one"):
             k = (who, vs or "(not set)")
             out["damage_from"][k] = out["damage_from"].get(k, 0) + int(r["damage"])
             out["keys"].setdefault(("taken",) + k, []).append(r.get("key"))

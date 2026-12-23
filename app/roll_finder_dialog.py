@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, session_stats, ac_outcome,
+from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -1848,12 +1848,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def log_rows(self):
         """The rows as saved in the roll log (plain values only). Damage totals repeated while a roll is talked over
-        ("23… 21… 21 damage?") count once: only the last total said for that roll and character is added up."""
-        last_damage = {}
+        ("23… 21… 21 damage?") count once: only the last total said for that roll and character is added up, and each hit when
+        a second one was announced (roll_finder.damage_counted)."""
+        said_damage = {}
         for x in self.all_rows:
             if (x["type"] == "roll" and x["kind"] == "damage" and damage_total(x["result"]) is not None
                     and x["outcome"] != "ignore" and not x.get("repeat")):   # v2.110: a repeat was taken as the last one, and then nothing was counted
-                last_damage[(x["event"]["start"], x["character"] or x["player"])] = x["key"]
+                said_damage.setdefault((x["event"]["start"], x["character"] or x["player"]), []).append(x)
+        counts = set().union(*(damage_counted(xs, getattr(self, "segments", [])) for xs in said_damage.values())) if said_damage else set()
         cancelled = self._cancelled()
         dm_events, dm_hurt, mine = {}, {}, []   # v2.118: the DM attacks counted (roll_finder.dm_attacks_counted)
         for x in self.all_rows:
@@ -1897,7 +1899,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "estimated": bool((r or {}).get("estimated")),   # v2.73: healing not said aloud
                          "used": x.get("used", "") or "",   # v2.77: the weapon or spell (Used), for hit rate by weapon
                          "used_suggest": x.get("used_suggest", "")})   # v2.84: the source of healing, guessed
-            if x["kind"] == "damage" and rows[-1]["damage"] is not None and last_damage.get((e["start"], x["character"] or x["player"])) != x["key"]:
+            if x["kind"] == "damage" and rows[-1]["damage"] is not None and x["key"] not in counts:
                 rows[-1]["kind"] = "damage_repeat"   # an earlier figure for the same roll: shown, not added up
             if x.get("repeat") and not x["dm_attack"]:   # v2.55: the same roll is counted on another row
                 rows[-1]["kind"] = "damage_repeat" if x["kind"] == "damage" else "roll_repeat"

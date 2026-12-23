@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.118"
+RESULTS_SINCE = "2.119"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -218,14 +218,14 @@ def read_damage(text):
                         "sum_of": (a, b)})
             clean = clean[:m.start()] + " " * (m.end() - m.start()) + clean[m.end():]
     for m in _DMG_TOTAL.finditer(clean):
-        if re.search(r"\b(?:minus|less|take away|reduce[sd]?(?: it)? by|(?:less|more|fewer) than)\s+(?:like\s+|about\s+)?$", clean[:m.start()], re.I):
-            continue   # v2.61: "minus like three damage" is a reduction (Uncanny Dodge, resistance), not damage dealt; v2.113: nor is "less than 3 damage"
+        if re.search(r"\b(?:minus|less|take away|reduce[sd]?(?: it)? by|(?:less|more|fewer) than|average(?:\s+damage)?(?:\s+(?:is|was|of))?)\s+(?:like\s+|about\s+)?$", clean[:m.start()], re.I):
+            continue   # v2.61: "minus like three damage" is a reduction (Uncanny Dodge, resistance), not damage dealt; v2.113: nor is "less than 3 damage"; v2.119: nor "average is fourteen damage"
         n = number(m.group("n") or m.group("m"))
         if n is not None and 1 <= n <= 99 and (m.group("n") or re.search(r"damage", m.group(0), re.I)):
             out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip()})
     for m in _DMG_IS.finditer(clean):   # v2.83: "my damage was seven", "damage is 7"
         n = number(m.group("n"))
-        if n is not None and 1 <= n <= 99 and not any(r["total"] == n for r in out):
+        if n is not None and 1 <= n <= 99 and not any(r["total"] == n for r in out) and not re.search(r"\baverage\s+$", clean[:m.start()], re.I):
             out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip()})
     if not any(r["total"] is not None for r in out):
         # v2.78: damage said without the word "damage": "13 lightning", "12 points on the sniper"
@@ -2660,6 +2660,22 @@ _REROLL = re.compile(r"\bre-?\s?roll(?:s|ed|ing)?\b|\broll(?:s|ing)?\s+(?:it\s+|
                      r"(?:second|other|next|third))|\broll another (?:one|d20)\b|\bhalfling luck\b|\b(?:use|using|used|my|his|her) lucky\b|"
                      r"\blucky (?:feat|points?)\b", re.I)
 REROLL_WINDOW = 90.0
+
+
+_NEXT_HIT = re.compile(r"\boff[\s-]?hand\b|\banother\b|\b(?:second|next|other|third) (?:attack|hit|dagger|shot|strike|arrow|swing|target|one)\b|\bbonus(?: action)? attack\b"
+                       r"|\bthe (?:second|third|last|other) (?:one|two)\b|\bthe one (?:that|who)\b", re.I)
+
+
+def damage_counted(rows, segments):
+    """v2.119: which damage rows of one roll and one person count -> {keys}. rows: in time order, repeats left out. It was only the last: right when a
+    number is corrected or added up ("14. 21." "24 ... 21 damage"), wrong when a second hit was announced in between ("off-hand dagger", "another 19",
+    "the one that fails")."""
+    keep = rows[:1]
+    for x in rows[1:]:
+        a, b = float(keep[-1]["start"]), float(x["start"])
+        said = " ".join(str(s.get("text") or "") for s in segments if a < float(s["start"]) <= b) if b > a else ""
+        keep = [*keep, x] if _NEXT_HIT.search(said) else [*keep[:-1], x]
+    return {x["key"] for x in keep}
 
 
 _ATTACK_SAID = re.compile(r"\bto hit\b|\bswing(?:s|ing)?\b|\battack(?:s|ing)?\b|\bhits? you\b|\bshot\b", re.I)

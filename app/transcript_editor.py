@@ -219,8 +219,9 @@ class TranscriptEditor(QDialog):
         from .people import load as load_people   # v2.89: the campaign's people (main window: People...)
         self._people=load_people(name_db,campaign_id); self._from_person={}
         self.segments=[]
+        from .other_readings import line_id
         for n,seg in enumerate(self.original_segments):   # v2.91.1: a transcript never edited has no ids saved: the same ones at every opening, so what is kept by id is found again
-            item=copy.deepcopy(seg); item.setdefault('_edit_id',str(uuid.uuid5(uuid.NAMESPACE_OID,f"{run['id']}|{n}|{seg.get('start')}"))); item.setdefault('confirmed_voice_sample',False); self.segments.append(item)
+            item=copy.deepcopy(seg); item.setdefault('_edit_id',line_id(run['id'],n,seg)); item.setdefault('confirmed_voice_sample',False); self.segments.append(item)
         self._build()
         self._undo_timer=QTimer(self); self._undo_timer.setSingleShot(True); self._undo_timer.setInterval(700); self._undo_timer.timeout.connect(self._undo_capture)
         self._undo_reset()

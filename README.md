@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.94
+# Local SessionKeeper — v2.95
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.94 (current)
+## v2.95 (current)
+
+- **Main window, Transcript → 🔊 Prepare other readings…:** for one or more selected sessions Whisper listens again to every line that still has its own words, so the editor's lists "Another reading fits
+  better" are filled when you open them. About 20 minutes a session on the graphics card; you can go on working, and Stop keeps what was heard.
+- Whisper's inventions ("Thanks for watching!") are never offered as a reading.
+- The speaker's character sheet is now also found when the character is called differently on D&D Beyond than in Campaign names.
+
+## v2.94
 
 - **Editor, Show → ⚠ Another reading fits better, and it matters:** of the lines where another reading clearly fits the sound better, only those where a number, a name or a game word differs, or that a
   roll of your list or a point of What happened rests on. The place to start when a whole session is too much to correct. In the 245 lines of Session 8 listened to so far: 6 of 49.

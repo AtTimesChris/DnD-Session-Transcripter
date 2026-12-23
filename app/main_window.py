@@ -207,6 +207,9 @@ class MainWindow(QMainWindow):
             "points become suggestions in that session's What happened.")
         add(m, "Compare versions", self.compare_selected_versions, self.compare_versions_btn)
         add(m, "Delete version…", self.delete_selected_version, self.delete_version_btn)
+        add(m, "🔊 Prepare other readings…", self.prepare_readings,   # v2.95
+            tip="Whisper listens again to every line of the selected sessions, one by one, so that the editor's lists “Another reading fits better” are filled when you open them. "
+                "About 20 minutes on the graphics card for a long session. Nothing in the transcripts changes.")
         add(m, "🔎 Search transcripts…\tCtrl+Shift+F", self.search_transcripts, self.search_transcripts_btn)
         m.addSeparator()
         add(m, "Import reviewed work…", self.import_reviewed_work, self.import_review_btn)
@@ -2963,6 +2966,89 @@ class MainWindow(QMainWindow):
         thread.finished.connect(self.on_diarization_thread_finished); thread.finished.connect(thread.deleteLater)
         self.diarization_thread, self.diarization_worker, self.diarization_progress = thread, worker, bar   # one audio run at a time, as before
         thread.start(); bar.show()
+
+    def prepare_readings(self):
+        """v2.95: Transcript → Prepare other readings…: for the selected sessions, each one's most Reviewed version, one after the other."""
+        from . import other_readings as o
+        from .campaign_settings import settings_for
+        from .readings_panel import kept_for
+        title = "Prepare other readings"
+        ids = self.selected_recording_ids()
+        if not ids:
+            self._notify("Select one or more sessions first."); return
+        if self._audio_worker_running():
+            self._notify("Wait until the run that is going on has finished."); return
+        from PySide6.QtWidgets import QApplication
+        todo, lines = [], 0
+        QApplication.setOverrideCursor(Qt.WaitCursor)   # about half a second a session
+        try:
+            sessions = [(rid, self.db.get_recording(rid), self.db.transcript_runs(rid)) for rid in ids]
+            for rid, rec, runs in sessions:
+                if not rec or not runs:
+                    continue
+                run = max(runs, key=lambda r: (int(r["reviewed_count"] or 0), str(r["created_at"])))
+                cfg = settings_for(self.config, self.db, rec["campaign_id"])
+                if cfg.get("whisper_device", "cpu") != "cuda":
+                    self._notify("Other readings need Whisper on the graphics card (Audio settings)."); return
+                jobs = o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run["id"])) if Path(rec["original_path"]).is_file() else []
+                if jobs:
+                    todo.append((run["id"], rec["id"])); lines += len(jobs)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not todo:
+            self._notify("Nothing to listen to: every line was listened to or corrected already, or the recording file is not there."); return
+        minutes = max(1, round(lines * o.SECONDS_PER_LINE / 60))
+        if QMessageBox.question(self, title, f"Whisper listens again to {lines} lines of {len(todo)} session(s), about {minutes} minutes on the graphics card. You can go on working; Stop keeps what "
+                                "was heard so far.\n\nNothing in the transcripts changes. In the editor, Show → “Another reading fits better” then lists the lines to look at.\n\nStart?") != QMessageBox.Yes:
+            return
+        self._readings_left, self._readings_done = todo, []
+        self._diarization_last_error, self._diarization_cancelled, self._diarization_status_text = "", False, "Other readings are ready"
+        self._run_starting(); self._readings_next(None)
+
+    def _readings_next(self, _run_id):
+        """The next session of Prepare other readings. -> True when it has started (on_diarization_thread_finished comes back here)."""
+        from . import other_readings as o
+        from .campaign_settings import settings_for
+        from .readings_panel import ReadingsWorker, kept_for
+        while getattr(self, "_readings_left", None):
+            run_id, rid = self._readings_left.pop(0)
+            try:
+                run, rec = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone(), self.db.get_recording(rid)
+                jobs = o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run_id))   # as it is now: you may have corrected lines meanwhile
+                if not jobs:
+                    continue
+                cfg = settings_for(self.config, self.db, rec["campaign_id"])
+                reader = o.Reader(rid, rec["original_path"], self.config.get("recordings_dir", "recordings"), cfg.get("whisper_model", "large-v3"), "cuda", cfg.get("whisper_compute_type", "float16"))
+                worker = ReadingsWorker(reader, jobs, Path(rec["filename"]).stem)
+            except Exception:
+                self.logger.exception("Other readings could not start"); continue
+            self._readings_run = run_id
+            worker.part.connect(self._readings_part)
+            self._start_follow(worker, run_id, "Other readings", "Loading Whisper…", self._readings_over)
+            self._voice_follow, self._diarizing_run_id = (run_id, ["_readings_next"]), None   # it does not write to the transcript: the editor may open meanwhile
+            return True
+        return False
+
+    def _readings_part(self, payload):
+        from .readings_panel import keep
+        try:
+            keep(self.db, self._readings_run, json.loads(payload))
+            for editor in self._open_editors:
+                if editor.run["id"] == self._readings_run:
+                    editor.readings.look_again()
+        except Exception:
+            self.logger.exception("Other readings could not be saved")
+
+    def _readings_over(self, payload):
+        from .activity_log import result as log_result
+        data = json.loads(payload)
+        log_result("Other readings prepared", f"{data['lines']} lines", f"{data['seconds']} s", "stopped" if data["stopped"] else "")
+        self._readings_done.append(data["lines"])
+        if data["stopped"]:
+            self._readings_left = []
+        if not self._readings_left:
+            self._notify(f"Other readings: {sum(self._readings_done)} lines listened to" + (" before you stopped it" if data["stopped"] else "") +
+                         ". Editor → Show → “Another reading fits better, and it matters” is the place to start.")
 
     def _missed_after(self, run_id):
         """v2.83: listen to the speech with no line (Missed speech) after Identify speakers; what is heard is kept for the

@@ -49,12 +49,17 @@ def _clean(text):
     return re.sub(r"<\|.*?\|>", "", str(text or "")).strip()
 
 
+# what Whisper writes over noise and silence, from the videos it learned from: never a reading of a table talking
+_INVENTED = re.compile(r"\b(?:thank(?:s| you)(?: (?:so|very) much)? for (?:watching|listening|joining)|(?:like and )?subscribe|subtitles? (?:by|created|provided)|"
+                       r"see you (?:in the )?next (?:time|video|episode)|(?:www\.|https?:|\S+\.(?:com|org|net)\b)|amara\.org|transcri(?:bed|ption) by)", re.I)
+
+
 def distinct(texts, heard):
     """The wordings that differ from the heard words and from each other in more than capitals and punctuation."""
     seen, out = {" ".join(words_of(heard))}, []
     for t in texts:
         t = _clean(t); w = " ".join(words_of(t))
-        if w and w not in seen:
+        if w and w not in seen and not (_INVENTED.search(t) and not _INVENTED.search(str(heard))):
             seen.add(w); out.append(t)
     return out[:KEPT]
 
@@ -107,6 +112,11 @@ def listen(model, wav, todo, stop=None, progress=None, batch=BATCH):
 
 # ---------- using them ---------------------------------------------------------------------------
 
+def _real(kept):
+    """The readings, without inventions (some may be kept from v2.90 to v2.94)."""
+    return [r for r in (kept or {}).get("r") or [] if not _INVENTED.search(r[1])]
+
+
 def for_line(kept, text):
     """Up to three readings to show for a line as it reads now, best first. None that says what the line says already; none at all once the
     line's words are one of the readings, or were changed to something of your own (then it has been put right)."""
@@ -115,12 +125,12 @@ def for_line(kept, text):
     now = " ".join(words_of(text)); heard = " ".join(words_of(kept.get("text")))
     if now != heard:
         return []
-    return [t for gain, t in kept.get("r") or [] if gain >= FLOOR and " ".join(words_of(t)) != now][:SHOWN]
+    return [t for gain, t in _real(kept) if gain >= FLOOR and " ".join(words_of(t)) != now][:SHOWN]
 
 
 def better(kept, text):
     """True when another reading clearly fits the sound better than the line as it reads now."""
-    r = (kept or {}).get("r") or []
+    r = _real(kept)
     return bool(r) and r[0][0] >= BETTER and " ".join(words_of(text)) == " ".join(words_of(kept.get("text")))
 
 
@@ -138,7 +148,7 @@ def key_words(names, common):
 def matters(kept, text, words):
     """True when a reading that fits clearly better differs from the line in a number, a name or a game word."""
     now = set(words_of(text))
-    return any(w.isdigit() or w in words for gain, t in (kept or {}).get("r") or [] if gain >= BETTER for w in now ^ set(words_of(t)))
+    return any(w.isdigit() or w in words for gain, t in _real(kept) if gain >= BETTER for w in now ^ set(words_of(t)))
 
 
 def marked(old, new):
@@ -170,6 +180,55 @@ def context_key(said):
     """Which talk before the line a reading was made with, so it is made again when you put that talk right."""
     import zlib
     return zlib.crc32(" ".join(words_of(said)).encode("utf-8"))
+
+
+def line_id(run_id, n, seg):
+    """The id of a line that has none saved (a transcript never edited): the same at every opening."""
+    import uuid
+    return str(seg.get("_edit_id") or uuid.uuid5(uuid.NAMESPACE_OID, f"{run_id}|{n}|{seg.get('start')}"))
+
+
+def heads_for(db, campaign_id, rows, speaker_map):
+    """{speaker id: what Whisper is told before each of their lines}: the campaign's names, the ones said here first, and their character's sheet."""
+    whole = " ".join(str(s.get("text") or "") for s in rows)
+    names = _count_in([str(e["canonical_name"]) for e in db.campaign_dictionary_entries(campaign_id) if str(e["category"] or "") in NAMES_OF], whole)
+    plays = {str(k).casefold(): str(v or "").casefold() for k, v in db.player_characters(campaign_id).items()}
+    sheets, heads = {}, {}
+    from .ddb_import import character_id_from_url
+    called = {}
+    for e in db.campaign_dictionary_entries(campaign_id):   # a character may be called otherwise on D&D Beyond
+        try:
+            called[character_id_from_url(e["source_url"])] = str(e["canonical_name"]).casefold()
+        except ValueError:
+            pass
+    for snap in db.character_snapshots(campaign_id):   # newest first
+        for name in {str(snap["character_name"]).casefold(), called.get(str(snap["ddb_id"]), "")} - {""}:
+            sheets.setdefault(name, snap["summary"])
+    for sid, m in {**{s.get("speaker_id") or "": {} for s in rows}, **(speaker_map or {})}.items():
+        m = m if isinstance(m, dict) else {}
+        who = plays.get(str(m.get("player") or "").strip().casefold()) or str(m.get("character") or "").casefold()
+        heads[sid] = head_text(names, _count_in(sheet_names(sheets.get(who)), whole))
+    return heads
+
+
+def line_job(rows, n, heads, heard):
+    """What to listen to for line n, or None for a line whose words were changed already (or too long, or empty)."""
+    from .compare_logic import words_as_heard
+    s = rows[n]; text, a, b = str(s.get("text") or "").strip(), float(s["start"]), float(s["end"])
+    if not words_of(text) or not 0.15 <= b - a <= LONGEST or not words_as_heard(s, heard):
+        return None
+    return {"id": s["_edit_id"], "start": a, "end": b, "text": text, "head": heads.get(s.get("speaker_id") or "", head_text([])),
+            "said": " ".join(str(rows[r].get("text") or "").strip() for r in range(max(0, n - LINES_BEFORE), n))}
+
+
+def session_jobs(db, campaign_id, run, kept=()):
+    """Every line of a transcript version (a transcript_runs row) that was not listened to yet and still has Whisper's own words."""
+    import json
+    from .compare_logic import heard_words_index
+    rows = [dict(s, _edit_id=line_id(run["id"], n, s)) for n, s in enumerate(json.loads(run["segments_json"] or "[]"))]
+    rows.sort(key=lambda s: float(s["start"]))
+    heads, heard = heads_for(db, campaign_id, rows, json.loads(run["speaker_map_json"] or "{}")), heard_words_index(json.loads(run["raw_segments_json"] or "[]"))
+    return [j for n in range(len(rows)) if rows[n]["_edit_id"] not in kept for j in [line_job(rows, n, heads, heard)] if j]
 
 
 class Reader:

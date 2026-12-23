@@ -1,15 +1,80 @@
 """v2.90: the strip under the lines with other readings of the selected line (other_readings.py), and the reader's life in one editor."""
 import json
+import threading
 import time
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 
 from . import other_readings as o
 from .activity_log import result
+from .local_model import goes_first
 from .theme import tone
 
 AHEAD = 8
+
+
+def kept_for(db, run_id):
+    """The readings kept with one transcript version."""
+    try:
+        return json.loads(db.meta_get(f"readings|{run_id}") or "{}")
+    except Exception:
+        return {}
+
+
+def keep(db, run_id, news):
+    """Add to what is kept (the editor and Prepare other readings may both have listened). -> everything kept"""
+    everything = {**kept_for(db, run_id), **news}
+    db.meta_set(f"readings|{run_id}", json.dumps(everything, ensure_ascii=False))
+    return everything
+
+
+class ReadingsWorker(QObject):
+    """v2.95: a whole session, without the editor, for the main window. Stopped halfway, what was heard is kept."""
+    progress = Signal(str)
+    part = Signal(str)       # JSON {id: reading}, every minute or so
+    finished = Signal(str)   # JSON {"lines", "stopped", "seconds"}
+    failed = Signal(str)
+
+    def __init__(self, reader, jobs, title, load=None, listen=None):
+        super().__init__()
+        self.reader, self.jobs, self.title, self._listen, self._load = reader, jobs, title, listen or o.listen, load or reader._whisper
+        self._stop = threading.Event()
+
+    def stop(self):
+        self._stop.set()
+
+    cancel = stop
+
+    @goes_first
+    def run(self):
+        began, done, size, model = time.monotonic(), 0, 24 * o.BATCH, None
+        try:
+            self.progress.emit(f"{self.title}: loading Whisper…")
+            model, wav = self._load()
+            started = time.monotonic()
+            for at in range(0, len(self.jobs), size):
+                if self._stop.is_set():
+                    break
+                part = self.jobs[at:at + size]
+
+                def say(_text, seen=[0]):
+                    n = done + seen[0]; seen[0] += o.BATCH
+                    left = (time.monotonic() - started) / n * (len(self.jobs) - n) / 60 if n >= 80 else len(self.jobs) * o.SECONDS_PER_LINE / 60
+                    self.progress.emit(f"{self.title}: line {n + 1} of {len(self.jobs)}, about {max(1, round(left))} minute(s) left. Stop keeps what was heard.")
+                got = self._listen(model, wav, part, self._stop.is_set, say)
+                for j in part:
+                    if j["id"] in got:
+                        got[j["id"]]["c"] = o.context_key(j["said"])
+                done += len(got)
+                self.part.emit(json.dumps(got, ensure_ascii=False))
+            self.finished.emit(json.dumps({"lines": done, "stopped": self._stop.is_set(), "seconds": round(time.monotonic() - began)}))
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        finally:
+            del model
+            import gc
+            gc.collect()
 
 
 class ReadingsPanel(QFrame):
@@ -32,17 +97,15 @@ class ReadingsPanel(QFrame):
         self.hide()
 
     # ---- on and off
-    @property
-    def _key(self):
-        return f"readings|{self.ed.run['id']}"
-
     def readings(self):
         if self.kept is None:
-            try:
-                self.kept = json.loads(self.ed.name_db.meta_get(self._key) or "{}")
-            except Exception:
-                self.kept = {}
+            self.kept = kept_for(self.ed.name_db, self.ed.run["id"])
         return self.kept
+
+    def look_again(self):
+        """More was listened to elsewhere (Transcript → Prepare other readings…)."""
+        if self.reader is None:
+            self.kept = None; self.show_line()
 
     def start(self):
         """Switch it on. "" when it runs, else why not."""
@@ -85,41 +148,26 @@ class ReadingsPanel(QFrame):
 
     def _save(self):
         if self._dirty and hasattr(self.ed.name_db, "meta_set"):
-            self.ed.name_db.meta_set(self._key, json.dumps(self.kept, ensure_ascii=False)); self._dirty = False
+            self.kept = keep(self.ed.name_db, self.ed.run["id"], self.kept); self._dirty = False
         self._saved = time.monotonic()
 
     # ---- what to listen to
     def _prepare(self):
         """The names for each speaker (once), and every line whose words nobody has touched, from where you are on."""
         from .compare_logic import heard_words_index
-        ed = self.ed; db, n = ed.name_db, ed.table.rowCount()
+        ed = self.ed; n = ed.table.rowCount()
         self._heard = heard_words_index(ed.raw_segments)
         rows = [ed._row_segment(r) for r in range(n)]
-        whole = " ".join(s["text"] for s in rows)
-        names = o._count_in([str(e["canonical_name"]) for e in db.campaign_dictionary_entries(ed.campaign_id) if str(e["category"] or "") in o.NAMES_OF], whole)
-        plays = {str(k).casefold(): str(v or "").casefold() for k, v in db.player_characters(ed.campaign_id).items()}
-        sheets = {}
-        for snap in db.character_snapshots(ed.campaign_id):   # newest first
-            sheets.setdefault(str(snap["character_name"]).casefold(), snap["summary"])
-        self._heads = {}
-        for sid, m in {**{s["speaker_id"]: {} for s in rows}, **ed.speaker_map}.items():
-            m = m if isinstance(m, dict) else {}
-            who = plays.get(str(m.get("player") or "").strip().casefold()) or str(m.get("character") or "").casefold()
-            self._heads[sid] = o.head_text(names, o._count_in(o.sheet_names(sheets.get(who)), whole))
+        self._heads = o.heads_for(ed.name_db, ed.campaign_id, rows, ed.speaker_map)
         at = max(0, ed.table.currentRow()); order = [*range(at, n), *range(at)]
-        rest = [j for j in (self._job(r, rows) for r in order) if j and j["id"] not in self.kept]
+        rest = [j for j in (o.line_job(rows, r, self._heads, self._heard) for r in order) if j and j["id"] not in self.kept]
         self._total = len(rest); self._begun = len(self.kept)
         self.reader.ask(rest=rest); self._count_better()
 
-    def _job(self, row, rows=None):
-        """The listening for one line, or None for a line whose words you changed already (or too long, or empty)."""
-        from .compare_logic import words_as_heard
-        ed = self.ed; seg = lambda r: rows[r] if rows else ed._row_segment(r)
-        s = seg(row)
-        if not o.words_of(s["text"]) or not 0.15 <= float(s["end"]) - float(s["start"]) <= o.LONGEST or not words_as_heard(s, self._heard):
-            return None
-        return {"id": s["_edit_id"], "start": float(s["start"]), "end": float(s["end"]), "text": s["text"].strip(), "head": self._heads.get(s["speaker_id"], o.head_text([])),
-                "said": " ".join(seg(r)["text"].strip() for r in range(max(0, row - o.LINES_BEFORE), row))}
+    def _job(self, row):
+        """The listening for one line as the table reads now, or None (other_readings.line_job)."""
+        first = max(0, row - o.LINES_BEFORE)
+        return o.line_job([self.ed._row_segment(r) for r in range(first, row + 1)], row - first, self._heads, self._heard)
 
     def line_changed(self):
         """Another line is selected, or this one was changed."""
@@ -163,7 +211,7 @@ class ReadingsPanel(QFrame):
             if what == "read":
                 self.kept.update(value); self._dirty = news = True
                 for eid, k in value.items():
-                    (self.better_ids.add if k["r"] and k["r"][0][0] >= o.BETTER else self.better_ids.discard)(eid)
+                    (self.better_ids.add if o.better(k, k["text"]) else self.better_ids.discard)(eid)
             elif what == "failed":
                 self.ed._notify(f"Other readings stopped: {value}")
             elif what == "off" and self.reader is reader:   # it ended by itself
@@ -183,7 +231,7 @@ class ReadingsPanel(QFrame):
                            f" · {len(self.better_ids)} where another reading fits the sound better (Show → Another reading fits better; start with the ones that matter)")
 
     def _count_better(self):
-        self.better_ids = {eid for eid, k in self.readings().items() if k.get("r") and k["r"][0][0] >= o.BETTER}
+        self.better_ids = {eid for eid, k in self.readings().items() if o.better(k, k.get("text"))}
 
     def better_rows(self, done=()):
         """The ids for the list in Show: the line still reads as it was heard, another reading fits clearly better, and you did not say it is right."""

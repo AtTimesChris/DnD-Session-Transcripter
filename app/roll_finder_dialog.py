@@ -916,7 +916,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 # v2.50.1: Asked for / Used set on a row under the first one change that row only (they changed the whole
                 # roll). On the first row they still apply to the whole roll.
                 own = check_from_label(self.overrides.get((key, "check"), "")) if i and not dm_attack else None
-                row_e = dict(e, check=own, check_set=True) if own else e
+                row_e = dict(e, check=own, check_set=True) if own else dict(e, check=r["own_check"]) if r and r.get("own_check") else e
                 row_used = (self.overrides.get((key, "used"), "") if i else "") or used
                 if own and r:
                     if own[0] == "damage" and r.get("kind") != "damage":

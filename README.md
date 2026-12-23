@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.108
+# Local SessionKeeper — v2.109
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.108 (current)
+## v2.109 (current)
+
+- **Roll finder:** a number whose kind nobody said (“17 plus 5.”) becomes an attack when a hit or miss is said in the line or within 8 seconds, or when the roller then names a damage die. The roller's next number
+  (“Five plus three.” … “Eight damage?”) is then the damage, no longer a roll of its own. Not after talk of a skill or a save, nor for “if you rolled…”.
+- In ten sessions 53 attacks of players are known instead of 38, with 35 hits instead of 21. It is learned mostly from hits that are said out loud, so **hit rates come out high**; attacks you tick are the sure ones.
+
+## v2.108
 
 - **Roll finder, Possible rolls:** rows that are probably no roll are no longer in the way: a number that counts something (“two of them”), a modifier (“plus five”), counting feet, or a number that is in your
   list already. **Show N less likely** brings them back, last, with the reason under Why; nothing is dismissed. In ten sessions 269 rows are left of 498, with all 149 real rolls among them.

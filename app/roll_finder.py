@@ -1116,6 +1116,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     e["ac_answer"] = {"n": number(m.group("n")), "speaker": x.get("speaker_id", ""), "text": str(x.get("text")).strip()}
                     break
     for e in events:
+        attack_by_hit(e, ordered, starts, dm)
         if e["check"][0] == "attack" and e.get("unasked") and e["asked_by"] not in dm:
             lo = bisect.bisect_left(starts, e["start"] - 30)   # v2.83: a spell named by the roller just before: a spell attack
             own = " ".join(str(x.get("text") or "") for x in ordered[lo:] if float(x["start"]) < e["start"] and x.get("speaker_id", "") == e["asked_by"])
@@ -1129,6 +1130,68 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
     if extra:
         events = sorted(events + extra, key=lambda e: e["start"])
     return events
+
+
+# v2.109: a number whose kind nobody said is an attack when a hit or a miss is said in its line or just after, or its roller then names a damage die
+_HIT_TALK = re.compile(rf"\b(?:that|it|this|\d+|{_NUM})(?:'?ll| will| does| is going to|'?s going to|'?s)?\s+(?:definitely |just |also |not )?(?:hits?|hitting)\b|\bwell hit\b"
+                       r"|^\W*(?:yeah,? |yep,? |okay,? |i'?ll )?(?:hits?|miss(?:es)?)\b(?: him| it| her)?\W*$|\b(?:he|she|it|that|you|doesn'?t|does not|won'?t) (?:hit|miss(?:es|ed)?)\W*$|\bto hit\b", re.I)
+_DAMAGE_DIE = re.compile(r"\b(?:\d+|one|two|three|a|an)?\s?-?d\s?(?:4|6|8|10|12|four|six|eight|ten|twelve)\b|\bsneak attack\b|\bsneak damage\b|\broll (?:for |your )?damage\b", re.I)
+_CHECK_TALK = re.compile(r"\b(?:(?:dex\w*|con\w*|str\w*|wis\w*|int\w*|cha\w*|death)[\s-]+sav(?:e|es|ing)|saving throw|check|initiative|dc)\b", re.I)
+_TOLD_OTHER = re.compile(r"\bif\b|\byou(?:'ve| have| had)?\s+(?:just |only |actually |already )?(?:rolled|got)\b", re.I)   # "you rolled a one", "if you rolled a one": not the speaker's own number
+KIND_WITHIN, DAMAGE_WITHIN = 8.0, 30.0
+
+
+def _said_as_damage(ordered, i, total):
+    """The total is called damage in its own line or in the next three lines within 8 s ("Five plus three." "Eight damage?")."""
+    t1 = float(ordered[i]["end"])
+    return any(d.get("total") == total for y in ordered[i:i + 4] if float(y["start"]) - t1 <= KIND_WITHIN for d in read_damage(str(y.get("text") or "")))
+
+
+def attack_by_hit(e, ordered, starts, dm):
+    """Gives an event nobody named its kind (attack) by what is said just after, and makes the roller's later numbers damage once the hit is said or the damage die named."""
+    import bisect
+    if e["check"][0] not in ("unknown", "attack", "spell_attack") or not e["results"] or e.get("opposed"):
+        return
+    ix = lambda r: next((k for k in range(bisect.bisect_left(starts, r["start"]), min(len(ordered), bisect.bisect_left(starts, r["start"]) + 6)) if ordered[k].get("_edit_id") == r.get("edit_id")), None)
+    f = e["results"][0]; i = ix(f) if f["kind"] == "d20" else None
+    if i is None or f.get("speaker") in dm or f.get("unsaid"):
+        return
+    me, n = f.get("speaker"), f.get("total") if f.get("total") is not None else f.get("die")
+    t0, t1, text = float(ordered[i]["start"]), float(ordered[i]["end"]), str(ordered[i].get("text") or "")
+    made = False
+    if e["check"][0] == "unknown" and e.get("unasked"):
+        before = [y for y in ordered[max(0, i - 6):i] if t0 - float(y["end"]) <= 12]
+        mine = [y for y in before if y.get("speaker_id") == me and t0 - float(y["end"]) <= KIND_WITHIN][-2:]
+        if (_DAMAGE_DIE.search(text) or _TOLD_OTHER.search(text) or _said_as_damage(ordered, i, n) or any(_DAMAGE_DIE.search(str(y.get("text") or "")) for y in mine)
+                or any(skill_named(str(y.get("text") or "")) or _CHECK_TALK.search(str(y.get("text") or "")) for y in before[-2:])):
+            return
+        after = [y for y in ordered[i + 1:i + 7] if float(y["start"]) - t1 <= KIND_WITHIN]
+        if not (_HIT_TALK.search(text) or any(_HIT_TALK.search(str(y.get("text") or "")) or y.get("speaker_id") == me and _DAMAGE_DIE.search(str(y.get("text") or "")) for y in after)):
+            return
+        e["check"] = ("attack", None); e["by_hit"] = made = True
+    hit_at = next((float(y["start"]) for y in ordered[i:i + 7] if float(y["start"]) - t1 <= KIND_WITHIN and _HIT_TALK.search(str(y.get("text") or "")) and not _NOT_HIT.search(str(y.get("text") or ""))), None)
+    die = None
+    for r in e["results"][1:]:
+        if r["kind"] == "damage":
+            die = r if r.get("dice") else die
+            continue
+        k = ix(r); total = r.get("total")
+        if r["kind"] != "d20" or r.get("nat") or r.get("to_hit") or total is None or k is None:
+            continue
+        again = r.get("bonus") is not None and r.get("bonus") == f.get("bonus") and total != 0 and not _said_as_damage(ordered, k, total)   # "17 plus 5" ... "18 plus 5": the next attack
+        x = r["die"] if r.get("die") is not None else total
+        fits = die is not None and float(r["start"]) - float(die["end"]) <= DAMAGE_WITHIN and x <= sum(c * d for c, d in die["dice"]) + (0 if r.get("die") is not None else die.get("bonus") or 0)
+        if r.get("speaker") == me or (r.get("speaker") in dm and fits):
+            said = _said_as_damage(ordered, k, total) and (total != n or r.get("bonus") not in (None, f.get("bonus")))
+            short = r.get("bonus") is None and len(re.findall(r"[a-z0-9]+", str(r.get("text") or "").lower())) <= 2
+            if not again and (said or fits or (made and hit_at is not None and hit_at <= float(r["start"]) <= hit_at + 20 and short)):
+                r.update(kind="damage", dice=[], bonus=None, die=None, was_d20=True)
+                if r.get("speaker") != me:
+                    r.update(said_by=r["speaker"], speaker=me)
+            elif made and not again:
+                r["own_check"] = ("unknown", None)   # not known to be this attack: as before
+        elif made:
+            r["own_check"] = ("unknown", None)   # another player's number: not this attack
 
 
 # v2.83: spells that are made with an attack roll (said by name), and weapons said by name

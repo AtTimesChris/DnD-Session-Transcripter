@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.103
+# Local SessionKeeper — v2.103.1
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.103 (current)
+## v2.103.1 (current)
+
+- **Possible rolls, a number said alone:** the DM saying the same number twice no longer counts as “the DM says it back” (it went to the top of the list), and after you dismiss a row, the same number said
+  again a moment later no longer takes its place.
+
+## v2.103
 
 - **Roll finder, Possible rolls:** a line that is only a number of 11 to 30 (“22.”), at most half a minute after talk of rolls, is offered too, also when the DM says it; the row says “a number alone, soon
   after talk of rolls”. In Whisper's own text of six sessions these were 27 rows more in all (320 before). As always nothing is added by itself.

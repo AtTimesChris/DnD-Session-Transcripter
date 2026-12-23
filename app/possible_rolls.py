@@ -216,7 +216,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
             ti += 1
         near = [(t - a, why, said) for a, why, said in triggers[ti:] if 0 <= t - a <= window]
         told = in_points(points, t, n) if n >= 3 else ""
-        back = n >= 5 and len(text.split()) <= 6 and said_back(segs, i, n, dm)
+        back = not (alone is not None and s.get("speaker_id") in dm) and n >= 5 and len(text.split()) <= 6 and said_back(segs, i, n, dm)
         if s.get("speaker_id") in dm and (plain is not None or alone is not None):
             near = []   # the DM's own number: what a player asked or declared before it does not say what it is
         if not near and not told and not back and asked is None and plain is None and alone is None:
@@ -227,6 +227,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         gap, why, said = min(near) if near else (window, "", "")
         key = key_of(s)
         if key in gone or key in seen:
+            listed.append((t, n))   # v2.103.1: its repeat does not take its place
             continue
         seen.add(key)
         words = len(text.split())

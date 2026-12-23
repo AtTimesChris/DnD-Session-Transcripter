@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.104.1
+# Local SessionKeeper — v2.105
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,16 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.104.1 (current)
+## v2.105 (current)
+
+- **Match voices:** a line whose voice fits nobody for certain kept the speaker of its group, right in about 4 of 10; now it gets the person it sounds most like, right in about 6 of 10. On five Reviewed
+  sessions with the ticks taken away, 20 of 100 lines had the wrong speaker afterwards; now 14. That is about 220 lines fewer to put right in a session of 4,000.
+- These lines stay a guess: they are not ticked, and **Show → Voice fits nobody well** still lists them. Reviewed lines never change, and the version before is kept.
+- **Left alone:** someone you named whose voice was never learned, a big group without a name that sounds like nobody (a new guest: name them in one go), and nobody is brought in who is not in the session.
+- It works by itself after Identify speakers. For sessions you have already: main window, **Match voices in every session** (says the numbers first). In the editor's Match voices window it is the last choice of
+  the list; that one still starts at 90% sure.
+
+## v2.104.1
 
 - **Main window:** closing the program, or Stop, while a step after Identify speakers runs now names that step (Match voices, Missed speech, Second voices, Other readings) and says what is kept. It always said
   “Speaker identification is running”.

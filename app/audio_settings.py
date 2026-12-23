@@ -69,8 +69,8 @@ class AudioSettingsDialog(QDialog):
         self.match_after = QCheckBox("Match voices after Identify speakers (recommended)")
         self.match_after.setChecked(bool(config.get("match_voices_after_identify", True)))
         self.match_after.setToolTip("When Identify speakers has finished, each line not yet Reviewed is compared with the voices of your Reviewed lines (this and other "
-                                    "sessions) and gets the person whose voice is at least 90% sure. On a Reviewed session with its ticks taken away this raised "
-                                    "the lines with the right speaker from 59% to 76%. Reviewed lines are never changed, changed lines are not ticked, and the version "
+                                    "sessions) and gets the person it sounds like. Where the voice is under 90% sure that is a guess: the editor lists those lines under "
+                                    "Show → Voice fits nobody well. On five Reviewed sessions with the ticks taken away, 86 of 100 lines had the right speaker afterwards. Reviewed lines are never changed, changed lines are not ticked, and the version "
                                     "before it is kept in the edit history. It takes about a minute more.")
         self.missed_after = QCheckBox("Listen for missed speech after Identify speakers")
         self.missed_after.setChecked(bool(config.get("missed_speech_after_identify", True)))

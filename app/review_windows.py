@@ -307,7 +307,8 @@ class VoiceMatchDialog(QDialog):
     v2.83: one player at a time (Player list), and the player of any line can be set by hand before it is applied.
     people: [(player, speaker id)] to choose from. "Apply and stay open" sends apply_now(changes) and lists what is left."""
 
-    LEVELS = [("90% sure or more (recommended)", 0.90), ("80% sure or more", 0.80), ("60% sure or more", 0.60)]
+    LEVELS = [("90% sure or more (recommended)", 0.90), ("80% sure or more", 0.80), ("60% sure or more", 0.60),
+              ("not sure: every line its likeliest person", 0.0)]
     apply_now = Signal(dict)
 
     def __init__(self, choose, summary, label, fmt_time, play=None, parent=None, people=()):
@@ -326,7 +327,8 @@ class VoiceMatchDialog(QDialog):
         for text, value in self.LEVELS:
             self.level.addItem(text, value)
         self.level.setToolTip("How sure the voice match must be. On a Reviewed session the lines changed at 90% were right about 9 times in "
-                              "10. The lower the score, the more lines are changed and the more of them are wrong.")
+                              "10. The lower the score, the more lines are changed and the more of them are wrong. The last choice gives every line the person it "
+                              "sounds most like: about 6 in 10 of the unsure ones are right then, instead of 4 in 10; they stay in Show → Voice fits nobody well.")
         self.level.currentIndexChanged.connect(self._fill)
         self.count = QLabel(); top.addWidget(self.level)
         top.addWidget(QLabel("Player"))

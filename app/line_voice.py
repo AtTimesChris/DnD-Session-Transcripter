@@ -18,6 +18,7 @@ LEAST_PEOPLE = 2
 OWN_WEIGHT = 3.0     # a Reviewed line of this session counts as three from another one (same room, same microphone)
 SOFTEN = 2.0         # see recognise()
 SOFTEN_OVER = 3.0    # where people talk over each other: "90%" was right 90 times in 100 there, with this 96
+GUEST_LINES, GUEST_SURE = 100, 0.5   # v2.105: a group without a name this big, and sounding like somebody known this seldom, is somebody new
 SHORTEST = 0.05      # seconds: shorter lines have no sound to speak of
 
 
@@ -130,6 +131,7 @@ class Found(dict):
     def __init__(self, *args):
         super().__init__(*args)
         self.second = {}
+        self.people = set()   # v2.105: everybody it could have named, casefolded
 
 
 def recognise(vectors, own, others, lines, overlaps=None):
@@ -165,10 +167,12 @@ def recognise(vectors, own, others, lines, overlaps=None):
     p = crosstalk.not_the_same(p, places, [((k[1][0] / 1000, k[1][1] / 1000), column[who.casefold()]) for k, who in own
                                           if k[0] in here and who.casefold() in column])
     best = p.argmax(axis=1)
+    known = {str(w) for w in model.classes_}
     out = Found({eid: (spelled[str(model.classes_[b])], float(row[b])) for (eid, _v), b, row in zip(todo, best, p)})
     for (eid, _v), b, row in zip(todo, best, p):
         n = max((i for i in range(len(row)) if i != b), key=lambda i: row[i])
         out.second[eid] = (spelled[str(model.classes_[n])], float(row[n]))
+    out.people = known
     return out
 
 
@@ -218,6 +222,52 @@ def changes(segments, found, ids, sure=SURE):
         out.append({"edit_id": s["_edit_id"], "was": s.get("speaker_id") or "", "to": sid, "person": who, "score": score,
                     "start": float(s["start"]), "end": float(s["end"]), "text": str(s.get("text") or "")})
     return sorted(out, key=lambda c: c["start"])
+
+
+def _groups(segments, turns):
+    """{line id: speaker id Identify speakers heard in it} from its turns (the one that covers most of the line); without turns, or where none
+    lies on the line, the speaker the line has now."""
+    turns = sorted(((float(t["start"]), float(t["end"]), str(t.get("speaker_id") or "")) for t in turns or ()), key=lambda t: t[0])
+    starts, longest = [t[0] for t in turns], max((t[1] - t[0] for t in turns), default=0.0)
+    from bisect import bisect_left, bisect_right
+    out = {}
+    for s in segments:
+        a, b, cover = float(s.get("start") or 0), float(s.get("end") or 0), {}
+        for x, y, sid in turns[bisect_left(starts, a - longest):bisect_right(starts, b)]:
+            if min(b, y) > max(a, x):
+                cover[sid] = cover.get(sid, 0.0) + min(b, y) - max(a, x)
+        out[s.get("_edit_id")] = max(cover, key=cover.get) if cover else s.get("speaker_id") or ""
+    return out
+
+
+def unknown_voices(segments, found, speaker_map, turns=()):
+    """v2.105: the speaker ids whose lines must not be given to the likeliest person, because the voices never learned who it is: someone you
+    named who has no Reviewed lines anywhere, and a big group without a name that sounds like nobody (a new guest: GUEST_LINES lines or more, the
+    voice sure of fewer than GUEST_SURE of them). Their lines stay together, so they can be named in one go."""
+    known = set(getattr(found, "people", ())) or {str(h[0]).casefold() for h in [*found.values(), *getattr(found, "second", {}).values()]}
+    hold = {sid for sid in speaker_map if person(speaker_map, sid) and person(speaker_map, sid).casefold() not in known}
+    count = {}
+    group = _groups(segments, turns)
+    for s in segments:
+        hit, sid = found.get(s.get("_edit_id")), group.get(s.get("_edit_id"))
+        if hit and sid and not person(speaker_map, sid):
+            n, sure = count.get(sid, (0, 0)); count[sid] = (n + 1, sure + (float(hit[1]) >= SURE))
+    return hold | {sid for sid, (n, sure) in count.items() if n >= GUEST_LINES and sure < GUEST_SURE * n}
+
+
+def fill(segments, found, ids, speaker_map, turns=(), blanks=True):
+    """v2.105: changes() for every line: the sure ones as before, and the unsure ones their likeliest person, which stays a guess (is_unsure). On the
+    five Reviewed sessions, voices learned from the others only, wrong speakers went from 20 to 14 in 100 lines. Left as they are: lines of
+    unknown_voices(), a guess at somebody who is not here (not in the mapping with a line, and sure of fewer than LEAST_LINES lines), and, with
+    blanks off, lines without a speaker."""
+    hold = unknown_voices(segments, found, speaker_map, turns)
+    here = {person(speaker_map, s.get("speaker_id")).casefold() for s in segments if s.get("speaker_id")}
+    sure = {}
+    for who, score in found.values():
+        if float(score) >= SURE:
+            sure[str(who).casefold()] = sure.get(str(who).casefold(), 0) + 1
+    return [c for c in changes(segments, found, ids, 0.0) if c["score"] >= SURE or (
+        c["was"] not in hold and (blanks or c["was"]) and (c["person"].casefold() in here or sure.get(c["person"].casefold(), 0) >= LEAST_LINES))]
 
 
 def is_unsure(seg, found, sure=SURE):

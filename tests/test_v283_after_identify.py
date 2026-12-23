@@ -201,7 +201,7 @@ def test_every_session_at_once_from_the_kept_voices(window, app, ear, monkeypatc
     rng = np.random.default_rng(1)
     db.save_line_voices({(rec, lv.line_key(s)): lv.pack(voice(int(s["start"]) % 2) + rng.normal(0, .02, 8).astype("float32")) for s in segs})
     before = read(); w.match_voices_everywhere()
-    assert "3 line(s)" in asked[-1] and read() == before   # No: nothing changed
+    assert "3 sure, 0 likeliest" in asked[-1] and read() == before   # No: nothing changed
     # edits that were not saved yet: left alone; and a version that changed while the question was there too
     w.config["backups_dir"] = str(tmp / "bk"); draft = tmp / "bk" / "transcript_drafts" / f"{run_id}.json"; draft.parent.mkdir(parents=True); draft.write_text("{}")
     w.match_voices_everywhere(); assert "not saved" in asked[-1] and draft.exists(); draft.unlink()

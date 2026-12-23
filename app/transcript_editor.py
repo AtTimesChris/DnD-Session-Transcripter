@@ -490,7 +490,12 @@ class TranscriptEditor(QDialog):
         sure=sum(1 for _who,p in found.values() if p>=lv.SURE)
         log_result("Match voices",f"{len(found)} lines",f"{sure} sure",f"{len(lv.changes(current,found,ids))} would change",f"{data['seconds']} s")
         def choose(level):   # read afresh: lines change while the window is open (Apply and stay open)
-            try: return lv.changes(self._read_rows(),found,ids,level)
+            try:
+                rows=self._read_rows()
+                if level<=0:   # v2.105: every line its likeliest person, but not for a new voice or somebody who is not here
+                    turns=self.name_db.diarization_turns(self.run["id"]) if hasattr(self.name_db,"diarization_turns") else ()
+                    return lv.fill(rows,found,ids,self._values_raw(rows)[2],turns)
+                return lv.changes(rows,found,ids,level)
             except Exception: return []
         people=[(lv.person({**mapping,**new},sid),sid) for sid in dict.fromkeys(ids.values())]
         dlg=VoiceMatchDialog(choose,

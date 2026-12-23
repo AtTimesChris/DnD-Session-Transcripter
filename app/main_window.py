@@ -3238,21 +3238,23 @@ class MainWindow(QMainWindow):
                 self._notify("Match voices: the transcript was opened meanwhile, so nothing was changed. Use Match voices in the editor."); return
             row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
             segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
-            changed, unsure = self._save_voices(run_id, segments, mapping, found, self._voice_follow_roles)
-            log_result("Match voices after Identify speakers", f"{len(found)} lines", f"{changed} changed", f"{unsure} unsure", f"{data['seconds']} s")
-            self._notify(f"Match voices: {changed} line(s) given the person their voice fits. {unsure} line(s) fit nobody well: in the editor, Show → "
-                         "“Voice fits nobody well”.")
+            changed, guessed, unsure = self._save_voices(run_id, segments, mapping, found, self._voice_follow_roles)
+            log_result("Match voices after Identify speakers", f"{len(found)} lines", f"{changed} changed", f"{guessed} likeliest", f"{unsure} unsure", f"{data['seconds']} s")
+            self._notify(f"Match voices: {changed} line(s) given the person their voice fits, {guessed} more the likeliest person. {unsure} line(s) fit nobody "
+                         "well: in the editor, Show → “Voice fits nobody well”.")
             self.refresh_recordings()
         except Exception:
             self.logger.exception("Match voices after Identify speakers could not be saved")
             self._notify("Match voices could not be saved (see the log). The result of Identify speakers is kept.")
 
     def _save_voices(self, run_id, segments, mapping, found, roles):
-        """Give the lines the voice is sure of their person and save the version (the one before stays in the edit history).
-        Reviewed lines are never changed. -> (lines changed, lines that fit nobody well)."""
+        """Give the lines the voice is sure of their person, the others their likeliest (v2.105: they stay in "Voice fits nobody well"), and save the
+        version (the one before stays in the edit history). Reviewed lines are never changed. -> (sure lines changed, likeliest ones changed,
+        lines that fit nobody well)."""
         from . import line_voice as lv
         ids, new = lv.speaker_for({who for who, _p in found.values()}, segments, mapping, roles)
-        changes = {c["edit_id"]: c["to"] for c in lv.changes(segments, found, ids)}
+        given = self._voice_fill(run_id, segments, mapping, found, ids)
+        changes = {c["edit_id"]: c["to"] for c in given}
         for s in segments:
             if s.get("_edit_id") in changes and not s.get("speaker_confirmed"):
                 s["speaker_id"] = changes[s["_edit_id"]]
@@ -3263,7 +3265,16 @@ class MainWindow(QMainWindow):
             self._write_run_exports(run_id)
         self.db.meta_set(f"voice_match|{run_id}", json.dumps(found))
         self.db.meta_set(f"voice_second|{run_id}", json.dumps(getattr(found, "second", {})))
-        return len(changes), sum(1 for _who, p in found.values() if p < lv.SURE)
+        sure = sum(c["score"] >= lv.SURE for c in given)
+        return sure, len(given) - sure, sum(1 for _who, p in found.values() if p < lv.SURE)
+
+    def _voice_fill(self, run_id, segments, mapping, found, ids):
+        """line_voice.fill() for a saved version, with its turns and its campaign's "Leave lines under 1 second Unknown"."""
+        from . import line_voice as lv
+        from .campaign_settings import settings_for
+        row = self.db.conn.execute("SELECT r.campaign_id FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id WHERE t.id=?", (run_id,)).fetchone()
+        cfg = settings_for(self.config, self.db, row[0] if row else None)
+        return lv.fill(segments, found, ids, mapping, self.db.diarization_turns(run_id), blanks=not float(cfg.get("diarization_short_unknown_seconds", 0) or 0))
 
     def match_voices_everywhere(self):
         """v2.83: Match voices on every session of the campaign from the fingerprints kept on this PC (no listening, a moment
@@ -3319,14 +3330,15 @@ class MainWindow(QMainWindow):
         todo, counts = [], []
         for w, f in zip(work, found):
             ids, _new = lv.speaker_for({who for who, _p in f.values()}, w[2], w[3], w[4])
-            n = len(lv.changes(w[2], f, ids))
-            if n:
-                todo.append((w, f)); counts.append(f"{w[0]}: {n} line(s)")
+            given = self._voice_fill(w[1], w[2], w[3], f, ids); n = sum(c["score"] >= lv.SURE for c in given)
+            if given:
+                todo.append((w, f)); counts.append(f"{w[0]}: {n} sure, {len(given) - n} likeliest")
         note = ("\n\nLeft out: " + "; ".join(left) + ".") if left else ""
         if not todo:
             QMessageBox.information(self, "Match voices in every session", "No line would change." + note); return
-        if QMessageBox.question(self, "Match voices in every session", "The voice is at least 90% sure these lines belong to someone else:\n\n" + "\n".join(counts)
-                                + "\n\nGive them that person? Reviewed lines are never changed, the lines are not ticked Reviewed, and each transcript as it is now is kept in "
+        if QMessageBox.question(self, "Match voices in every session", "These lines sound like someone else than their speaker:\n\n" + "\n".join(counts)
+                                + "\n\nSure: about 95 in 100 are right. Likeliest: about 6 in 10 are right, where 4 in 10 are now; they stay in Show → “Voice fits nobody well”.\n\n"
+                                "Give them that person? Reviewed lines are never changed, the lines are not ticked Reviewed, and each transcript as it is now is kept in "
                                 "its edit history. To look at the lines first, use Match voices in a session's editor." + note,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
@@ -3335,7 +3347,7 @@ class MainWindow(QMainWindow):
             now = self.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (w[1],)).fetchone()
             if now is None or now[0] != w[9] or self._diarizing_run_id == w[1] or any(e.run["id"] == w[1] for e in self._open_editors):
                 meanwhile += 1; continue
-            total += self._save_voices(w[1], w[2], w[3], f, w[4])[0]
+            total += sum(self._save_voices(w[1], w[2], w[3], f, w[4])[:2])
         log_result("Match voices in every session", f"{len(todo) - meanwhile} sessions", f"{total} lines")
         self.refresh_recordings()
         self._notify(f"{total} line(s) in {len(todo) - meanwhile} session(s) given the person their voice fits."

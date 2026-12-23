@@ -24,6 +24,10 @@ _SAID_AS_A_ROLL = re.compile(rf"""^\W*(?:(?:so|oh|and|yeah|yep|yes|okay|ok|well|
 _ROLL_TALK = re.compile(r"\b(?:roll(?:s|ed|ing)?|(?:dis)?advantage|to hit|hits?|miss(?:es|ed)?|damage|attack(?:s|ing)?|initiative|saves?|saving|check|swings?|d ?(?:4|6|8|10|12|20|100)|"
                         r"\d ?d ?\d+|nat(?:ural)?|plus (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)|modifier|crit|dice|die)\b", re.I)
 TALK_BEFORE, TALK_AFTER = 60.0, 15.0
+# v2.103: a line that is only a number of 11 to 30 ("22."), at most ALONE_AFTER seconds after talk of rolls, anybody's. Smaller ones are mostly counting. Tried on
+# Whisper's own text of the sessions with known rolls: about 5 more rows a session, some 3 in 4 of them rolls by the talk around them, and one known roll more.
+_ALONE = re.compile(rf"^\W*(?:(?:so|oh|yeah|okay|ok|um|uh)\b\W*)?(?P<n>\d{{1,2}}|{_NUM})\W*$", re.I)
+ALONE_AFTER, ALONE_FROM, ALONE_TO = 30.0, 11, 30
 TOO_LONG = 14     # words: a long line with a number in it is usually talk
 
 
@@ -180,7 +184,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         why = _trigger(s, dm)
         if why:
             triggers.append((float(s.get("start") or 0), why, str(s.get("text") or "")))
-    ti = 0
+    ti, listed = 0, []
     talk = [float(s.get("start") or 0) for s in segs if _ROLL_TALK.search(str(s.get("text") or ""))]
     for i, s in enumerate(segs):
         t = float(s.get("start") or 0)
@@ -195,7 +199,13 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         if plain is not None and not (3 <= plain <= 45 and any(abs(x - t) > 0.05 and -TALK_AFTER <= t - x <= TALK_BEFORE for x in talk[max(0, bisect_left(talk, t - TALK_BEFORE)):])
                                       and not any(abs(a - t) <= 10 for a in taken_near[plain])):
             plain = None
-        if s.get("speaker_id") in dm and asked is None and plain is None:
+        alone = _ALONE.match(text) if asked is None and plain is None else None   # v2.103
+        alone = number(alone.group("n")) if alone else None
+        if alone is not None:
+            at = bisect_left(talk, t + 0.01) - 1   # the last talk of rolls before it
+            if not (ALONE_FROM <= alone <= ALONE_TO and at >= 0 and t - talk[at] <= ALONE_AFTER and not any(abs(a - t) <= 10 for a in taken_near[alone])):
+                alone = None
+        if s.get("speaker_id") in dm and asked is None and plain is None and alone is None:
             continue
         if asked is not None and any(abs(a - t) <= 15 for a in taken_near[asked]):
             continue   # the number itself is a row already
@@ -207,10 +217,13 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         near = [(t - a, why, said) for a, why, said in triggers[ti:] if 0 <= t - a <= window]
         told = in_points(points, t, n) if n >= 3 else ""
         back = n >= 5 and len(text.split()) <= 6 and said_back(segs, i, n, dm)
-        if s.get("speaker_id") in dm and plain is not None:
+        if s.get("speaker_id") in dm and (plain is not None or alone is not None):
             near = []   # the DM's own number: what a player asked or declared before it does not say what it is
-        if not near and not told and not back and asked is None and plain is None:
+        if not near and not told and not back and asked is None and plain is None and alone is None:
             continue
+        only_alone = alone is not None and not near and not told and not back
+        if only_alone and any(n == b and t - a <= 5 for a, b in listed):
+            continue   # "Fourteen." "Fourteen.": the first one is listed
         gap, why, said = min(near) if near else (window, "", "")
         key = key_of(s)
         if key in gone or key in seen:
@@ -219,6 +232,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
         words = len(text.split())
         if words > TOO_LONG:
             continue
+        listed.append((t, n))
         score = 3.0 - gap / window
         score -= 2.0 if asked is not None else 0.0   # v2.84: below a number the roller said
         said_plainly = plain is not None and not near and not told and not back
@@ -233,6 +247,7 @@ def possible_rolls(segments, taken_starts=(), dm=(), dismissed=(), window=WINDOW
                     "why": "; ".join(x for x in ("What happened: " + told if told else "", "the DM says it back" if back else "",
                                                  "asked back by someone else: set Who" if asked is not None else "",
                                                  "said the way a roll is said, with talk of rolls around it" if said_plainly else "",
+                                                 "a number alone, soon after talk of rolls" if only_alone else "",
                                                  {"ask": "after an ask for a roll", "attack": "after a declared attack",
                                                   "turn": "after a turn hand-off"}[why] + f" ({gap:.0f} s before)" if why else "") if x),
                     "reviewed": bool(s.get("speaker_confirmed")), "probably": (told_kind(told, n) if told else "") or probably(why, said, text),

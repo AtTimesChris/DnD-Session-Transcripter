@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.92
+# Local SessionKeeper — v2.93
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.92 (current)
+## v2.93 (current)
+
+- **D&D Beyond log:** the session's place in the log is found from the rolls already in your list: two with the same person, kind and total (initiative, for instance) are enough. Until now at least four
+  numbers had to fit. The session's date narrows the log down; the file's own clock is not used, because most files carry the time of an export or copy.
+- It tells when the session began by the log's clock, and says so when that is another day than the played-on date.
+- **Add roll** opened from a roll of the log has the weapon or spell, advantage or disadvantage and a natural 20 or 1 filled in. The character's name from Campaign names is used.
+
+## v2.92
 
 - **Player Assignment** (main window; called People until now): select a player to see the character's D&D Beyond sheet in one line, which character they played in which sessions, and from how many
   transcripts their voice was learned and what that means. Character history and Character sheets open from there.

@@ -2705,23 +2705,34 @@ class RollFinderDialog(QDialog, _RowPlayback):
         rolls, segs = self.ctx.ddb_rolls(), getattr(self, "segments", [])
         if not rolls or not segs:
             return []
-        said = ddb_log.spoken(segs)
-        seen = (len(rolls), hash(tuple(said)))
-        if getattr(self, "_log_place", (None,))[0] != seen:
+        said, listed = ddb_log.spoken(segs), self._listed_for_the_log()
+        rolls = [dict(r, who=self.ctx.ddb_who(r)) for r in rolls]
+        seen = (len(rolls), hash(tuple(said)), hash(repr(listed)))
+        if getattr(self, "_log_place", (None,))[0] != seen:   # v2.93: your list, with who and what kind, shows the place much surer than numbers alone
             length = max(float(s.get("end") or 0) for s in segs)
-            self._log_place = (seen, ddb_log.place(rolls, said, length), length)
+            self._log_place = (seen, ddb_log.place(rolls, said, length, listed), length)
         _seen, where, length = self._log_place
         if where is None:
             return []
-        listed = [(float(x["start"]), (x.get("result") or {}).get("total"), (x.get("result") or {}).get("die")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
         return ddb_log.compare(ddb_log.in_session(rolls, where["start"], length), said, listed)
+
+    def _listed_for_the_log(self):
+        """The rolls of the list as ddb_log.place wants them. An attack of the DM has its target as the person, so it has nobody here."""
+        out = []
+        for x in self.log_rows():
+            total = x.get("damage") if x.get("kind") == "damage" else x.get("total")
+            if x.get("kind") not in ("roll", "damage", "healing") or (total is None and not x.get("die")):
+                continue
+            kind = x["kind"] if x["kind"] != "roll" else x.get("check_kind") or ""
+            out.append({"t": float(x["start"]), "total": total, "die": x.get("die"), "kind": kind, "who": "" if x.get("check_kind") == "dm_attack" else x.get("character") or x.get("player") or ""})
+        return out
 
     def _from_the_log(self, dismissed):
         from . import ddb_log
         from .manual_roll import type_names
         try:
             beside = self._log_beside()
-            return ddb_log.candidates(beside, getattr(self, "segments", []), dismissed, self.ctx.ddb_who, type_names()) if beside else []
+            return ddb_log.candidates(beside, getattr(self, "segments", []), dismissed, labels=type_names()) if beside else []
         except Exception:
             import logging
             logging.getLogger("localsessionkeeper").exception("D&D Beyond log beside the rolls")
@@ -2779,6 +2790,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         who = cand.get("who") or who   # v2.88: the D&D Beyond log knows whose roll it was
         guess = {k: v for k, v in (("check", cand.get("probably")), ("total", cand.get("number")), ("who", who)) if v}
         if cand.get("ddb"):
+            guess.update({k: cand[k] for k in ("used", "adv", "nat") if cand.get(k)})   # v2.93: the weapon or spell, advantage, a natural 20 or 1
             guess["log_key"] = cand["key"]   # v2.91.1: once saved, that roll of the log is not offered again (_save_roll)
         if cand.get("unsaid"):
             from .unsaid_healing import note_for
@@ -4538,9 +4550,14 @@ class PossibleRollsDialog(QDialog):
         result("D&D Beyond log beside the rolls", f"{len(beside)} in this session", f"{len(state('listed'))} in the list", f"{len(state('said'))} said only")
         box = QMessageBox(self); box.setWindowTitle("D&D Beyond log")
         if not beside:
-            box.setText(news + "\n\nNo place in this session where its numbers fit: nobody rolled in the app that day, or too few of its rolls (under about 6) were said aloud.")
+            box.setText(news + "\n\nNo place in this session where its rolls fit: nobody rolled in the app that day, or too few of them were said. Two rolls that are in your list with the same person, "
+                        "kind and total (initiative, for instance) are enough to find it: add those first, then press the button again.")
         else:
-            box.setText(news + f"\n\n{len(beside)} rolls were made during this session (its start was found by the numbers said):\n"
+            from datetime import datetime
+            where = self.finder._log_place[1]; began = datetime.fromtimestamp(where["start"]); day = self.finder.ctx.session_day() if callable(getattr(self.finder.ctx, "session_day", None)) else ""
+            other = bool(day) and abs((began.date() - datetime.fromisoformat(day).date()).days) > 1
+            box.setText(news + f"\n\nBy the log's clock this session began on {began:%d %b %Y} at {began:%H:%M}" + (f", found by {where['sure']} rolls of your list with the same person, kind and total" if where["sure"] > 1 else
+                        ", found by the numbers said") + "." + (f" Its played-on date says {datetime.fromisoformat(day):%d %b %Y}: is that right?" if other else "") + f"\n\n{len(beside)} rolls were made during it:\n"
                         f"• {len(state('listed'))} are in your roll list already\n• {len(state('said'))} were said but are not in your list: they are the first rows here\n"
                         f"• {len(state('not said'))} were not said near that time: perhaps only tries")
             from .ddb_log import told

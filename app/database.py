@@ -1544,6 +1544,12 @@ class Database:
                 names = {str(c.get("characterId")): c.get("characterName") or "" for c in camp.get("characters") or [] if isinstance(c, dict)}
                 for s in self.character_snapshots(campaign_id):   # the name used in this program comes first
                     names[str(s["ddb_id"])] = s["character_name"] or names.get(str(s["ddb_id"]), "")
+                from .ddb_import import character_id_from_url
+                for e in self.campaign_dictionary_entries(campaign_id):   # v2.93: and before that the name in Campaign names, which the roll list uses
+                    try:
+                        names[character_id_from_url(e["source_url"])] = e["canonical_name"]
+                    except ValueError:
+                        pass
                 return number, names, str(camp.get("dmUserId") or "")
         return None
 

@@ -3302,6 +3302,12 @@ class TranscriptEditor(QDialog):
         near=[r for r in rolls if any(-2*86400<=r["at"]-t<=3*86400 for t in times)]
         return near if times else rolls
 
+    def _session_day(self):
+        """The played-on date of this session ("2026-08-23"), or "" when none is set."""
+        from .session_list import parse_day
+        rec=self.name_db.get_recording(self.run.get("recording_id")) if hasattr(self.name_db,"get_recording") else None
+        return (parse_day(rec["played_on"]) or "") if rec and "played_on" in rec.keys() and rec["played_on"] else ""
+
     def _ddb_who(self,roll):
         if not hasattr(self,"_ddb_people"): self._ddb_people=self.name_db.ddb_campaign(self.campaign_id)
         _number,names,dm=self._ddb_people or (None,{},"")
@@ -4049,7 +4055,7 @@ class TranscriptEditor(QDialog):
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)
-                        ddb_rolls=self._ddb_rolls,ddb_who=self._ddb_who,fetch_ddb=self._fetch_ddb_log,   # v2.88
+                        ddb_rolls=self._ddb_rolls,ddb_who=self._ddb_who,fetch_ddb=self._fetch_ddb_log,session_day=self._session_day,   # v2.88, v2.93
                         events=lambda: self.name_db.session_events(self.run["recording_id"]) if hasattr(self.name_db,"session_events") and self.run.get("recording_id") else [],   # v2.84: named fights
                         name_fight=self._name_fight,
                         points=lambda: self.name_db.session_points(self.run["recording_id"]) if hasattr(self.name_db,"session_points") and self.run.get("recording_id") else [],

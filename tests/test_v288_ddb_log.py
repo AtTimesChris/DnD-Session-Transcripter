@@ -63,7 +63,7 @@ def test_the_place_in_the_session_is_found_and_only_said_rolls_are_offered():
     assert where and abs(where["start"] - start) < 25 and where["matched"] >= 12
     inside = d.in_session(real + tries + [dict(real[0], id="other day", at=start + 90_000)], where["start"], 10_000)
     t, n = said[0]
-    done = d.compare(inside, said, [(t, n, None)])
+    done = d.compare(inside, said, [{"t": t, "total": n}])
     states = {r["id"]: r["state"] for r in done}
     assert states["x0"] == "listed" and all(states[f"t{k}"] == "not said" for k in range(8)) and "other day" not in states
     offered = d.candidates(done, lines, who=lambda r: "Hero")

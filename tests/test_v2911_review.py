@@ -113,7 +113,7 @@ def roll(i, t, total, natural=None):
 def test_a_number_said_answers_for_one_roll_of_the_log():
     said = [(100.0, 15)]; ann, bob = roll("Ann", 101, 15), roll("Bob", 108, 20, 15)
     state = lambda listed: {r["id"]: r["state"] for r in d.compare([ann, bob], said, listed)}
-    assert state([]) == {"Ann": "said", "Bob": "not said"} and state([(100.3, 15, None)]) == {"Ann": "listed", "Bob": "not said"}
+    assert state([]) == {"Ann": "said", "Bob": "not said"} and state([{"t": 100.3, "total": 15}]) == {"Ann": "listed", "Bob": "not said"}
 
 
 def test_a_roll_of_the_log_you_saved_is_not_offered_again():

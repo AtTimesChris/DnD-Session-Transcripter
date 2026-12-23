@@ -187,43 +187,87 @@ def _numbers(roll):
     return {n for n in (roll.get("total"), roll.get("natural")) if n}
 
 
-def place(rolls, said, duration):
-    """Where the recording starts on the log's clock: {"start", "matched", "of", "score"}, or None when no start stands out.
-    Every pair (a roll, the same number said) votes for a start. A vote counts by how seldom that number is said, and each roll once."""
-    if not rolls or not said or duration <= 0:
+FAMILY = {"to hit": "attack", "to-hit": "attack", "tohit": "attack", "attack": "attack", "spell_attack": "attack", "dm_attack": "attack", "check": "check", "skill": "check", "save": "save",
+          "saving throw": "save", "death": "save", "heal": "healing", "healing": "healing", "initiative": "initiative", "damage": "damage", "dm_damage": "damage"}
+SURE_KIND, SURE_WHO, IN_LIST = 3.0, 3.0, 2.0   # what it adds that the roll is in your list, of the same kind, of the same person
+PER_ROLL_SURE = 0.5   # the bar rises faster with a list: it has more to fit by chance
+
+
+def family(roll):
+    """Attack, check, save, initiative, healing or damage; "" when the log does not say (loose dice)."""
+    if str(roll.get("action") or "").casefold() == "initiative":
+        return "initiative"
+    kind = str(roll.get("type") or "").casefold()
+    if kind in FAMILY:
+        return FAMILY[kind]
+    return "damage" if kind and kind not in ("roll", "custom") and roll.get("natural") is None else ""
+
+
+def _agrees(roll, row):
+    """How much a roll in your list says that it is this roll of the log: None when its number, kind or person is another one."""
+    if not (row.get("total") in _numbers(roll) or (row.get("die") and row["die"] == roll.get("natural"))):
+        return None
+    a, b, more = family(roll), FAMILY.get(str(row.get("kind") or "").casefold(), ""), IN_LIST
+    if a and b:
+        if a != b:
+            return None
+        more += SURE_KIND
+    who, other = str(roll.get("who") or "").strip().casefold(), str(row.get("who") or "").strip().casefold()
+    if who and other:
+        if who != other:
+            return None
+        more += SURE_WHO
+    return more
+
+
+def place(rolls, said, duration, listed=()):
+    """Where the recording starts on the log's clock: {"start", "matched", "sure", "of", "score"}, or None when no start stands out.
+    Every pair (a roll, the same number said) votes for a start; a vote counts by how seldom that number is said, and each roll once.
+    listed (v2.93): the rolls of your list, {"t", "total", "die", "kind", "who"}: the same number, kind and person (an initiative, say) counts much more,
+    and two of those are enough where otherwise four numbers must fit.
+    The file's own times are not used: most are from an export or a copy, and as a hint they only added wrong starts."""
+    if not rolls or duration <= 0 or not (said or listed):
         return None
     count = Counter(n for _t, n in said)
     window = BEFORE + AFTER
+    seldom = -math.log(1 - math.exp(-1 / duration * window))
     weight = {n: -math.log(1 - math.exp(-c / duration * window)) for n, c in count.items()}
-    votes = sorted((r["at"] - t, i, weight[n]) for i, r in enumerate(rolls) for t, n in said if n in _numbers(r))
+    votes = [(r["at"] - t, i, weight[n], False) for i, r in enumerate(rolls) for t, n in said if n in _numbers(r)]
+    for i, r in enumerate(rolls):
+        for row in listed:
+            more = _agrees(r, row)
+            if more is not None:
+                votes.append((r["at"] - row["t"], i, weight.get(row.get("total"), seldom) + more, more >= IN_LIST + SURE_KIND + SURE_WHO))
+    votes.sort()
     if not votes:
         return None
     starts, best_at = [v[0] for v in votes], []
-    inside, a, total = {}, 0, 0.0
-    for b, (off, i, w) in enumerate(votes):   # one window sliding over the votes
-        inside.setdefault(i, []).append(w)
+    inside, a = {}, 0
+    for b, (off, i, w, sure) in enumerate(votes):   # one window sliding over the votes
+        inside.setdefault(i, []).append((w, sure))
         while votes[a][0] < off - window:
-            _o, j, x = votes[a]; inside[j].remove(x)
+            _o, j, x, y = votes[a]; inside[j].remove((x, y))
             if not inside[j]:
                 del inside[j]
             a += 1
-        total = sum(max(ws) for ws in inside.values()) if len(inside) >= LEAST_ROLLS else 0.0
-        if total:
-            best_at.append((total, len(inside), a, b))
+        surely = sum(any(y for _x, y in ws) for ws in inside.values())
+        if len(inside) >= LEAST_ROLLS or surely >= 2:
+            total = sum(max(ws)[0] for ws in inside.values())
+            best_at.append((total, len(inside), a, b, surely))
     if not best_at:
         return None
     best_at.sort(key=lambda x: (-x[0], x[2]))
-    score, matched, a, b = best_at[0]
+    score, matched, a, b, surely = best_at[0]
     inside, half, run = sorted(votes[a:b + 1]), sum(v[2] for v in votes[a:b + 1]) / 2, 0.0
-    for start, _i, w in inside:   # the middle of the votes (by weight), not of the window's edges: one chance vote there moved it by 15 s
+    for start, _i, w, _y in inside:   # the middle of the votes (by weight), not of the window's edges: one chance vote there moved it by 15 s
         run += w
         if run >= half:
             break
-    second = next((s for s, _m, a2, b2 in best_at if abs((starts[a2] + starts[b2]) / 2 - start) > 3 * window), 0.0)
+    second = next((x[0] for x in best_at if abs((starts[x[2]] + starts[x[3]]) / 2 - start) > 3 * window), 0.0)
     of = sum(1 for r in rolls if 0 <= r["at"] - start <= duration)
-    if score < LEAST_SCORE + PER_ROLL * of or score - second < LEAD:   # with more rolls, more fit by chance
+    if score < LEAST_SCORE + (PER_ROLL_SURE if listed else PER_ROLL) * of or score - second < LEAD:   # with more rolls, more fit by chance
         return None
-    return {"start": start, "matched": matched, "of": of, "score": round(score, 1)}
+    return {"start": start, "matched": matched, "sure": surely, "of": of, "score": round(score, 1)}
 
 
 def in_session(rolls, start, duration):
@@ -232,7 +276,7 @@ def in_session(rolls, start, duration):
 
 
 def compare(rolls, said, listed):
-    """rolls (in_session) beside the transcript and the roll finder's list [(start, total, die)]. Each gets "state":
+    """rolls (in_session) beside the transcript and the roll finder's list (as in place()). Each gets "state":
     "listed" (that number is a roll in the list then), "said" (the number is said then, but no roll in the list has it; "said_at"),
     or "not said" (perhaps only a try). A number said, or a roll listed, answers for one roll of the log."""
     out, times, taken, used = [dict(r, state="not said", said_at=None) for r in rolls], [t for t, _n in said], set(), set()
@@ -241,10 +285,10 @@ def compare(rolls, said, listed):
         want, a, b = _numbers(r), bisect_left(times, r["t"] - BESIDE), bisect_right(times, r["t"] + BESIDE)
         return min(((said[j][1] != r["total"], abs(said[j][0] - r["t"]), j) for j in range(a, b) if j not in used and said[j][1] in want), default=None)
     for r in out:   # first the rolls in the list, each with its number said, so that another roll does not get that place
-        near = [(abs(s - r["t"]), k) for k, (s, total, die) in enumerate(listed)
-                if k not in taken and -20 <= s - r["t"] <= 60 and (total == r["total"] or (die and die == r["natural"]))]
+        near = [(-more, abs(row["t"] - r["t"]), k) for k, row in enumerate(listed) if k not in taken and -20 <= row["t"] - r["t"] <= 60
+                for more in [_agrees(r, row)] if more is not None]   # the same person and kind before the nearest
         if near:
-            k = min(near)[1]; taken.add(k); r["state"], r["said_at"] = "listed", listed[k][0]
+            k = min(near)[2]; taken.add(k); r["state"], r["said_at"] = "listed", listed[k]["t"]
             place_said = heard(r)
             if place_said:
                 used.add(place_said[2])
@@ -255,7 +299,7 @@ def compare(rolls, said, listed):
     return out
 
 
-def candidates(compared, segments, dismissed=(), who=lambda r: "", labels=()):
+def candidates(compared, segments, dismissed=(), who=lambda r: r.get("who") or "", labels=()):
     """The rolls said but not in the list, as Possible rolls rows (see possible_rolls.possible_rolls)."""
     out = []
     lines = [s for s in segments if str(s.get("text") or "").strip()]
@@ -267,7 +311,10 @@ def candidates(compared, segments, dismissed=(), who=lambda r: "", labels=()):
         line = min(lines, key=lambda s: (max(float(s["start"]) - t, t - float(s.get("end") or s["start"]), 0.0), float(s.get("end") or s["start"]) - float(s["start"])))
         out.append({"key": key, "start": float(line["start"]), "end": float(line.get("end") or line["start"]), "edit_id": line.get("_edit_id"),
                     "speaker_id": line.get("speaker_id") or "", "text": str(line.get("text") or ""), "number": r["total"], "score": 9.5,
-                    "why": "D&D Beyond log: " + told(r), "reviewed": bool(line.get("speaker_confirmed")), "probably": label_of(r, labels), "who": who(r), "ddb": True})
+                    "why": "D&D Beyond log: " + told(r), "reviewed": bool(line.get("speaker_confirmed")), "probably": label_of(r, labels), "who": who(r), "ddb": True,
+                    # v2.93: what Add roll is opened with
+                    "used": r.get("action", "") if family(r) in ("attack", "damage", "healing") else "", "adv": {"advantage": "adv", "disadvantage": "dis"}.get(r.get("kind"), ""),
+                    "nat": r["natural"] if r.get("natural") in (1, 20) else None})
     return out
 
 

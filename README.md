@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.115
+# Local SessionKeeper — v2.116
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.115 (current)
+## v2.116 (current)
+
+- **Roll finder, Who:** “I got five” or “I rolled a 12” is the speaker's roll, whoever asked for it. A number another player says after somebody's ask is their own, unless the words (“you got 15”) or the asker
+  saying the same number show that it was read out. “The rabbits need to make a con save”, asked by a player, is rolled by the DM's creatures, not by that player.
+- Over ten sessions 15 rolls get another person, each checked against the words. Who you set yourself stays.
+
+## v2.115
 
 - **Summaries, Rolls:** “Do I need to do a wisdom save?” or “Roll initiative.” with no number heard after it was counted as a roll of the one who said it, 79 of 504 in ten sessions. Those now stand in a column of
   their own, **Asked, no number**, and “How much damage?” counts nowhere. A row you ticked, or whose Pass / fail you set, is a roll, and so is an attack whose hit or miss was said.

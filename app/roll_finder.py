@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.115"
+RESULTS_SINCE = "2.116"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -2507,6 +2507,32 @@ _NO_NAME = re.compile(r"speaker[ _]\d+(?: \(.*\))?", re.I)
 _EACH_THEIR_OWN = ("initiative", "save", "skill", "check")   # asked of several people at once
 
 
+def own_number(r):
+    """v2.116: the speaker says this number of themselves: "I got five", "Chris rolled an 11 and I rolled a 10" (the 10)."""
+    text, said = str(r.get("text") or ""), str(r.get("said") or "").strip()
+    if not said:
+        return False
+    verb = "" if re.match(r"(?:got|get|rolled|roll)\b", said, re.I) else r" (?:got|get|rolled|roll)(?: an?| the| about| like)?"   # "said" can have the verb in it
+    m = re.search(rf"\bI(?:'ve| have)?(?: just| only| also)?{verb} {re.escape(said)}(?!\w)", text, re.I)
+    return bool(m) and not text[m.end():].lstrip().startswith("?") and not re.search(r"\b(?:if|when|unless|did|didn'?t|should|could|would)\s+$", text[:m.start()], re.I)
+
+
+_FOR_SOMEBODY = re.compile(r"\b(?:he|she|they|you)(?:'ve|'s|'re| have| has| actually| just| only)* (?:got|gets?|rolled|rolls?|said)\b|\b(?:his|her|their|your)\b", re.I)
+
+
+def read_out(r, asker, segments, within=20.0):
+    """v2.116: a player reads out the number of the one who made the check: the words say so ("she got 15"), or that one says the same number within
+    20 seconds. Without a sign of it the number is the speaker's own; it was given to the asker before, wrongly in 4 of 7 cases."""
+    n, t = r.get("total") if r.get("total") is not None else r.get("die"), float(r.get("start") or 0)
+    if _FOR_SOMEBODY.search(str(r.get("text") or "")):
+        return True
+    said = lambda s: n in {number(w) for w in re.findall(r"[a-z0-9]+(?:-[a-z]+)?", str(s.get("text") or "").lower())}
+    return n is not None and any(abs(float(s["start"]) - t) <= within and s.get("speaker_id") == asker and said(s) for s in segments)
+
+
+_ME = re.compile(r"\b(?:I|I'?ll|I'?m|my|me|we)\b", re.I)
+
+
 def _two_rolls(x, y, dm):
     """v2.113: the same d20 total said by two people is two rolls: when the later one says it of themselves, and when two players (not the DM) answer an
     ask that goes to everybody."""
@@ -2621,7 +2647,7 @@ def repeat_rows(rows, dm=lambda row: False):
     by_key = {x["key"]: x for x in rolls}
     for k, under in list(fold.items()):   # v2.113: the player's own number counts, not the DM's echo of it or announcement before it
         x, y = by_key[k], by_key[under]
-        if (k in uncounted and under not in uncounted and under not in fold and dm(y) and not dm(x) and _number_of(x) is not None and _number_of(x) == _number_of(y)
+        if (k in uncounted and under not in uncounted and under not in fold and dm(y) and not dm(x) and not own_number(y["result"]) and _number_of(x) is not None and _number_of(x) == _number_of(y)
                 and x.get("outcome") not in ("ignore", "none") and _row_who(x) and not _NO_NAME.fullmatch(_row_who(x))):
             del fold[k]; uncounted.discard(k)
             fold[under] = k; uncounted.add(under)

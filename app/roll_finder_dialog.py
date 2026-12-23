@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, session_stats, ac_outcome,
+from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -831,6 +831,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if (reader_is_player and not r.get("named") and r.get("kind") != "damage" and getattr(self, "_mostly_reviewed", False)
                 and round(float(r.get("start") or -1), 2) in getattr(self, "_reviewed_starts", set())):
             return reader, "", note
+        if r.get("kind") == "d20" and reader and own_number(r):   # v2.116: "I got five" is the speaker's, whoever asked or was named
+            return reader, "", note
         if r.get("named"):
             if reader_is_player and self._person(reader) != r["named"]:
                 note = note or f"said by {who(reader)}"
@@ -839,10 +841,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if reader_is_player:
                 note = note or f"said by {who(reader)}; asked of {e['target']}"
             return "", e["target"], note
+        if not reader_is_player and reader and asker_is_player and kind == "save" and not _ME.search(str(e.get("ask_text") or "")):
+            return reader, "", note   # v2.116: "the rabbits need to make a con save", asked by a player: the DM's creatures roll it
         if not reader_is_player and asker_is_player and r.get("kind") != "damage":
             return e["asked_by"], "", note   # the DM reading out the player's roll
         if (reader_is_player and asker_is_player and reader != e["asked_by"] and kind in _READER_KINDS
-                and r.get("kind") in ("d20", "dc") and r.get("bonus") is None):   # v2.57: "17 plus 7" is the roller's own
+                and r.get("kind") in ("d20", "dc") and r.get("bonus") is None   # v2.57: "17 plus 7" is the roller's own
+                and read_out(r, e["asked_by"], getattr(self, "segments", []))):   # v2.116
             return e["asked_by"], "", note or f"said by {who(reader)}; {who(e['asked_by'])} made the check"
         return reader, "", note
 

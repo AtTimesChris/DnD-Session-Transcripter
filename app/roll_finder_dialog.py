@@ -1048,7 +1048,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._one_suggestion_per_roll(out)
         self._link_and_flag(out)
         self._later_links(out)
-        fold, uncounted = repeat_rows(out)   # v2.55: one roll = one row
+        names = self._dm_names()
+        dms = lambda x: not x.get("npc") and (x["key"], "who") not in self.overrides and ((x.get("character") or x.get("player") or "") in names or bool(x.get("sid")) and self.ctx.role(x["sid"]) == "DM")
+        fold, uncounted = repeat_rows(out, dms)   # v2.55: one roll = one row
         by_key = {y["key"]: y for y in out}
         for k, under in list(fold.items()):   # v2.63: the same number as a roll you added: yours is the one counted
             xr, yr = by_key.get(k), by_key.get(under)

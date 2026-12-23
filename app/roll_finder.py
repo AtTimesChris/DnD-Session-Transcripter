@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.112"
+RESULTS_SINCE = "2.113"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -218,8 +218,8 @@ def read_damage(text):
                         "sum_of": (a, b)})
             clean = clean[:m.start()] + " " * (m.end() - m.start()) + clean[m.end():]
     for m in _DMG_TOTAL.finditer(clean):
-        if re.search(r"\b(?:minus|less|take away|reduce[sd]?(?: it)? by)\s+(?:like\s+|about\s+)?$", clean[:m.start()], re.I):
-            continue   # v2.61: "minus like three damage" is a reduction (Uncanny Dodge, resistance), not damage dealt
+        if re.search(r"\b(?:minus|less|take away|reduce[sd]?(?: it)? by|(?:less|more|fewer) than)\s+(?:like\s+|about\s+)?$", clean[:m.start()], re.I):
+            continue   # v2.61: "minus like three damage" is a reduction (Uncanny Dodge, resistance), not damage dealt; v2.113: nor is "less than 3 damage"
         n = number(m.group("n") or m.group("m"))
         if n is not None and 1 <= n <= 99 and (m.group("n") or re.search(r"damage", m.group(0), re.I)):
             out.append({"kind": "damage", "dice": [], "bonus": None, "total": n, "said": m.group(0).strip()})
@@ -2479,7 +2479,24 @@ def _kinds_fit(a, b):
     return ka == kb or "unknown" in (ka, kb)
 
 
-def repeat_rows(rows):
+# v2.113: "I got a 10", "mine was 12": the speaker's own roll, whoever said the same number before; "she rolled a 20", "you got a 15?" is a retelling
+_MY_OWN = re.compile(r"\bI(?:'ve| have)?(?: just| only| also)? (?:got|get|rolled|roll)\b(?! to\b)|\bmine(?:'s| is| was)\b", re.I)
+_OF_ANOTHER = re.compile(r"\b(?:he|she|they|you|it)(?:'ve|'s|'re| have| has| actually| just| only)* (?:got|gets?|rolled|rolls?|did|said)\b|\b(?:it|that)(?:'s| is| was)\b|\?", re.I)
+_NO_NAME = re.compile(r"speaker[ _]\d+(?: \(.*\))?", re.I)
+_EACH_THEIR_OWN = ("initiative", "save", "skill", "check")   # asked of several people at once
+
+
+def _two_rolls(x, y, dm):
+    """v2.113: the same d20 total said by two people is two rolls: when the later one says it of themselves, and when two players (not the DM) answer an
+    ask that goes to everybody."""
+    text = str((x.get("result") or {}).get("text") or "")
+    if _MY_OWN.search(text):
+        return True
+    named = lambda r: _row_who(r) and not _NO_NAME.fullmatch(_row_who(r))
+    return bool(named(x) and named(y) and not dm(x) and not dm(y) and all((r.get("check") or ("",))[0] in _EACH_THEIR_OWN for r in (x, y)) and not _OF_ANOTHER.search(text))
+
+
+def repeat_rows(rows, dm=lambda row: False):
     """v2.55: one roll = one row. rows: the roll finder's rows (type, key, start, kind, check, result, character,
     player, dm_attack, manual, outcome). -> (fold, uncounted):
       fold      {row key: key of the earlier (or, for an ask, later) row of the same roll}: shown folded under it;
@@ -2494,7 +2511,9 @@ def repeat_rows(rows):
         is), and the dice row is not counted (the total is);
       * an ask with no number heard, then a number for the same kind of roll within 60 s (initiative 90 s): the ask
         folds under that row and is not counted. An ask you set Pass / fail or No roll on stays as it is.
-    The DM's attacks are left out (their rows already fold by roll)."""
+    The DM's attacks are left out (their rows already fold by roll).
+    dm(row): the row stands under the DM, and not because you set it so (v2.113). Of the DM and a player saying one number, the player's row is the
+    one that counts: "That's 10 damage please." (the DM) ... "That's 10 damage." (the player)."""
     rolls = sorted((x for x in rows if x.get("type") == "roll" and not x.get("dm_attack")), key=lambda x: float(x["start"]))
     fold, uncounted, dice_used = {}, set(), set()
     for i, x in enumerate(rolls):
@@ -2514,7 +2533,7 @@ def repeat_rows(rows):
             bare = r.get("die") is None and r.get("bonus") is None and not r.get("nat") and not r.get("dice")
             if _row_who(x) and _row_who(y) and _row_who(x) != _row_who(y):
                 # someone else saying the same total straight after ("Six. Nine damage." … "Yeah, nine damage.")
-                if not (ty is not None and ty == tx and bare and dt <= REPEAT_OTHER_WHO):
+                if not (ty is not None and ty == tx and bare and dt <= REPEAT_OTHER_WHO) or fam == "d20" and _two_rolls(x, y, dm):
                     continue
             if ty is not None and ty == tx:
                 other = (r.get("said_by") or r.get("speaker")) != ((y.get("result") or {}).get("said_by") or y["result"].get("speaker"))
@@ -2562,6 +2581,13 @@ def repeat_rows(rows):
                 continue
             fold[x["key"]] = z["key"]; uncounted.add(x["key"])
             break
+    by_key = {x["key"]: x for x in rolls}
+    for k, under in list(fold.items()):   # v2.113: the player's own number counts, not the DM's echo of it or announcement before it
+        x, y = by_key[k], by_key[under]
+        if (k in uncounted and under not in uncounted and under not in fold and dm(y) and not dm(x) and _row_total(x) is not None and _row_total(x) == _row_total(y)
+                and x.get("outcome") not in ("ignore", "none") and _row_who(x) and not _NO_NAME.fullmatch(_row_who(x))):
+            del fold[k]; uncounted.discard(k)
+            fold[under] = k; uncounted.add(under)
     return fold, uncounted
 
 

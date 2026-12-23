@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.112
+# Local SessionKeeper — v2.113
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.112 (current)
+## v2.113 (current)
+
+- **Roll finder:** when the DM and a player say the same number (“That's 10 damage please.” … “That's 10 damage.”), the player's row is the one that counts; it was the first one, and with the DM first the
+  damage counted for nobody. A row of the DM whose Who you set yourself stays the one.
+- For initiative, saves and checks, two players who each say 17 made two rolls; “I got a 10” is always a roll of the one who says it. Both were folded into the number said before.
+- “Don't do less than 3 damage” is no damage.
+
+## v2.112
 
 - **Summaries, Damage taken:** the Stats tab left out every hit the DM rolled for a player's character, and the Combat tab counted a hit again each time its number was said. Over ten sessions Stats said 71
   points and Combat 235; now both say 186, and so do More stats and Fights.

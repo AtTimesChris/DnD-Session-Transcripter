@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.119"
+RESULTS_SINCE = "2.120"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -345,6 +345,12 @@ _DESCRIBES = re.compile(
 _HOW_MANY = re.compile(rf"\b{_NUM}\s*(?:%|percent\b|(?:more\s+)?(?:person|people|dice|goes|go down|minutes?|hours?|feet|foot|ft|in my (?:\w+ )?speed)\b)", re.I)
 
 
+# v2.120: the number to reach, not one that was rolled: "you need to get 16", "if you don't beat 16", "you have to roll a 15 or higher"
+_PLAIN_N = r"(?:[5-9]|[12]\d|30|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty(?:[- ](?:one|two|three|four|five))?)"
+_NEEDED = re.compile(rf"\b(?:needs?|needed|have|has|had|got)\s+to\s+(?:get|roll|beat|make|hit|be)\s+(?:(?!d\d)\w+\s+){{0,3}}?{_PLAIN_N}\b|\b(?:do\s*n[o']?t|does\s*n[o']?t|can'?t|cannot|to)\s+beat\s+(?:an?\s+|the\s+|my\s+|your\s+)?{_PLAIN_N}\b"
+                     rf"|\b(?:an?\s+)?{_PLAIN_N}\s+or\s+(?:higher|more|above|better)\b", re.I)
+
+
 def _nat_said(text):
     return _NAT.search(_HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", text or "")))
 
@@ -358,7 +364,7 @@ def read_results(text):
         return []   # v2.46: counting squares of movement, not a roll
     if _STAT_BLOCK.search(text):
         return []   # v2.74: a stat block read out ("an average of 6 damage a hit, two attacks, +5 to hit")
-    text = _HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", text or ""))   # v2.82, v2.83
+    text = _HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", _NEEDED.sub(" … ", text or "")))   # v2.82, v2.83, v2.120
     text, taken_back = corrected(text)   # v2.84
     out, used = [], []
     for m in _DC.finditer(text or ""):
@@ -383,7 +389,7 @@ def read_results(text):
                     "said": m.group(0)}); used.append(m.span())
     for m in _TO_HIT.finditer(clean):   # v2.55
         n = number(m.group("n"))
-        if (re.search(r"(?:\b(?:need|needs|needed|needing|beat|over|plus)\s+(?:a\s+|an\s+)?|\+\s*)$", clean[:m.start()], re.I)
+        if (re.search(r"(?:\b(?:need|needs|needed|needing|beat|over|plus|minus)\s+(?:a\s+|an\s+)?|[+-]\s*)$", clean[:m.start()], re.I)
                 or re.search(r"\baverage\b", clean, re.I)):
             continue   # "you need 15 to hit", "+8 to hit" (a stat block read out): not a roll
         if m.group("n").lower() in ("one", "a", "an"):
@@ -1126,6 +1132,12 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                     break
     for e in events:
         attack_by_hit(e, ordered, starts, dm)
+        for n, r in enumerate(e["results"]):   # v2.120: "Nine." ... "Nine points of cold damage.": no d20 roll of nine
+            if (r["kind"] == "d20" and r.get("total") is not None and r.get("die") is None and r.get("bonus") is None and not r.get("nat") and not r.get("to_hit")
+                    and (n or e["check"][0] not in ATTACKISH)):
+                k = next((i for i in range(bisect.bisect_left(starts, r["start"]), min(len(ordered), bisect.bisect_left(starts, r["start"]) + 6)) if ordered[i].get("_edit_id") == r.get("edit_id")), None)
+                if k is not None and _said_as_damage(ordered, k, r["total"]):
+                    r.update(kind="damage", dice=[], was_d20=True)
         if e["check"][0] == "attack" and e.get("unasked") and e["asked_by"] not in dm:
             lo = bisect.bisect_left(starts, e["start"] - 30)   # v2.83: a spell named by the roller just before: a spell attack
             own = " ".join(str(x.get("text") or "") for x in ordered[lo:] if float(x["start"]) < e["start"] and x.get("speaker_id", "") == e["asked_by"])

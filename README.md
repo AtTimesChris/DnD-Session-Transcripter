@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.119
+# Local SessionKeeper — v2.120
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.119 (current)
+## v2.120 (current)
+
+- **Roll finder:** a bare number that is called damage just after (“Nine.” … “Nine points of cold damage.”) is that damage, not a roll of nine; “minus two to hit” is a modifier; “you need to get 16”, “if you don't
+  beat 16” and “15 or higher” are the number to reach.
+
+## v2.119
 
 - **Roll finder, damage:** when a second hit is announced in the same roll (“Can I still do my off-hand dagger?”, “the one that fails … the one that passes”), its damage counts beside the first; only the last number
   said did. A number that is corrected or added up (“24 damage” … “21 damage”) still replaces the one before.

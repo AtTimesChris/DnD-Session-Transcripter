@@ -19,6 +19,7 @@
   "diarization_match_threshold": 0.6,
   "match_voices_after_identify": true,
   "missed_speech_after_identify": true,
+  "readings_after_identify": false,
   "use_campaign_context": false,
   "app_theme": "system",
   "speaker_colours": "okabe_ito",

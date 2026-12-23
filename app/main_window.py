@@ -3078,6 +3078,29 @@ class MainWindow(QMainWindow):
                      (" Editor → Show → “Another reading fits better, and it matters” is the place to start." if lines else ""))
         return False
 
+    def _readings_after(self, run_id):
+        """v2.102: the last step after Identify speakers, when the setting is on (off by default): Prepare other readings for that
+        version, without a question. -> True when it has started."""
+        from .campaign_settings import settings_for
+        try:
+            row = self.db.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            rec = self.db.get_recording(row[0]) if row else None
+            cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
+            if not cfg.get("readings_after_identify", False) or not Path(rec["original_path"]).is_file():
+                return False
+            if cfg.get("whisper_device", "cpu") != "cuda":
+                self._notify("Other readings were not prepared: they need Whisper on the graphics card (Audio settings)."); return False
+            from . import other_readings as o
+            from .readings_panel import kept_for
+            run = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            if not o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run_id)):
+                return False   # all listened to or corrected already
+        except Exception:
+            self.logger.exception("Other readings after Identify speakers could not start")
+            return False
+        self._readings_left, self._readings_done, self._readings_missed, self._readings_stopped = [(run_id, rec["id"])], [], [], False
+        return self._readings_next(run_id)
+
     def _readings_failed(self, message):
         self._close_diarization_progress()
         self.logger.error("Other readings failed: %s", message)
@@ -3408,7 +3431,7 @@ class MainWindow(QMainWindow):
                     "Open Edit transcript to map speakers to players and tick Reviewed on more clips, then run Identify / re-check speakers again. "
                     "Your reviewed segments are never changed.")
             self._diarization_last_error = False
-            self._voice_follow = (run_id, ("_match_voices_after", "_missed_after", "_second_voices_after"))   # v2.83
+            self._voice_follow = (run_id, ("_match_voices_after", "_missed_after", "_second_voices_after", "_readings_after"))   # v2.83
             self._diarization_status_text = "Speaker identification complete · map speakers in transcript editor"
             self.statusBar().showMessage(self._diarization_status_text, 12000)
             self.refresh_recordings()

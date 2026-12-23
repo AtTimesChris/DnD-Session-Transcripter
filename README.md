@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.101
+# Local SessionKeeper — v2.102
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.101 (current)
+## v2.102 (current)
+
+- **Audio settings, Other readings:** **Prepare other readings after Identify speakers**, off by default. When it is on, Whisper listens again to every line you did not correct yet as the last step after
+  Identify speakers, as Transcript → Prepare other readings… does. So a session left in the queue overnight has its list of lines to look at ready in the morning. About 6 minutes per 1,000 lines on the
+  graphics card; the next session in the queue waits for it. No line changes, and a fault in this step does not count against Identify speakers. A campaign can have its own setting.
+
+## v2.101
 
 - **Main window, session list, column Check session:** how many of the six steps are done or good enough and about how many minutes are left, or “✓ good enough”, as Check session in the editor last counted
   it (the day is in the tooltip). “+” means that some steps were not started, so they are not in the minutes. The column appears once Check session was used in the campaign, and sorts like the others.

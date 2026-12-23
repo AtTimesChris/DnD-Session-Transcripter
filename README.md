@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.117
+# Local SessionKeeper — v2.118
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.117 (current)
+## v2.118 (current)
+
+- **Roll finder, the DM's attacks:** two attacks in one stretch count as two (“19 to hit” and “12 plus 4”; a natural 1, then 21); it was always one, the last number said, even when that was the damage said
+  again (“Four damage.” … “Four.”). An attack of the DM that you add by hand takes the place of the found one on that line; both were counted.
+- **Re-rolls:** when two other people rolled in between, it is a new round (“We're rolling again?”), so the rolls before it count.
+
+## v2.117
 
 - **Fights tab:** a kill or a fall you chose on a row that repeats another number (“9” … “9”) was missing: 1 of 3 kills showed. Its number still counts once. The list of enemies says who killed them then too.
 - **Combat tab, Damage dealt:** no longer lists the DM (329 points in ten sessions), and shows damage with nobody set under (not set), as Stats does. Damage dealt and taken are now the same in both tabs.

@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.116"
+RESULTS_SINCE = "2.118"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -2662,6 +2662,37 @@ _REROLL = re.compile(r"\bre-?\s?roll(?:s|ed|ing)?\b|\broll(?:s|ing)?\s+(?:it\s+|
 REROLL_WINDOW = 90.0
 
 
+_ATTACK_SAID = re.compile(r"\bto hit\b|\bswing(?:s|ing)?\b|\battack(?:s|ing)?\b|\bhits? you\b|\bshot\b", re.I)
+
+
+def dm_attacks_counted(rows, damages=(), mine=()):
+    """v2.118: which rows of one DM attack count as attacks -> {keys}. rows: its number rows in time order; damages: [(start, total)] of the damage the
+    DM said for it; mine: the times of DM attacks you added by hand. It was always one, the last number said.
+    A row on the line of an attack you added is that attack. Rows whose Hit / Miss you set count; without those: every different number that is clearly
+    an attack (a natural 20 / 1, die and bonus, or "to hit", "swings" on the line), and one said after damage ("a 23 ... 7 damage ... 21"). Of plain
+    numbers in a row ("14? 15.") the last counts, and a number that is the damage said again ("Four damage." "Four.") does not."""
+    rows = [x for x in rows if (x.get("event") or {}).get("added_key") or not any(abs(float(x["start"]) - t) <= 1.5 for t in mine)]
+    set_by_you = [x for x in rows if x.get("manual")]
+    if set_by_you:
+        return {x["key"] for x in set_by_you}
+    said = [x for x in rows if x.get("result") and _number_of(x) is not None]
+    keep = []   # [(row, clear)]
+    for x in said:
+        r, n, t = x["result"], _number_of(x), float(x["start"])
+        if not r.get("nat") and any(n == d and abs(a - t) <= 3 for a, d in damages):
+            continue
+        clear = bool(r.get("nat") or r.get("die") is not None and r.get("bonus") is not None or r.get("to_hit") or _ATTACK_SAID.search(str(r.get("said") or "")) or
+                     r.get("bonus") is None and r.get("die") is None and len(said) > 1 and re.search(rf"\b{n}\s+to hit\b|\bwith an? {n}\b", str(r.get("text") or ""), re.I))
+        if any(_number_of(y) == n for y, _c in keep):
+            continue
+        new = not keep or clear and keep[-1][1] or n >= 5 and any(float(keep[-1][0]["start"]) < a < t for a, _d in damages)
+        if new:
+            keep.append((x, clear))
+        elif not keep[-1][1]:
+            keep[-1] = (x, clear)
+    return {x["key"] for x, _c in keep} or {x["key"] for x in rows[-1:]}
+
+
 def reroll_rows(rows, segments):
     """v2.56: rolls made again. -> {row key: key of the roll that was kept (the last one)}.
     A d20 row is re-rolled when the same person's next roll of the same kind comes within 90 s and a re-roll is
@@ -2683,6 +2714,9 @@ def reroll_rows(rows, segments):
             cx, cy = tuple(x.get("check") or ()), tuple(y.get("check") or ())
             if cx != cy and "unknown" not in (cx[:1] + cy[:1]):
                 continue   # Sleight of Hand, then Deception: two rolls
+            others = {_row_who(z) for z in rolls[i + 1:] if float(z["start"]) < float(y["start"]) and _row_who(z)} - {_row_who(x), _row_who(y)}
+            if len(others) >= 2:
+                break   # v2.118: everybody rolled in between ("We're rolling again?"): a new round, not this roll made again
             lo, hi = bisect.bisect_left(starts, t - 3), bisect.bisect_right(starts, float(y["start"]))
             note = str((x.get("event") or {}).get("added_note") or "")
             if any(_REROLL.search(s) for _a, s in texts[lo:hi]) or _REROLL.search(note):

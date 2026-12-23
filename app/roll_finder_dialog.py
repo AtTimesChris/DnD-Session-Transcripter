@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, session_stats, ac_outcome,
+from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -1855,14 +1855,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     and x["outcome"] != "ignore" and not x.get("repeat")):   # v2.110: a repeat was taken as the last one, and then nothing was counted
                 last_damage[(x["event"]["start"], x["character"] or x["player"])] = x["key"]
         cancelled = self._cancelled()
-        dm_row = {}   # one counted row per DM attack: the one you set, else the last number said
+        dm_events, dm_hurt, mine = {}, {}, []   # v2.118: the DM attacks counted (roll_finder.dm_attacks_counted)
         for x in self.all_rows:
-            if x["type"] == "roll" and x["dm_attack"] and x["kind"] == "roll" and not x.get("repeat"):   # v2.62: not a repeated line
-                st, best = x["event"]["start"], dm_row.get(x["event"]["start"])
-                score = lambda y: (y["manual"], y["result"] is not None)
-                if best is None or score(x) >= score(best):
-                    dm_row[st] = x
-        dm_row = {st: x["key"] for st, x in dm_row.items()}
+            if x["type"] != "roll" or not x["dm_attack"] or x.get("repeat"):   # v2.62: not a repeated line
+                continue
+            if x["kind"] == "roll":
+                dm_events.setdefault(x["event"]["start"], []).append(x)
+                if x["event"].get("added_key"):
+                    mine.append(float(x["start"]))
+            elif damage_total(x["result"] or {}) is not None:
+                dm_hurt.setdefault(x["event"]["start"], []).append((float(x["start"]), damage_total(x["result"])))
+        dm_counted = set().union(*(dm_attacks_counted(xs, dm_hurt.get(st, ()), mine) for st, xs in dm_events.items())) if dm_events else set()
         rows = []
         for x in self.all_rows:
             if x["type"] == "line":
@@ -1904,7 +1907,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 rows[-1]["kind"] = "against"
             if x["dm_attack"]:
                 rows[-1]["role"] = ""
-                rows[-1]["kind"] = ("dm_attack" if dm_row.get(e["start"]) == x["key"] else "dm_attack_repeat") if x["kind"] == "roll" else "dm_damage"
+                rows[-1]["kind"] = ("dm_attack" if x["key"] in dm_counted else "dm_attack_repeat") if x["kind"] == "roll" else "dm_damage"
                 rows[-1]["outcome"] = x["outcome"] if x["kind"] == "roll" else ""
             if e["start"] in cancelled:
                 rows[-1]["kind"] = "cancelled"

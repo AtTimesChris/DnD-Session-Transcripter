@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.95.1
+# Local SessionKeeper — v2.96
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.95.1 (current)
+## v2.96 (current)
+
+- **Editor, ✔ Check session** (first in the Check group): a small window with the six steps in the order that saves most: who speaks, speech without a line, the words that matter, names, rolls, What
+  happened. Each says how much is left and about how long it takes, and its button takes you there or starts what has to run first. Tick "Good enough" to leave a step as it is. When all are done it says
+  the session is good enough for notes and stats. You need not read every line: what is counted in Session 8 so far is about 75 minutes, not 2,390 lines.
+
+## v2.95.1
 
 Faults in the new parts of v2.92 to v2.95, found by two reviewers before you had started them:
 - **Backup folder:** putting the wrongly chosen folder right moves only files the program made; one that is open elsewhere stays and is named, and the rest goes on; never beside a running backup. A folder

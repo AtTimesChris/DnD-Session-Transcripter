@@ -29,7 +29,7 @@ RED = ("#c0392b", "#6c1a2e")
 KINDS = {"TranscriptEditor": (("#2f81f7", "#0b3a82"), "T"), "RollFinderDialog": (("#2da44e", "#0d4a22"), "20"), "PossibleRollsDialog": (("#2da44e", "#0d4a22"), "?"),
          "NameReviewDialog": (("#bf8700", "#5c3d00"), "Aa"), "PointsDialog": (("#8250df", "#3b1a78"), "!"), "RecapDialog": (("#8250df", "#3b1a78"), "R"),
          "QuotesDialog": (("#d4498b", "#6b1740"), "\u201d"), "PeopleWindow": (("#1b8a8f", "#0a4346"), "P"), "TranscriptSearchDialog": (("#6e7781", "#2b3137"), "S"),
-         "BackupWindow": (("#6e7781", "#2b3137"), "B")}
+         "SessionCheckWindow": (("#2f81f7", "#0b3a82"), "\u2713"), "BackupWindow": (("#6e7781", "#2b3137"), "B")}
 
 
 def window_icon(name):

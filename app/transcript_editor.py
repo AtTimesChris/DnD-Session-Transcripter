@@ -788,6 +788,10 @@ class TranscriptEditor(QDialog):
         # v2.89: in the order of the work: speech that is missing, doubles, words, rolls; then what goes in the notes
         self.suggestion_toggle=QPushButton("Hide suggestions")
         self.tools_row.addWidget(tag("Check"))
+        self.check_btn=QPushButton("✔ Check session"); self.check_btn.setAutoDefault(False); self.check_btn.clicked.connect(self.check_session)   # v2.96
+        self.check_btn.setToolTip("The way through this session in the order that saves most: who speaks, missed speech, the words that matter, names, rolls, points. "
+                                  "It shows how much is left in each step and takes you there.")
+        self.tools_row.addWidget(self.check_btn)
         self.readings_btn=QPushButton("🔊 Other readings"); self.readings_btn.setCheckable(True); self.readings_btn.setAutoDefault(False)   # v2.90
         self.readings_btn.setToolTip("While this is on, Whisper listens again to each line by itself, told your names, the speaker's character sheet and what was said just before "
                                      "as you corrected it, and shows up to three other readings of the selected line. Ctrl+1, 2 or 3 takes one. It works just ahead of you, then "
@@ -1184,6 +1188,50 @@ class TranscriptEditor(QDialog):
             return
         self._notify("No line left to check first or next in the lines shown.")
 
+    # ---- v2.96: Check session (session_check, session_check_window)
+    def check_session(self):
+        from .session_check_window import SessionCheckWindow, read_good
+        from .session_check import KEY
+        if not hasattr(self.name_db,"meta_get"): return
+        win=getattr(self,"_check_win",None)
+        try:
+            if win is not None and win.isVisible(): win.refresh(); win.raise_(); win.activateWindow(); return win
+        except RuntimeError: pass
+        rid=self.run["id"]
+        win=SessionCheckWindow(self._check_counts,self._check_go,lambda: read_good(self.name_db,rid),lambda keys: self.name_db.meta_set(KEY.format(rid),json.dumps(keys)),
+                               Path(str(self.run.get("recording_name") or "")).stem,self)
+        win.setAttribute(Qt.WA_DeleteOnClose,True); self._check_win=win; win.show(); return win
+
+    def _check_counts(self):
+        from . import missed_speech as ms
+        from .compare_logic import heard_words_index,words_as_heard
+        from .line_voice import is_unsure
+        from .session_list import ROLL_PROGRESS_KEY,read_json
+        db,rid=self.name_db,self.run["id"]; rows=[self._row_segment(r) for r in range(self.table.rowCount())]
+        voices=self._voice_found(); kept=self.readings.readings(); ok=self._words_ok(); heard=heard_words_index(self.raw_segments)
+        missed=self._missed_kept(); rolls=read_json(db.meta_get(ROLL_PROGRESS_KEY.format(rid)),None)
+        rolls=rolls if isinstance(rolls,dict) and rolls.get("rows") is not None else None
+        points=[p for p in db.session_points(self.run["recording_id"])] if self.run.get("recording_id") else []
+        reviewed=bool(rows) and all(s["speaker_confirmed"] for s in rows)
+        return {"voices_known":bool(voices) or reviewed,"voices":sum(is_unsure(s,voices) for s in rows),
+                "missed_known":missed is not None,"missed":len(ms.still_missing(missed,rows)) if missed else 0,
+                "listened":len(kept),"unread":sum(s["_edit_id"] not in kept and s["_edit_id"] not in ok and words_as_heard(s,heard) for s in rows if s["text"].strip()),
+                "words":len(self.readings.key_rows(ok)) if kept else 0,
+                "rolls_known":rolls is not None,"rolls":max(0,int(rolls["rows"])-int(rolls.get("done") or 0)) if rolls else 0,"rolls_all":int(rolls["rows"]) if rolls else 0,
+                "points_known":bool(points),"points":sum(p["state"]=="suggested" for p in points)}
+
+    def _check_go(self,key,start):
+        """Do a step of Check session: start what has to run first, or show what is left."""
+        def show(mode):
+            self.speaker_filter.setCurrentIndex(self.speaker_filter.findData(mode)); self.raise_(); self.activateWindow()
+            if mode=="readings_key": self.next_to_check()
+        if key=="voices": self.match_voices() if start else show("voice")
+        elif key=="missed": self.missed_speech()
+        elif key=="words": self.readings_btn.setChecked(True) if start else show("readings_key")
+        elif key=="names": self.correct_names()
+        elif key=="rolls": self.roll_finder()
+        elif key=="points": self.points_window()
+
     def _toggle_readings(self,on):
         """v2.90: Other readings on or off (readings_panel)."""
         if not on: self.readings.stop(); return
@@ -1554,7 +1602,7 @@ class TranscriptEditor(QDialog):
     def done(self, result):
         # Every way of closing (Save & close, Close, the window's X, Esc) ends here.
         # If the edits cannot be saved, keep the editor open instead of losing them.
-        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win"):
+        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win","_check_win"):
             w=getattr(self,attr,None)
             if w is not None:
                 try: w.close()   # v2.45/v2.46: the windows beside the editor close with it (the roll finder saves its log)

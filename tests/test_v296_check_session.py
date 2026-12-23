@@ -1,0 +1,52 @@
+"""v2.96: Check session: the steps, what is left in each, and the way there (made-up session)."""
+import json
+
+from PySide6.QtWidgets import QPushButton
+
+from app import session_check as sc
+from tests.test_v290_other_readings import ed   # noqa: F401 (fixture)
+
+FRESH = {"unread": 300}
+BUSY = {"voices_known": True, "voices": 50, "missed_known": True, "missed": 0, "listened": 10, "unread": 5, "words": 3, "rolls_known": True, "rolls": 4, "rolls_all": 9, "points_known": True, "points": 6}
+
+
+def test_a_new_session_says_what_to_start():
+    s = {x["key"]: x for x in sc.steps(FRESH)}
+    assert list(s) == ["voices", "missed", "words", "names", "rolls", "points"] and {x["state"] for x in s.values()} == {"start"}
+    assert s["voices"]["button"] == "Match voices…" and "300 lines" in s["words"]["text"] and "6 of 6 steps left" in sc.summary(list(s.values()))
+
+
+def test_what_is_left_and_about_how_long():
+    s = {x["key"]: x for x in sc.steps(BUSY)}
+    assert (s["voices"]["left"], s["voices"]["minutes"], s["voices"]["state"]) == (50, 5, "todo") and s["missed"]["state"] == "done"
+    assert "3 lines" in s["words"]["text"] and "5 lines were not listened to again" in s["words"]["text"] and "4 of 9 rows" in s["rolls"]["text"]
+    assert "5 of 6 steps left" in sc.summary(list(s.values()))
+
+
+def test_good_enough_is_your_word():
+    everything = ["voices", "words", "names", "rolls", "points"]
+    assert sc.summary(sc.steps(dict(BUSY, good=everything))).startswith("This session is good enough") and "1 of 6" in sc.summary(sc.steps(dict(BUSY, good=everything[1:])))
+    done = sc.steps({"voices_known": True, "missed_known": True, "rolls_known": True, "rolls_all": 3, "points_known": True, "good": ["names"]})
+    assert all(x["state"] == "done" for x in done) and sc.summary(done).startswith("This session is good enough")   # nothing to listen to: every line was corrected
+
+
+def test_the_window_counts_goes_there_and_remembers(ed, monkeypatch):   # noqa: F811
+    ids = [ed._row_edit_id(r) for r in range(40)]; db = ed.name_db
+    ed.readings.kept = {ids[n]: {"text": f"Line {n} is wrong", "r": [[9.0, f"Line {n} is 17"]]} for n in (5, 10)}
+    ed._voice_cache = {ids[20]: ["Pat", 0.4], ids[21]: ["Pat", 0.99], ids[0]: ["Pat", 0.1]}   # line 0 is Reviewed
+    db.meta_set("missed_speech|probe", "[]")
+    from app.session_list import ROLL_PROGRESS_KEY
+    db.meta_set(ROLL_PROGRESS_KEY.format("probe"), json.dumps({"pct": 50, "done": 3, "rows": 8}))
+    c = ed._check_counts(); assert (c["voices"], c["missed_known"], c["words"], c["unread"], c["rolls"], c["rolls_all"], c["points_known"]) == (1, True, 2, 38, 5, 8, False)
+    went = []; monkeypatch.setattr(ed, "roll_finder", lambda: went.append("rolls")); monkeypatch.setattr(ed, "match_voices", lambda: went.append("match"))
+    w = ed.check_session(); assert ed.check_session() is w and len(w.rows) == 6
+    w.press("rolls"); assert went == ["rolls"]
+    w.press("words"); assert ed.speaker_filter.currentData() == "readings_key" and [r for r in range(40) if not ed.table.isRowHidden(r)] == [5, 10]
+    w.press("voices"); assert ed.speaker_filter.currentData() == "voice" and went == ["rolls"]
+    w.rows["voices"][4].setChecked(True); w.refresh(); assert w.rows["voices"][0].text() == "✓" and json.loads(db.meta_get("session_check|probe")) == ["voices"]
+    ed._voice_cache = {}; db.meta_set("session_check|probe", "[]"); w.refresh(); w.press("voices"); assert went[-1] == "match"
+    ed.close_btn.click(); assert not w.isVisible()
+
+
+def test_the_button_is_in_the_check_group(ed):   # noqa: F811
+    assert "✔ Check session" in [b.text() for b in ed.findChildren(QPushButton)] and ed.check_btn.isVisibleTo(ed)

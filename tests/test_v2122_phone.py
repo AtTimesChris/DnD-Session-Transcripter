@@ -403,6 +403,55 @@ def test_an_orb_leap_is_shown_by_itself(phone):
     d = phone.call("save", edit_id="e5", a={"check": "Spell attack", "who": "Tov", "total": 17, "outcome": "pass"}, how="replace"); r = roll(d, lambda r: r["title"] == "Set off another"); assert "Two threes" in r["said"] and "guessed" in r["note"]
 
 
+def test_only_what_can_goes_on_to_another_attack():
+    from app.follow_on import most, rules, slot_level
+    from app.spell_book import parse_spells
+    head = "#### {}\n*Level {} Evocation*\n___\nMake a ranged spell attack. On a hit, the target takes {} damage. {}\n\n**Classes:** Mage\n\n"
+    book = parse_spells(head.format("Skipping Star", 1, "3d8 Fire", "If you roll the same number on two or more of the d8s, the star leaps to a different target.") + head.format("Three Sparks", 2, "2d6 Fire", "Make a separate attack roll for each spark."))
+    sheet = {"spells": ["Skipping Star", "Three Sparks"], "weapons": [{"name": "Halberd", "properties": ["Heavy", "Cleave"]}, {"name": "Dagger", "properties": ["Light", "Nick"]}]}
+    names = lambda *a, **k: [(r["name"], r["sure"]) for r in rules(*a, **k)]
+    assert names("Skipping Star at the bat", sheet, book) == [("Skipping Star", True)] and names("Dagger", sheet, book) == names("Three Sparks", sheet, book) == [] and names("Halberd", sheet, book) == [("Halberd", True)]
+    assert names("", sheet, book) == [("Skipping Star", False), ("Halberd", False)] and names("", None, book) == [] and names("", None, book, "I cast skipping star") == [("Skipping Star", True)]
+    r = rules("Skipping Star", sheet, book)[0]; assert (slot_level(r, [(4, 8)]), most(r, [(3, 8)]), most(r, [(2, 6)])) == (2, 1, None)
+    assert names("Chromatic Orb", None, {}) == [("Chromatic Orb", True)] and names("Chromatic Orb", None, {"chromatic orb": {"name": "Chromatic Orb", "leaps": False}}) == []   # an older book says nothing of leaping
+
+
+def orb(ph, used="Chromatic Orb"):
+    """An attack at 60 with matching dice at 66, and the same person's next attack at 103."""
+    b = line(ph, "e7"); ph.call("line", id="e7", before=b["text"], was="S2", text="Two threes!")
+    first = ph.call("save", edit_id="e5", a={"check": "Spell attack", "who": "Tov", "total": 17, "outcome": "pass", "used": used}, how="replace")
+    return ph.call("save", edit_id="e10", a={"check": "Spell attack", "who": "Tov", "total": 17}, how="replace"), roll(first, lambda r: r["key"] == first["at"])["own"]
+
+
+def test_the_next_attack_is_offered_for_its_folder(phone):
+    d, own = orb(phone); head = roll(d, lambda r: r["own"] == own and r["kids"])["key"]
+    n = phone.call("twins", key=head)["next"]; assert n["rule"] == "Chromatic Orb" and n["said"] == "Two threes!" and n["row"]["said"] == "Seventeen."
+    d = phone.call("take_next", key=head); inside = [r for r in d["rows"] if r["parent"] == head and r["at"] > 100 and r["kids"]]; assert d["at"] == head and [(r["title"], r["can"]["used"]["now"]) for r in inside] == [("Spell attack", "Chromatic Orb")]
+    assert phone.call("twins", key=head)["next"] is None; phone.call("undo_roll"); assert phone.call("twins", key=head)["next"]
+    phone.call("take_next", key=head, yes=False); assert phone.call("twins", key=head)["next"] is None
+
+
+def test_an_attack_that_cannot_go_on_is_not_asked_about(phone):
+    d, own = orb(phone, used="Dagger"); head = roll(d, lambda r: r["own"] == own and r["kids"])["key"]
+    assert phone.call("twins", key=head)["next"] is None and not [r for r in d["rows"] if r["title"] == "Set off another"]
+    f = phone.call("form", edit_id="e5"); assert f["goes_on"] == {"names": ["Chromatic Orb"], "by": {}, "said": []} and "leap" not in phone.call("guess", edit_id="e5", kind="Spell attack")["lines"]
+    assert phone.call("guess", edit_id="e5", kind="Spell attack", used="Chromatic Orb")["lines"]["leap"] == "e7"
+
+
+def test_a_next_attack_with_no_row_is_filled_in(phone):
+    b = line(phone, "e7"); phone.call("line", id="e7", before=b["text"], was="S2", text="Two threes!")
+    d = phone.call("save", edit_id="e5", a={"check": "Spell attack", "who": "Tov", "total": 17, "used": "Chromatic Orb"}, how="replace"); head = roll(d, lambda r: r["key"] == d["at"])["key"]
+    a = line(phone, "e10"); phone.call("line", id="e10", before=a["text"], was="S2", text="And that is a 14 on the bat.", start=80, end=82)
+    n = phone.call("twins", key=head)["next"]
+    if n["line"] is None: pytest.skip("the finder made a row of it by itself")
+    f = phone.call("form", edit_id=n["line"]["id"], after=head)["a"]; assert (f["check"], f["who"], f["used"], f["total"]) == ("Spell attack", "Tov", "Chromatic Orb", 14)
+
+
+def test_the_headings_of_the_table_stay():
+    from app.phone_page import PAGE
+    assert "thead th{position:sticky;top:0" in PAGE and "main.fill .wide-table{flex:1" in PAGE
+
+
 def test_what_may_be_one_roll_twice():
     from app.roll_table import table
     row = lambda key, t, who="Mira", n=12, kind="roll", **m: {"key": key, "start": t, "character": who, "kind": kind, "check": "Attack roll", "check_kind": "attack", "total": n, "outcome": "pass", **m}
@@ -494,3 +543,88 @@ def test_the_window_that_switches_it_on(window, app):
     assert "http://pc.example.ts.net:" in win.state.text() and len(win.code.text()) == 9 and w.phone_awake
     win.who.setCurrentIndex(1); win.who.activated.emit(1); assert page.server.device["id"] == "dev1" and not win.code.text() and "Only my-phone" in win.state.text(); page.only({})
     win.close(); assert page.server is not None; page.off(); assert not w.phone_awake
+
+
+# ---- v2.126: words that are missing ----
+def say(*words):
+    """Whisper's words, one each half second: ("text", start) pieces."""
+    out = []
+    for text, t in words: out += [{"word": " " + w, "start": t + .4 * n, "end": t + .4 * n + .3} for n, w in enumerate(text.split())]
+    return {"label": "A", "segments": [{"start": out[0]["start"], "end": out[-1]["end"], "text": "", "words": out}]}
+
+
+def test_heard_again_is_read_against_the_words_not_only_the_time():
+    from app.listen_again import compare, stretch
+    seg = [{"_edit_id": "a", "start": 1.0, "end": 3.0, "text": "We go down the well.", "speaker_id": "S1"}, {"_edit_id": "b", "start": 6.0, "end": 8.0, "text": "Mind the third step.", "speaker_id": "S2"}]
+    out = compare([say(("We go down the wall.", 0.6), ("Did you bring the rope?", 3.4), ("Mind the third step.", 6.1)), {"label": "D", "copy_only": True, "segments": [{"start": 3, "end": 6, "text": "bring the rope", "words": []}, {"start": 9, "end": 12, "text": "Somebody whispers something else entirely", "words": []}]}], seg, 0, 20, [(3.0, 5.5, "S2")])
+    assert out["lines"] == [{"id": "a", "now": ["We go down the wall."]}] and [(h["text"], h["group"], bool(h.get("rough"))) for h in out["new"]] == [("Did you bring the rope?", "S2", False), ("Somebody whispers something else entirely", "", True)]
+    assert stretch(-3, 500) == (0.0, 60.0)
+    with pytest.raises(ValueError): stretch(5, 5.1)
+
+
+class Whisper:
+    """The worker without Whisper: answers what it is told to, on its thread."""
+    versions, clips, stopped = [], [], False
+
+
+@pytest.fixture
+def listening(phone, monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+    import app.range_transcribe as rt
+
+    class Worker(QObject):
+        progress, finished, failed = Signal(str), Signal(str), Signal(str)
+        def __init__(self, *a, clips=(), variants=None, **k): super().__init__(); self.clips, self.variants, self._stop = clips, variants, threading.Event()
+        def stop(self): self._stop.set()
+        def run(self):
+            self.progress.emit("Listening to piece 1…")
+            if Whisper.stopped: self._stop.wait(10); self.failed.emit("RuntimeError: Stopped."); return
+            words = say(("Is anybody else hungry?", 200.0))["segments"][0]["words"]
+            self.finished.emit(json.dumps({"versions": Whisper.versions, "settings": {}} if self.variants else {"clips": [{"clip_start": a, "clip_end": b, "segments": [{"words": words}]} for a, b in self.clips], "settings": {}}))
+    monkeypatch.setattr(rt, "RangeTranscriptionWorker", Worker); Whisper.stopped = False
+    phone.db.save_diarization_turns(phone.run, [{"start": 199.8, "end": 202.0, "speaker_id": "S2"}]) if hasattr(phone.db, "save_diarization_turns") else phone.db.conn.execute("INSERT OR REPLACE INTO diarization_turns(run_id, turns_json, created_at) VALUES(?,?,'')", (phone.run, json.dumps([{"start": 199.8, "end": 202.0, "speaker_id": "S2"}])))
+    def wait(state="done"):
+        end = time.time() + 10
+        while (d := phone.call("listening"))["state"] != state and time.time() < end: pass
+        ed = phone.w._open_editors[0]; pump(lambda: ed._range_thread is None); return d
+    yield wait
+
+
+def test_missed_words_are_listened_for_and_added(phone, listening):
+    m = phone.call("missed"); assert (m["rows"], m["listened"], m["stretches"]) == ([], False, 1)
+    assert phone.call("listen", what="missed")["state"] == "on"; assert listening()["heard"] == 1
+    h = phone.call("missed")["rows"][0]; assert (h["text"], h["speaker"], h["time"]) == ("Is anybody else hungry?", "S2", "00:03:20")
+    n = len(saved(phone)); new = phone.call("add_heard", a=h["a"], was=h["text"], text="Is anybody hungry?", speaker="S1")["line"]; assert (new["text"], new["speaker"], new["reviewed"]) == ("Is anybody hungry?", "S1", False)
+    assert len(saved(phone)) == n + 1 and phone.call("missed")["rows"] == [] and phone.call("add_heard", want=409, a=h["a"], was=h["text"], text="x", speaker="")
+    phone.call("undo_text"); assert len(saved(phone)) == n
+
+
+def test_not_needed_leaves_the_list(phone, listening):
+    phone.call("listen", what="missed"); listening(); h = phone.call("missed")["rows"][0]; before = saved(phone)
+    assert phone.call("not_needed", a=h["a"], was=h["text"])["rows"] == [] and phone.call("missed")["rows"] == [] and saved(phone) == before
+
+
+def test_a_stretch_is_heard_again_and_nothing_changes_by_itself(phone, listening):
+    Whisper.versions = [say(("I attack the wolf twice. 12 plus 5 to hit.", 59.9), ("Watch out behind you, Sam.", 64.6))]; phone.call("lines"); before = saved(phone)
+    phone.call("listen", what="again", start=58, end=70); d = listening(); assert saved(phone) == before
+    assert [(x["id"], x["now"]) for x in d["lines"]] == [("e5", ["I attack the wolf twice. 12 plus 5 to hit."])] and [h["text"] for h in d["new"]] == ["Watch out behind you, Sam."]
+    h = d["new"][0]; phone.call("add_heard", a=h["a"], was=h["text"], text=h["text"], speaker=""); assert phone.call("listening")["new"] == []
+
+
+def test_it_listens_to_one_thing_at_a_time_and_can_be_stopped(phone, listening, app):
+    Whisper.stopped = True; phone.call("listen", what="again", start=58, end=70)
+    assert "still going" in phone.call("listen", want=409, what="missed")["error"]
+    phone.call("stop_listening"); assert listening("stopped")["text"] == "Stopped."
+    phone.call("listen", what="again", start=58, end=70); ed = phone.w._open_editors[0]; phone.call("leave")   # leaving stops it, and closes the session when it is over
+    pump(lambda: ed not in phone.w._open_editors)
+
+
+def test_gaps_and_doubtful_parts(phone):
+    rows = phone.call("ranges")["rows"]; r = next(r for r in rows if r["a"] == 104.5 or r["b"] == 300); assert not r["checked"] and "no text" in r["text"]
+    after = phone.call("range_checked", a=r["a"], b=r["b"])["rows"]; assert next(x for x in after if x["a"] == r["a"])["checked"]
+    assert not next(x for x in phone.call("range_checked", a=r["a"], b=r["b"], on=False)["rows"] if x["a"] == r["a"])["checked"]
+
+
+def test_how_you_finish_it_is_a_guess_of_killed():
+    from app.roll_finder import combat_effect
+    assert all(combat_effect(s, "player") == "killed" for s in ("Describe how you finish the troll.", "How do you want to do this?")) and combat_effect("Describe how you do it.", "player") is None

@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (matching_dice, bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
+from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, DM_CHOICES, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -1693,17 +1693,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                             self.ctx.who(lines[0].get("speaker_id", "")),
                                             " ".join(str(z.get("text") or "").strip() for z in lines), e,
                                             read={"down": "down / killed?", "hit": "hit", "miss": "missed"}.get(word, "")))
-            # v2.125: the line that says the spell leaps on: the one you chose, else matching dice said after a Chromatic Orb hit
-            lid = e.get("leap_eid") or self.overrides.get((k0, "leap_line")); leap, yours = None, bool(lid)
-            if lid:
-                leap = next((s for s in self.segments if s.get("_edit_id") == lid), None)
-            elif not dm_attack and ("chromatic orb" in (main.get("used") or "").casefold() or not main.get("used") and any(
-                    "chromatic orb" in str(s.get("text") or "").casefold() and s.get("speaker_id") in self._sids_of(main) for s in self.segments if first_t - 40 <= float(s["start"]) <= first_t + 5)):
-                sids = self._sids_of(main)
-                leap = next((s for s in self.segments if s.get("speaker_id") in sids and first_t <= float(s["start"]) <= last + 30 and matching_dice(s.get("text"))), None)
+                # v2.126: killed, by the words of that line ("describe how you finish the troll"): a guess on its damage, as the finder makes for nearer lines
+                hurt = [y for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("side") == "player" and y.get("outcome") != "ignore"]
+                if hurt and main.get("outcome") != "fail" and not any(y.get("effect") or y.get("effect_suggest") for y in members) and combat_effect(" ".join(str(z.get("text") or "") for z in lines), "player"):
+                    hurt[-1]["effect_suggest"] = "killed"
+            # v2.126: the line that sets off another attack: the one you chose, else matching damage dice of an attack that can do that (follow_on)
+            leap, note = (None, "") if dm_attack else self._leap_of(e, main, k0, hk, members, first_t, last)
             if leap is not None:
-                extra.append(self._line_row(f"leap|{k0}", "leap", hk, leap["start"], leap["end"], leap.get("_edit_id"), self.ctx.who(leap.get("speaker_id", "")), str(leap.get("text") or "").strip(), e,
-                                            note="chosen by you" if yours else "guessed: matching damage dice, so the orb leaps to another target (a new attack roll and new damage)"))
+                extra.append(self._line_row(f"leap|{k0}", "leap", hk, leap["start"], leap["end"], leap.get("_edit_id"), self.ctx.who(leap.get("speaker_id", "")), str(leap.get("text") or "").strip(), e, note=note))
             for y in members:
                 y["scene"] = hk
             members.sort(key=lambda y: y["start"])
@@ -2290,7 +2287,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         elif (x["type"] == "roll" and not x["dm_attack"] and summary and (x["kind"] == "damage" or
                 (first and x["check"][0] in ("attack", "spell_attack", "unknown", "damage")))):
             used = QComboBox()
-            used.addItem("(guess)", "")
+            used.addItem(f"({x['used_suggest']}?)" if x.get("used_suggest") else "(guess)", "")
             from .roll_finder import weapon_cantrip_in, _ranged
             cantrips = [c for c in dict.fromkeys(weapon_cantrip_in(s) for s in summary.get("spells") or []) if c]
             combos = [f"{w['name']} + {c}" for c in cantrips for w in summary.get("weapons") or [] if not _ranged(w)]
@@ -2511,7 +2508,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         shown = {x["key"] for x in rows}
         for x in rows:
             under = x.get("fold_under")
-            if under and under in shown and (x["key"] not in parent or parent[x["key"]] == x.get("scene")) and under != x["key"]:
+            if under and under in shown and (x["key"] not in parent or parent[x["key"]] == x.get("scene")) and under != x["key"] and not getattr(self, "overrides", {}).get((x.get("scene"), "group_under")):   # v2.126: not out of a folder you placed (two attacks with the same number)
                 parent[x["key"]] = under
         # v2.65: rows you grouped (or took out of a folder) yourself. v2.124: a whole folder put in another one stays a folder in it (the second
         # target of a spell that leaps on)
@@ -2966,10 +2963,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          note=note_for(cand, lambda t: self.fmt_time(float(t))[:8]))
         if not guess.get("lines"):   # v2.124
             asked = next((s for s in self.segments if cand.get("trigger_text") and s.get("text") == cand["trigger_text"] and abs(float(s["start"]) - float(cand.get("trigger_start") or 0)) < 0.2), None)
-            guess["lines"] = self._guess_lines(seg, guess.get("check"), asked)
+            guess["lines"] = self._guess_lines(seg, guess.get("check"), asked, guess.get("used", ""), guess.get("who", ""))
         return seg, guess
 
-    def _guess_lines(self, seg, kind, asked=None):
+    def _guess_lines(self, seg, kind, asked=None, used="", who=""):
         """v2.124: {part: line id} for a roll said on this line, read from the lines around it as the finder reads them for its own rolls: who asked, what it
         was for, the damage and what came of it. Shown to be checked in Add roll, never saved by itself."""
         from .context_clues import attack_result_lines
@@ -2994,7 +2991,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 out["damage"] = [hurt["_edit_id"]]; last = float(hurt["end"])
         if parts.get("leap"):
             on = next((s for s in near if float(s["start"]) >= a and s.get("speaker_id") == said and matching_dice(s.get("text"))), None)
-            if on is not None:
+            if on is not None and any(r["by"] == "dice" for r in self.follow_rules(used, who or (self.ctx.lookup(said) or ("",))[0], seg, str(on.get("text") or ""))):   # v2.126: only what can
                 out["leap"] = on["_edit_id"]
         if parts.get("result") and fam != "initiative":
             _word, lines = (attack_result_lines if fam in ("attack", "dm_attack", "damage") else result_lines)(self.segments, dm, last)
@@ -3150,6 +3147,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     at = f"{self.fmt_time(y['start'])[:8]}, {check_label(y['check'])} {read_as(y['result'] or {})}"
                     bulk[menu.addAction(f"Said again at {at}: merge the two")] = ("merge", [this, y])
                     bulk[menu.addAction(f"Not the same roll as {self.fmt_time(y['start'])[:8]}")] = ("not_same", [this, y])
+            on = self.next_attack(x) if x["type"] != "taken" else None   # v2.126
+            if on and on["row"]:
+                at = f"{self.fmt_time(on['row']['start'])[:8]}, {read_as(on['row']['result'] or {}) or 'no number'}"
+                bulk[menu.addAction(f"It set off the attack at {at}: put that in this folder")] = ("next", x)
+                bulk[menu.addAction(f"It did not set off the attack at {self.fmt_time(on['row']['start'])[:8]}")] = ("no_next", x)
+            elif on and on["line"]:
+                bulk[menu.addAction(f"It set off another attack: add it at {self.fmt_time(on['line']['start'])[:8]}…")] = ("add_next", on)
         no_intent = menu.addAction("This roll has no “What for” line") if x.get("role") == "intent" else None
         add = menu.addAction("Add roll here…") if seg else None
         added_key = (x.get("event") or {}).get("added_key")   # v2.63: a roll you added (its folder row too)
@@ -3192,6 +3196,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
             return
         if chosen in bulk and bulk[chosen][0] in ("merge", "not_same"):
             (self._merge_ask if bulk[chosen][0] == "merge" else self.not_same)(*bulk[chosen][1])
+        elif chosen in bulk and bulk[chosen][0] == "next":
+            self.take_next(bulk[chosen][1])
+        elif chosen in bulk and bulk[chosen][0] == "no_next":
+            self.no_next(bulk[chosen][1])
+        elif chosen in bulk and bulk[chosen][0] == "add_next":
+            on = bulk[chosen][1]; self._add_roll(on["line"], guess=self.next_guess(on))
         elif chosen in bulk:
             self._bulk(many, bulk[chosen])
         elif chosen is add:
@@ -3384,6 +3394,102 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if callable(getattr(self.ctx, "speed", None)):
             from .notices import notify
             notify(f"Playback speed {self.ctx.speed(step):.2f}x (the editor's speed too).", self)
+
+    # ---- v2.126: attacks that set off another one (follow_on: the books, the sheet and what was said) ----
+    def _leap_of(self, e, main, k0, hk, members, first_t, last):
+        """-> (the line that set off another attack or None, why)."""
+        from . import follow_on
+        sids, used = self._sids_of(main), main.get("used") or ""
+        dice = [d for y in members if y["type"] == "roll" and y["kind"] == "damage" and y.get("outcome") != "ignore" for d in (y.get("result") or {}).get("dice") or ()]
+        seg = next((s for s in self.segments if s.get("speaker_id") in sids and first_t <= float(s["start"]) <= last + 30 and matching_dice(s.get("text"))), None)
+        rules = follow_on.rules(used, main.get("summary"), self.spells, "" if used else self._said_before(sids, first_t) + " " + str((seg or {}).get("text") or ""))
+        lid = e.get("leap_eid") or self.overrides.get((k0, "leap_line"))
+        if lid:
+            return next((s for s in self.segments if s.get("_edit_id") == lid), None), "chosen by you" + (f": {follow_on.why(rules[0], dice)}" if rules else "")
+        # only known from the sheet: the damage dice must be that spell's too
+        rule = next((r for r in rules if r["by"] == "dice" and (r["sure"] or follow_on.slot_level(r, dice))), None)
+        if rule is None:
+            return None, ""
+        depth, up = 0, self.overrides.get((hk, "group_under"))
+        while up and up != "-" and depth < 10:   # it is itself the second target of one: how often was that already?
+            depth, up = depth + 1, self.overrides.get((up, "group_under"))
+        times = follow_on.most(rule, dice)
+        if depth and depth >= (times or 9):
+            return None, ""
+        if seg is not None and not used:
+            main["used_suggest"] = rule["name"]
+        return seg, "guessed. " + follow_on.why(rule, dice)
+
+    def _said_before(self, sids, t):
+        return " ".join(str(s.get("text") or "") for s in self.segments if s.get("speaker_id") in sids and t - 40 <= float(s["start"]) <= t + 5)
+
+    def follow_rules(self, used, who, seg=None, more=""):
+        """What an attack made with this, by this person, on this line can set off (follow_on.rules)."""
+        from . import follow_on
+        said = self._said_before({seg.get("speaker_id")}, float(seg["start"])) + " " + more if seg is not None and not used else ""
+        try:
+            sheet = self.ctx.sheet_for(who)[0] if who else None
+        except Exception:
+            sheet = None
+        return follow_on.rules(used, sheet, getattr(self, "spells", {}), said)
+
+    def next_attack(self, x):
+        """The attack an attack's folder set off, when it is not in that folder yet: {"rule", "leap", "main", "head", "row" or None, "line" or None}, else None.
+        row: an attack that was found; line: where it seems to be said when there is no row for it."""
+        from . import follow_on
+        main, head = self._folder_main(x)
+        leap = next((y for y in self.all_rows if head is not None and y.get("scene") == head["key"] and y.get("role") == "leap"), None)
+        if leap is None or self.overrides.get((main["key0"], "leap_next")) == "-":
+            return None
+        parent, t = self._grouped(self.all_rows)[1], leap["start"]
+        attack = lambda y: y["type"] == "roll" and y["kind"] == "roll" and not y["dm_attack"] and y["check"][0] in ("attack", "spell_attack") and y.get("outcome") not in ("ignore", "none", "reroll")
+        top = lambda y: y["scene"] if y.get("scene") else y["key"]
+        same = lambda y: (y.get("character") or y.get("player") or "") == (main.get("character") or main.get("player") or "")
+        others = sorted((y for y in self.all_rows if attack(y) and same(y) and top(y) != head["key"]), key=lambda y: y["start"])
+        if any(parent.get(top(y)) == head["key"] for y in others):
+            return None
+        rules = self._rules_of(main)
+        out = {"rule": rules[0]["name"] if rules else "", "leap": leap, "main": main, "head": head, "line": None,
+               "row": next((y for y in others if t <= y["start"] <= t + follow_on.WITHIN and not parent.get(top(y))), None)}
+        if out["row"] is None:
+            sids, taken = self._sids_of(main), {y.get("edit_id") for y in self.all_rows if y["type"] == "roll" and y.get("result")}
+            out["line"] = next((s for s in self.segments if s.get("speaker_id") in sids and leap["end"] - 0.1 <= float(s["start"]) <= t + follow_on.WITHIN and s.get("_edit_id") not in taken
+                                and any(r.get("kind") != "damage" and r.get("total") is not None for r in read_results(str(s.get("text") or "")))), None)
+        return out
+
+    def _rules_of(self, main):
+        from . import follow_on
+        used = main.get("used") or main.get("used_suggest") or ""
+        return follow_on.rules(used, main.get("summary"), self.spells, "" if used else self._said_before(self._sids_of(main), main["start"]))
+
+    def take_next(self, x):
+        """The attack it set off goes in its folder, made with the same spell or weapon. One Ctrl+Z takes it back. -> the folder's key"""
+        n = self.next_attack(x)
+        if n is None or n["row"] is None:
+            raise ValueError("Its next attack is not on the list any more.")
+        y = n["row"]; head = n["head"]["key"]
+        with self._one_step("an attack that set off another"), self._together():
+            self._set_choice(y.get("scene") or y["key"], "group_under", head)
+            for z in (n["main"], y):
+                if n["rule"] and not z.get("used"):
+                    self._set_choice(z["key0"], "used", n["rule"])
+        self._expanded.add(head); self._rebuild()
+        return head
+
+    def next_guess(self, n):
+        """What Add roll opens with for an attack that was set off and has no row yet."""
+        main, seg = n["main"], n["line"]
+        who = main.get("character") or main.get("player") or ""
+        read = next((r for r in read_results(str(seg.get("text") or "")) if r.get("kind") != "damage" and r.get("total") is not None), {})
+        name, _seg = target_from(self, seg, main)
+        return {k: v for k, v in {"check": check_label(main["check"]), "who": who, "used": main.get("used") or n["rule"], "total": read.get("total"), "target": name,
+                                  "lines": self._guess_lines(seg, check_label(main["check"]), None, n["rule"], who)}.items() if v}
+
+    def no_next(self, x):
+        """That attack is another one: not asked about again."""
+        with self._one_step("no next attack"):
+            self._set_choice(self._folder_main(x)[0]["key0"], "leap_next", "-")
+        self.overrides = self.ctx.overrides()
 
     # ---- v2.125: one roll that was said twice ----
     def twins(self, x):
@@ -3657,7 +3763,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                             attacks=self._attacks_before(anchor_t), custom_types=custom, existing=existing if fill is None else fill, preselect=pre,
                             fmt_time=self.fmt_time, who_of=self.ctx.who,
                             editor_line=self._editor_seg if hasattr(self.ctx, "editor_line") else None,
-                            lines_fn=self._lines_now, ac_for=self._ac_for, title=title)
+                            lines_fn=self._lines_now, ac_for=self._ac_for, title=title, goes_on=lambda used, who: bool(self.follow_rules(used, who, seg)))
 
         try:
             opened = dlg.values()   # v2.73: as the window opened, to tell what you set or changed
@@ -5838,7 +5944,7 @@ class AddRollDialog(QDialog):
 
     def __init__(self, people, line_text, time_text, parent=None, lines=None, anchor_id=None, targets=(), attacks=(),
                  custom_types=(), existing=None, preselect=None, fmt_time=None, who_of=None, editor_line=None,
-                 lines_fn=None, ac_for=None, title=None):
+                 lines_fn=None, ac_for=None, title=None, goes_on=None):
         super().__init__(parent)
         from PySide6.QtWidgets import QFormLayout, QLineEdit, QScrollArea, QToolButton
         from PySide6.QtGui import QIntValidator, QGuiApplication
@@ -5847,6 +5953,7 @@ class AddRollDialog(QDialog):
         self.fmt = fmt_time or (lambda t: f"{t:.0f}s")
         self.who_of = who_of or (lambda sid: sid)
         self.editor_line, self.lines_fn, self.ac_for = editor_line, lines_fn, ac_for
+        self.goes_on = goes_on or (lambda used, who: True)   # v2.126: can this attack set off another?
         self._anchor_t = float(self.lines[0]["start"]) if self.lines else 0.0
         a = dict(existing or {})
         pre = dict(a.get("lines") or {})
@@ -6078,6 +6185,8 @@ class AddRollDialog(QDialog):
         self.die.currentIndexChanged.connect(self._show_fields)
         self.die.activated.connect(lambda *_: setattr(self, "_die_touched", True))
         self.who.currentTextChanged.connect(self._guess_ac)
+        for changed in (self.who.currentTextChanged, self.used.textChanged):   # v2.126
+            changed.connect(self._show_fields)
         for name in ("damage", "damage2", "roll"):
             self.slot[name].currentIndexChanged.connect(self._guess_damage)
         self.slot["result"].currentIndexChanged.connect(self._found_from_result)   # v2.65: Found from the line
@@ -6323,6 +6432,8 @@ class AddRollDialog(QDialog):
         self.form.labelForField(self.number).setText({"damage": "Damage (total)", "healing": "Healed (amount)",
                                                       "passive": "Passive score", "loot": "Number (d100)"}.get(fam, "Number (total)"))
         for name, label in LABELS.get(fam, LABELS["check"]).items():
+            if name == "leap" and label is not None and not self.slot[name].currentData() and not self.goes_on(self.used.text().strip(), self.who.currentText().strip()):
+                label = None   # v2.126
             self._show_row(self.lines_form, self._slot_rows[name], label is not None)
             if label is not None:
                 self.lines_form.labelForField(self._slot_rows[name]).setText(label)
@@ -6429,7 +6540,18 @@ def _mix_up(x):
 
 
 NO_ROW = ("ac|", "award|", "fight|", "covered|", "possible|")   # v2.84: choices that are not about one row
-FIELD_NAMES = {"not_same": "Not the same roll as", "leap_line": "Set off another attack", "title": "Award's title", "contest": "Contest or game", "possible_dismissed": "Possible roll dismissed", "linked": "Linked to a later number", "group_under": "In the folder of", "covered": "No rolls here (stretch)","note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
+def target_from(window, seg, main):
+    """v2.126: (name, line) of who the next attack is aimed at, from the lines just before and after its number."""
+    from .context_clues import target_from_context
+    dm, sids, names = window._dm_sids(), window._sids_of(main), getattr(window, "_enemy_names", {})
+    for t in (float(seg["end"]) + 12, float(seg["start"])):   # "…and this one goes to the archer" often follows the number
+        name, line = target_from_context([s for s in window.segments if float(s["start"]) >= float(seg["start"]) - 20], t, names, sids, dm)
+        if name and name != (main.get("vs") or ""):
+            return name, line
+    return "", None
+
+
+FIELD_NAMES = {"not_same": "Not the same roll as", "leap_line": "Set off another attack", "leap_next": "The attack it set off", "title": "Award's title", "contest": "Contest or game", "possible_dismissed": "Possible roll dismissed", "linked": "Linked to a later number", "group_under": "In the folder of", "covered": "No rolls here (stretch)","note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
                "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
 EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 

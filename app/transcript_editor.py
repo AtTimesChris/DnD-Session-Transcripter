@@ -1638,6 +1638,10 @@ class TranscriptEditor(QDialog):
                 except Exception: pass
         if getattr(self,"_range_thread",None) is not None:
             # A QThread destroyed while running crashes the app (v2.29 lesson): wait for the range run.
+            if (self.listening or {}).get("state")=="on":   # v2.126: started from the phone: it has no window with Stop
+                self._range_worker.stop()
+                QMessageBox.information(self,"Listening again","The phone had asked to listen to a piece again. It is being stopped: close the editor again in a few seconds.")
+                return
             QMessageBox.information(self,"Re-transcribe range","A range is still being re-transcribed. Press Stop in its progress window, "
                                     "wait for it to finish, then close the editor.")
             return
@@ -3238,15 +3242,130 @@ class TranscriptEditor(QDialog):
         self._listen_to(title,ms.clips_for(found),ms.LISTEN,self._missed_finished)
 
     def _missed_finished(self,payload):
+        self._range_stop_ui()
+        heard=self._missed_heard(payload)
+        if heard: self._show_missed(heard)
+        else: self._notify("Whisper heard no new words in those stretches.")
+
+    def _missed_heard(self,payload):
+        """What was heard in the stretches with no line, kept with this version. -> the list"""
         from . import missed_speech as ms
         from .activity_log import result as log_result
-        self._range_stop_ui()
         data=json.loads(payload); found,current=self._missed_request; self._missed_request=None
         heard=ms.heard_lines(found,data.get("clips") or [],current)+[h for h in self._missed_kept() or [] if h.get("over")]
         self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(heard))
         log_result("Missed speech",f"{len(found)} stretches",f"{len(heard)} with words",f"{data.get('settings',{}).get('seconds')} s")
-        if heard: self._show_missed(heard)
-        else: self._notify("Whisper heard no new words in those stretches.")
+        return heard
+
+    listening=None
+
+    # ---- v2.126: the same listening without its windows and questions, for the phone page. Nothing is changed by it: what is heard is offered ----
+    def missed_stretches(self):
+        """The stretches with speech and no line that Missed speech listens to. None: Identify speakers has not run on this version."""
+        from . import missed_speech as ms
+        turns=self.name_db.diarization_turns(self.run["id"]) if hasattr(self.name_db,"diarization_turns") else []
+        if not turns: return None
+        current=self._read_rows()
+        return ms.not_heard_yet(ms.spans(turns,current),current)
+
+    def missed_left(self):
+        """What Missed speech heard before and still has no line. None: it has not listened yet."""
+        from . import missed_speech as ms
+        kept=self._missed_kept()
+        return None if kept is None else ms.still_missing(kept,self._read_rows())
+
+    def listen_quietly(self,what,start=0.0,end=0.0):
+        """what: "missed" (every stretch with no line) or "again" (start to end, several ways). How it goes is in self.listening. ValueError: why not."""
+        from . import missed_speech as ms, listen_again as la
+        from .config import load_config
+        from .campaign_settings import settings_for
+        from .range_transcribe import RangeTranscriptionWorker,ALTERNATIVES
+        why=self._voices_busy().replace(", so its voices cannot be compared","")
+        if why: raise ValueError(why[0].upper()+why[1:]+".")
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id); more={}
+        if what=="missed":
+            found=self.missed_stretches()
+            if found is None: raise ValueError("Missed words are looked for with the voices found by Identify speakers. Run that on the PC first.")
+            if not found: raise ValueError("Every stretch with speech has a line (stretches between Reviewed lines are left out).")
+            self._missed_request=(found,self._read_rows()); clips=ms.clips_for(found)
+            more=dict(options=ms.LISTEN,what="Listening to piece")
+        else:
+            start,end=la.stretch(start,end); clips=[(max(0.0,start-la.PAD),end+la.PAD)]; names=""
+            try: names=self.name_db.campaign_prompt_context(self.campaign_id)
+            except Exception: pass
+            more=dict(variants=ALTERNATIVES,names_prompt=names)
+        worker=RangeTranscriptionWorker(self.run["recording_id"],self.audio_path,cfg.get("recordings_dir","recordings"),clips[0][0],clips[-1][1],
+                                        cfg.get("whisper_model","large-v3"),cfg.get("whisper_device","cpu"),cfg.get("whisper_compute_type","int8"),
+                                        0 if what=="missed" else cfg.get("whisper_vad_threshold",0.4),5,what!="missed" and cfg.get("whisper_style_hint",True),
+                                        clips=clips,language=cfg.get("whisper_language","en"),**more)
+        self.listening={"what":what,"start":start,"end":end,"state":"on","text":"Preparing…","result":None}
+        thread=QThread(self); worker.moveToThread(thread)
+        worker.progress.connect(self._quiet_progress); worker.finished.connect(self._quiet_done); worker.failed.connect(self._quiet_failed)
+        thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
+        self._range_thread,self._range_worker=thread,worker
+        if self.logger: self.logger.info("Phone: listening | run=%s | %s | pieces=%d",self.run["id"],what,len(clips))
+        thread.start()
+
+    def _range_thread_on(self): return getattr(self,"_range_thread",None) is not None
+
+    def _quiet_progress(self,text):
+        if self.listening: self.listening["text"]=text
+
+    def _quiet_done(self,payload):
+        from . import listen_again as la
+        from .activity_log import result as log_result
+        self._range_stop_ui(); on=self.listening
+        try:
+            if on["what"]=="missed": on["result"]=len(self._missed_heard(payload)); self._update_tool_counts()
+            else:
+                turns=self.name_db.diarization_turns(self.run["id"]) if hasattr(self.name_db,"diarization_turns") else []
+                on["result"]=la.compare(json.loads(payload).get("versions") or [],self._read_rows(),on["start"],on["end"],turns)
+                log_result("Listened again",f"{on['end']-on['start']:.0f} s",f"{len(on['result']['lines'])} lines heard otherwise",f"{len(on['result']['new'])} with no line")
+            on["state"]="done"
+        except Exception as exc:
+            if self.logger: self.logger.exception("What was heard could not be read")
+            on.update(state="failed",text=f"What was heard could not be read: {exc}")
+
+    def _quiet_failed(self,message):
+        self._range_stop_ui(); stopped="Stopped." in str(message)
+        if self.logger and not stopped: self.logger.error("Listening for the phone failed | %s",message)
+        self.listening.update(state="stopped" if stopped else "failed",text="Stopped." if stopped else f"Whisper could not listen: {message}")
+
+    def add_heard(self,h,text,speaker):
+        """One stretch that was heard, as a line. -> its id, or None when the transcript has those words there already."""
+        text=" ".join(str(text or "").split())
+        new,_there=self._add_missed([dict(h,text=text,group=speaker,words=h.get("words") if text==h["text"] else [])],note=False)
+        return new[0]["_edit_id"] if new else None
+
+    def missed_judged(self,h,added):
+        """The stretch goes off the Missed speech list, and what sort of line you add is remembered (choice_memory), as in its window."""
+        from . import choice_memory as cm
+        kept=self._missed_kept() or []; left=[x for x in kept if not (abs(x["start"]-h["start"])<0.01 and x["text"]==h["text"])]
+        if len(left)==len(kept): return
+        self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left))
+        try: counts=json.loads(self.name_db.meta_get(cm.KEY) or "{}")
+        except Exception: counts={}
+        self.name_db.meta_set(cm.KEY,json.dumps(cm.learn(counts,[h] if added else [],[] if added else [h]))); self._update_tool_counts()
+
+    def ranges_to_hear(self):
+        """Suggested ranges as its window lists them, each with "checked"."""
+        from .range_suggest import suggest_ranges,GAP
+        from .session_list import GAPS_CHECKED_KEY,read_json
+        wav=self._processed_wav(); duration=self.player.duration()/1000.0 if self.player.duration()>0 else None
+        done={(round(float(x[0]),1),round(float(x[1]),1)) for x in read_json(self.name_db.meta_get(GAPS_CHECKED_KEY.format(self.run["id"])),[])}
+        return [dict(r,gap=GAP in r["reasons"],checked=(round(r["start"],1),round(r["end"],1)) in done)
+                for r in suggest_ranges(self._read_rows(),str(wav) if wav.is_file() else None,duration)]
+
+    def range_checked(self,start,end,on=True):
+        """The Checked tick of Suggested ranges."""
+        from .session_list import GAPS_CHECKED_KEY,GAP_PROGRESS_KEY,gap_counts,read_json
+        key=GAPS_CHECKED_KEY.format(self.run["id"]); at=(round(start,1),round(end,1)); ranges=self.ranges_to_hear()
+        rng=next((r for r in ranges if (round(r["start"],1),round(r["end"],1))==at),None)
+        kept=[x for x in read_json(self.name_db.meta_get(key),[]) if (round(float(x[0]),1),round(float(x[1]),1))!=at]
+        if on: kept.append([at[0],at[1],bool(rng and rng["gap"])])
+        checked,total=gap_counts(ranges,kept)
+        self.name_db.meta_set(key,json.dumps(kept)); self.name_db.meta_set(GAP_PROGRESS_KEY.format(self.run["id"]),json.dumps({"checked":checked,"total":total}))
+        self._main_window_refresh()
 
     def _show_missed(self,heard):
         from .review_windows import MissedSpeechDialog

@@ -80,6 +80,7 @@ class PhoneServer:
 
 class _Handler(BaseHTTPRequestHandler):
     owner, protocol_version, timeout, caller = None, "HTTP/1.1", 40, ""
+    _read = True   # is the body of this request read?
     server_version, sys_version = "SessionKeeper", ""
 
     def handle(self):
@@ -110,6 +111,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _stop(self, status, text):
         self.close_connection = True   # a body that was not read must not be taken for the next request
+        size = str(self.headers.get("Content-Length") or "0")
+        if not self._read and size.isdigit() and int(size) <= BIGGEST:
+            self._read = True; self.rfile.read(int(size))   # v2.126: closed with it unread, Windows drops the answer too and the phone only sees "cannot be reached"
         self._json(status, {"error": text})
 
     def _welcome(self):
@@ -182,6 +186,7 @@ class _Handler(BaseHTTPRequestHandler):
             sound.close()
 
     def do_POST(self):
+        self._read = False
         if not self._welcome():
             return
         origin = self.headers.get("Origin")
@@ -191,7 +196,7 @@ class _Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length") or 0)
             if not 0 <= size <= BIGGEST:
                 raise ValueError
-            args = json.loads(self.rfile.read(size) or b"{}")
+            self._read = True; args = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(args, dict):
                 raise ValueError
         except ValueError:

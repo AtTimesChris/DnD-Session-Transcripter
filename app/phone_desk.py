@@ -16,7 +16,7 @@ from .roll_walk import in_order, span
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
-READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins"}
+READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges"}
 
 
 class _Job:
@@ -35,7 +35,7 @@ class PhoneDesk(QObject):
         self._busy, self._finder, self._finder_run, self._choices = False, None, "", {}
         self._sent, self._has = {"n": 0, "run": "", "rows": {}, "order": [], "names": {}}, None   # the rolls as the phone has them (_all)
         self._cands = (None, [])
-        self._opened, self._sounds = set(), {}   # editors opened from the phone; run id -> prepared recording
+        self._opened, self._leaving, self._sounds = set(), set(), {}   # editors opened from the phone; run id -> prepared recording
         self._asked.connect(self._take, Qt.QueuedConnection)
         self._phones.connect(self._save_phones, Qt.QueuedConnection)
 
@@ -116,6 +116,8 @@ class PhoneDesk(QObject):
             finally:
                 w._opening_editor = False
             self._opened.add(run)
+        elif run in self._leaving:   # it was to be closed when it had stopped listening
+            self._leaving.discard(run); self._opened.add(run)
         wav = Path(w.config.get("recordings_dir", "recordings")) / "processed_audio" / f"{ed.run['recording_id']}.wav"
         self._sounds[run] = str(wav) if wav.is_file() else ""
         ed.from_phone = True   # until this request is answered: nothing is asked on the PC
@@ -165,8 +167,21 @@ class PhoneDesk(QObject):
             run = ed.run["id"]
             if run in self._opened and run != keep:
                 self._opened.discard(run)
+                if ed._range_thread_on():   # v2.126: still listening: stopped, and closed when that is over
+                    ed._range_worker.stop(); self._leaving.add(run); QTimer.singleShot(1000, self, lambda ed=ed, run=run: self._close_later(ed, run)); continue
                 if ed.isMinimized():
                     ed.close()
+
+    def _close_later(self, ed, run, tries=60):
+        if ed not in self.w._open_editors or run not in self._leaving:
+            self._leaving.discard(run); return   # closed already, or opened again from the phone
+        if ed._range_thread_on():
+            if tries:
+                QTimer.singleShot(1000, self, lambda: self._close_later(ed, run, tries - 1))
+        else:
+            self._leaving.discard(run)
+            if ed.isMinimized():
+                ed.close()
 
     def finish(self):
         self._drop_finder(); self._let_go()
@@ -246,7 +261,7 @@ class PhoneDesk(QObject):
                 if m["kind"] == "roll" and not m["dm_attack"]:
                     can["adv"] = {"now": m.get("adv") or "", "of": [[t, v] for t, v in ADV]}
                 if (m["kind"] in ("damage", "healing") or m["key"] == m["key0"] and m["check"][0] in ("attack", "spell_attack", "unknown", "damage")) and not m["dm_attack"]:
-                    can["used"] = {"now": m.get("used") or "", "of": self._used(d, m)}
+                    can["used"] = {"now": m.get("used") or "", "guess": "" if m.get("used") else m.get("used_suggest") or "", "of": self._used(d, m)}
             if m.get("side"):
                 can["target"] = {"now": m.get("vs") or "", "guess": "" if m.get("vs") else m.get("vs_suggest") or ""}
                 if m["side"] != "heal":
@@ -393,9 +408,34 @@ class PhoneDesk(QObject):
         from .roll_finder_dialog import read_as
         d = self._rolls(run); m = self._main(d, self._row(d, key))
         if m["type"] != "roll" or m.get("outcome") in ("ignore", "none"):
-            return {"rows": []}
-        return {"rows": [{"key": y["key"], "main": m["key"], "keep": d._fuller(m, y)[0]["key"], "time": d.fmt_time(y["start"])[:8], "here": d.fmt_time(m["start"])[:8], "a": float(y["start"]), "b": float(y["end"]),
+            return {"rows": [], "next": None}
+        return {"next": self._next(d, m), "rows": [{"key": y["key"], "main": m["key"], "keep": d._fuller(m, y)[0]["key"], "time": d.fmt_time(y["start"])[:8], "here": d.fmt_time(m["start"])[:8], "a": float(y["start"]), "b": float(y["end"]),
                           "what": f"{check_label(y['check'])}, {read_as(y['result'] or {}) or 'no number'}, {y.get('character') or y.get('player') or 'nobody'}", "said": (y["result"] or {}).get("text") or ""} for y in d.twins(m) if y["type"] == "roll"]}
+
+    def _next(self, d, m):
+        """The attack this one set off (matching dice of an orb that leaps), when it is not in its folder yet."""
+        from .roll_finder_dialog import read_as
+        n = d.next_attack(m)
+        if n is None:
+            return None
+        y, seg = n["row"], n["line"]
+        out = {"rule": n["rule"], "said": n["leap"].get("text") or "", "time": d.fmt_time(n["leap"]["start"])[:8], "folder": n["head"]["key"], "at": float(n["leap"]["start"]), "row": None, "line": None}
+        if y is not None:
+            out["row"] = {"time": d.fmt_time(y["start"])[:8], "read": read_as(y["result"] or {}) or "no number", "target": y.get("vs") or y.get("vs_suggest") or "", "said": (y["result"] or {}).get("text") or "", "a": float(y["start"]), "b": float(y["end"])}
+        elif seg is not None:
+            out["line"] = {"id": seg["_edit_id"], "time": d.fmt_time(seg["start"])[:8], "said": seg.get("text") or ""}
+        return out
+
+    def do_take_next(self, run, key, yes=True):
+        d = self._rolls(run); m = self._main(d, self._row(d, key))
+        if not yes:
+            d.no_next(m); self._keep(d)
+            return dict(self._all(d), at=key)
+        try:
+            at = d.take_next(m)
+        except ValueError as exc:
+            raise Refused(str(exc), reload=True) from None
+        return dict(self._all(d), at=at)
 
     def do_merge_rolls(self, run, key, other, keep=""):
         """One roll that was said twice. keep: the one that counts; without it the one with more in it."""
@@ -455,8 +495,8 @@ class PhoneDesk(QObject):
     NUMBERS = ("total", "damage", "ac", "dc", "extra_damage", "nat", "die", "dice")
     SLOTS = ("ask", "intent", "roll", "leap", "target", "result")
 
-    def _form(self, d, key, edit_id, candidate, fill=None):
-        """The window for a row (edit), a possible roll or a line (add), as the PC opens it."""
+    def _form(self, d, key, edit_id, candidate, fill=None, after=""):
+        """The window for a row (edit), a possible roll or a line (add), as the PC opens it. after: the attack that set this one off."""
         by_id = {s.get("_edit_id"): s for s in d.segments}
         if key:
             x = self._row(d, key); main, _head = d._folder_main(x); own = (main.get("event") or {}).get("added_key")
@@ -471,27 +511,37 @@ class PhoneDesk(QObject):
             seg, guess = d._possible_guess(c); ways = {"guess": guess}
         else:
             seg, ways = by_id.get(edit_id), {}
+            n = d.next_attack(self._main(d, self._row(d, after))) if after else None
+            if n and n["line"] is not None and n["line"]["_edit_id"] == edit_id:
+                ways = {"guess": d.next_guess(n)}
         if seg is None:
             raise Refused("That line is no longer in the transcript.", reload=True)
         f = d._roll_form(seg, fill=fill, **ways)
         f["dlg"].deleteLater()
         return dict(f, seg=seg, own=ways.get("key"), editing_found="edit_row" in ways)
 
-    def do_form(self, run, key="", edit_id="", candidate=""):
+    def do_form(self, run, key="", edit_id="", candidate="", after=""):
         """What the window opens with, and what each kind of roll has fields and lines for."""
         from .manual_roll import LABELS, family, manual_check, type_names
-        d = self._rolls(run); f = self._form(d, key, edit_id, candidate); dlg = f["dlg"]
+        d = self._rolls(run); f = self._form(d, key, edit_id, candidate, after=after); dlg = f["dlg"]
         a = dict(f["opened"] or f["existing"]); editing = bool(f["own"] or f["editing_found"])
         if not editing and len(a.get("lines") or {}) < 2:
-            a["lines"] = dict(d._guess_lines(f["seg"], a.get("check")), **(a.get("lines") or {}))
+            a["lines"] = dict(d._guess_lines(f["seg"], a.get("check"), None, a.get("used") or "", a.get("who") or ""), **(a.get("lines") or {}))
         kinds = type_names(f["custom"])
         if a.get("check") and a["check"] not in kinds:
             kinds.insert(0, a["check"])
         families = {k: family(manual_check(k)) for k in kinds}
         self._keep(d)
-        return dict(self._names(d), a=a, kinds=kinds, families=families, labels={fam: {k: v for k, v in LABELS.get(fam, LABELS["check"]).items() if v} for fam in set(families.values())},
+        return dict(self._names(d), a=a, goes_on=self._goes_on(d, f["seg"]), kinds=kinds, families=families, labels={fam: {k: v for k, v in LABELS.get(fam, LABELS["check"]).items() if v} for fam in set(families.values())},
                     said=f["seg"].get("text") or "", at=float(f["seg"]["start"]), end=float(f["seg"]["end"]), edit_id=f["seg"]["_edit_id"], editing=editing, own=f["own"] or "", used=self._used_lines(d, f),
                     attacks=[[dlg.link.itemText(i), dlg.link.itemData(i)] for i in range(1, dlg.link.count())], more=[n for n, k in (("re-rolls", "rerolls"), ("the other side's rolls", "against")) if a.get(k)])
+
+    @staticmethod
+    def _goes_on(d, seg):
+        """What can set off another attack, so the phone offers that line only then: every name, who has which, and what was said around the line."""
+        from .follow_on import known
+        by = {who: [r["name"] for r in d.follow_rules("", who)] for who in d.ctx.people()}
+        return {"names": sorted({v["name"] for v in known(d.spells).values()} | {n for v in by.values() for n in v}), "by": {k: v for k, v in by.items() if v}, "said": [r["name"] for r in d.follow_rules("", "", seg)]}
 
     @staticmethod
     def _used_lines(d, f):
@@ -514,12 +564,12 @@ class PhoneDesk(QObject):
             out.setdefault(x["edit_id"], f"{d.fmt_time(h['start'])[:8]} {name}, {h.get('who') or h.get('character') or h.get('player') or h.get('target') or ''}".rstrip(", "))
         return out
 
-    def do_guess(self, run, edit_id, kind):
+    def do_guess(self, run, edit_id, kind, used="", who=""):
         """The parts the lines around this one seem to have, for this kind of roll."""
         d = self._rolls(run); seg = next((s for s in d.segments if s.get("_edit_id") == edit_id), None)
         if seg is None:
             raise Refused("That line is no longer in the transcript.", reload=True)
-        return {"lines": d._guess_lines(seg, str(kind or "")[:60])}
+        return {"lines": d._guess_lines(seg, str(kind or "")[:60], None, str(used or "")[:100], str(who or "")[:100])}
 
     def _filled(self, d, before, a):
         """The fields from the phone over what the window opened with; a field left empty is cleared."""
@@ -733,6 +783,94 @@ class PhoneDesk(QObject):
         ed = self._editor(run); row = self._still(ed, id, before, was)
         ed._undo_capture(); ed._remove_row(row); ed._undo_capture()
         return {"line": None}
+
+    # ---- v2.126: words that are missing: Whisper listens again on the PC, and what it hears is offered ----
+    def do_listen(self, run, what, start=0, end=0):
+        """Starts it. what: "missed" (every stretch with speech and no line) or "again" (this stretch, several ways)."""
+        ed = self._editor(run)
+        if what not in ("missed", "again"):
+            raise Refused("That could not be read.", 400)
+        try:
+            ed.listen_quietly(what, float(start), float(end))
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        return self.do_listening(run)
+
+    def do_listening(self, run):
+        """How far it is, and what was heard when it is done."""
+        ed = self._editor(run); on = ed.listening
+        if not on:
+            return {"state": "none"}
+        out = {k: on[k] for k in ("what", "start", "end", "state", "text")}
+        if on["state"] == "done" and on["what"] == "again":
+            from .transcript_editor import fmt_time
+            ed_time = lambda t: fmt_time(t)[:8]
+            by_id = {s["_edit_id"]: s for s in ed._rows_shared()}
+            out.update(lines=[dict(self._line(ed, by_id[x["id"]]), now=x["now"]) for x in on["result"]["lines"] if x["id"] in by_id], new=[self._heard(ed, h) for h in on["result"]["new"] if not self._written(ed, h)], pieces=[dict(p, time=ed_time(p["start"])) for p in on["result"]["pieces"]])
+        elif on["state"] == "done":
+            out["heard"] = on["result"]
+        return out
+
+    def do_stop_listening(self, run):
+        ed = self._editor(run)
+        if (ed.listening or {}).get("state") == "on" and ed._range_worker is not None:
+            ed._range_worker.stop()
+        return self.do_listening(run)
+
+    @staticmethod
+    def _written(ed, h):
+        from .missed_speech import repeats
+        return repeats(h, [s for s in ed._rows_shared() if s["start"] < h["end"] and s["end"] > h["start"]])
+
+    @staticmethod
+    def _heard(ed, h):
+        from .transcript_editor import fmt_time
+        who = h.get("group") or ""
+        return {"time": fmt_time(h["start"])[:8], "a": float(h["start"]), "b": float(h["end"]), "text": h["text"], "speaker": who if who in ed._speaker_ids() else "", "who": ed._who(who) if who in ed._speaker_ids() else "", "over": bool(h.get("over")), "little": bool(h.get("little")), "rough": bool(h.get("rough"))}
+
+    def do_missed(self, run):
+        """Missed speech: what was heard where there is no line, or how much there is to listen to."""
+        from .missed_speech import SECONDS_PER_PIECE
+        ed = self._editor(run); left = ed.missed_left(); found = None if left else ed.missed_stretches()
+        return {"rows": [self._heard(ed, h) for h in left or []], "listened": left is not None, "stretches": None if found is None else len(found), "minutes": max(1, round(len(found or []) * SECONDS_PER_PIECE / 60)), "speakers": self._speakers(ed)}
+
+    def _find_heard(self, ed, a, text):
+        """The stretch as the program heard it, by its place and words."""
+        lists = [ed.missed_left() or [], ((ed.listening or {}).get("result") or {}).get("new", []) if (ed.listening or {}).get("what") == "again" and (ed.listening or {}).get("state") == "done" else []]
+        h = next((h for part in lists for h in part if abs(float(h["start"]) - float(a)) < 0.01 and h["text"] == text), None)
+        if h is None:
+            raise Refused("That one is no longer on the list.", reload=True)
+        return h
+
+    def do_add_heard(self, run, a, was, text, speaker=""):
+        """Words that were heard, as a line at their place. Not ticked Reviewed."""
+        ed = self._editor(run); h = self._find_heard(ed, a, was); text = " ".join(str(text or "").split())
+        if not text or "|" in text or "{" in text:
+            raise Refused("Type the words of one person.")
+        if speaker and speaker not in ed._speaker_ids():
+            raise Refused("That speaker is not in this session.")
+        new = ed.add_heard(h, text, speaker)
+        if new is None:
+            raise Refused("The transcript has those words there already.", reload=True)
+        ed.missed_judged(h, True)
+        return self._lines_after(ed, new)
+
+    def do_not_needed(self, run, a, was):
+        ed = self._editor(run); h = self._find_heard(ed, a, was); ed.missed_judged(h, False)
+        again = (ed.listening or {}).get("result")
+        if isinstance(again, dict):
+            again["new"] = [x for x in again["new"] if x is not h]
+        return self.do_missed(run)
+
+    def do_ranges(self, run):
+        """Suggested ranges: gaps with sound, repeated text, low confidence, long lines with few words."""
+        from .transcript_editor import fmt_time
+        ed = self._editor(run)
+        return {"rows": [{"a": r["start"], "b": r["end"], "time": fmt_time(r["start"])[:8], "why": ", ".join(r["reasons"]), "detail": "; ".join(r["details"]), "text": r["text"], "checked": r["checked"]} for r in ed.ranges_to_hear()]}
+
+    def do_range_checked(self, run, a, b, on=True):
+        ed = self._editor(run); ed.range_checked(float(a), float(b), bool(on))
+        return self.do_ranges(run)
 
     def do_undo_text(self, run):
         ed = self._editor(run)

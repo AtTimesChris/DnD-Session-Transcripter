@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.125
+# Local SessionKeeper — v2.126
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,13 +14,16 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.125 (current)
+## v2.126 (current)
 
-- **One roll said twice: merge it** (phone and PC). A roll that may be there twice asks: hear it, merge, or “two rolls”. One counts and also gets what only the other had; the other stays in its folder as said again. Undo takes it back. On the phone also Merge with…,
-  for any two rolls; on the PC: right-click the roll, or two selected rows. The same number said by two people within 3 seconds is pointed out too.
-- **Matching dice set off another attack:** an attack has a new part for the line that says so (“two threes”), and a Chromatic Orb attack finds it by itself (Player's Handbook 2024: two or more of its d8s the same, and the orb leaps to another target).
-- **“We got two threes”** is no longer read as a 2. Eleven sessions compared: that one wrong damage of 2 is gone, nothing else changed; the score is the same. The Campaign summary offers to work the figures out again.
-- **When a line is said (phone):** open a line, When it is said: begin and end by 0.1 or 0.5 seconds, or Now while you listen. The line moves to its place. A line you add opens there.
+- **Phone, words that are missing:** Text → the list at the top has two new entries. *Missing: heard, but no line* is Missed speech: the PC listens to every stretch with speech and no line, and you add, correct or drop what it heard. *Missing: gaps and doubtful parts*
+  is Suggested ranges. On any line or roll, **Let the PC listen again** has Whisper listen to that place in four ways: words with no line yet, and other words for the lines there. Nothing is put in by itself, and you can leave it running.
+- **Only attacks that can set off another one offer it.** Read from the imported books, what the attack was made with, the character's sheet and the words around it: Chromatic Orb (2024) and weapons with Cleave. With no spell filled in, matching dice and that spell's own damage dice
+  (4d8 of a 3d8 spell: level 2, up to two leaps) are enough to suggest it.
+- **The next attack is looked for:** matching dice show a question with the next attack of the same person: Yes puts it in the same folder with the same spell. When it has no row yet, Add it opens filled in: kind, who, spell, number, target and damage line. On the PC: right-click the attack.
+- **Table and Stats on the phone:** the headings stay in view while you scroll, as the first column did.
+- **Killed is suggested** from “describe how you …” and “how do you want to do this”. Only a suggestion, counted when you choose it. Eleven sessions compared: no figure changed.
+- Fixed: two attacks with the same number, one put in the other's folder, lost its own folder. A refused request from a phone could look as if the PC could not be reached.
 
 ## v2.124
 

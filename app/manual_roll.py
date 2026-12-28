@@ -404,7 +404,7 @@ def damage_said(text):
 # v2.63.1: the window's line names for each kind of roll (None: not shown for it)
 LABELS = {
     "attack": {"ask": "Asked for on", "intent": "What they try (said on)", "roll": "To-hit said on", "damage": "Damage said on",
-               "damage2": "More damage on", "target": "Target named on", "leap": "Set off another attack (matching dice…)", "result": "What came of it"},
+               "damage2": "More damage on", "target": "Target named on", "leap": "Set off another attack (the orb leaps, a cleave)", "result": "What came of it"},
     "dm_attack": {"ask": "Attack said on", "intent": None, "roll": "Number said on", "damage": "Damage said on",
                   "damage2": "More damage on", "target": "Attacker named on", "leap": None, "result": "What came of it"},
     "damage": {"ask": None, "intent": None, "roll": "Damage said on", "damage": None, "damage2": None, "target": None,

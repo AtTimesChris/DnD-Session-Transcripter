@@ -13,6 +13,8 @@ Only reads; the book text never leaves the computer. A book without the spell de
 import hashlib
 import re
 
+from .follow_on import leaps
+
 # v2.49: also the 2014 way of writing it ("*3rd-level evocation*", "*evocation cantrip*")
 _HEAD = re.compile(r"(?m)^#{2,6}\s+(?P<name>[^\n#]{2,60}?)\s*\n+\s*\*(?P<kind>(?i:Level\s+(?P<lvl>[1-9])\s+[A-Za-z]+|"
                    r"(?P<lvl2>[1-9])(?:st|nd|rd|th)-level\s+[A-Za-z]+|[A-Za-z]+\s+Cantrip))[^*\n]*\*")
@@ -51,6 +53,7 @@ def parse_spells(text):
                                 "dice": (int(d.group("c")), int(d.group("s"))) if d else None,
                                 "type": (d.group("type") or "").capitalize() if d else "",
                                 "higher": (int(h.group("c")), int(h.group("s"))) if h and int(h.group("lvl")) == level else None,
+                                "leaps": leaps(body),   # v2.126
                                 "cantrip_steps": tuple(int(steps.group(k) or steps.group(k + "2")) for k in "abc") if steps else None}
     if len(_CACHE) > 60:
         _CACHE.clear()

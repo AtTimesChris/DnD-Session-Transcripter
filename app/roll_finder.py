@@ -2300,7 +2300,8 @@ STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hi
 EFFECTS = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 _KILLED = re.compile(r"\b(?:that|this|it|which) (?:kills|killed)\b|\bkills? (?:it|him|her|them|the \w+)\b|\byou kill(?:ed)?\b"
                      r"|\b(?:it|he|she|they) dies\b|\b(?:it|he|she|they)(?:'s| is| are|'re) dead\b|\bdead on the floor\b"
-                     r"|\bdrops? (?:dead|to the (?:ground|floor))\b|\bfalls? (?:dead|down dead)\b|\bhis head off\b", re.I)
+                     r"|\bdrops? (?:dead|to the (?:ground|floor))\b|\bfalls? (?:dead|down dead)\b|\bhis head off\b"
+                     r"|\b(?:describe|tell me) how you (?:kill|decapitate|finish|end|slay|behead|dispatch|take (?:it|him|her|them|this one|that one) (?:out|down))\b|\bhow do(?:es)? (?:you|\w+) want to do this\b", re.I)   # v2.126
 _DOWN = re.compile(r"\byou(?:'re| are)? (?:go(?:ing)? )?down\b|\bunconscious\b|\b(?:zero|0) (?:hit points|hp)\b|\bdeath sav"
                    r"|\bknocked out\b|\bdropped to (?:zero|0)\b", re.I)
 _DIED = re.compile(r"\byou die\b|\byou(?:'re| are) dead\b|\bthird (?:failed )?death save\b"

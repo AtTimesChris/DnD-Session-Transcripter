@@ -157,7 +157,7 @@ def explain_damage(results, info=None, context=""):
 
 
 _KILL = re.compile(r"\b(?:(?:he|she|it|they)(?:'s| is| are|'re)\s+(?:down|dead|out)|drops?|dropped|dies|died|is dead|killed?|"
-                   r"falls? (?:down|over|unconscious)|goes down|went down|crumples?|collapses?)\b", re.I)
+                   r"falls? (?:down|over|unconscious)|goes down|went down|crumples?|collapses?|decapitate|how do you want to do this)\b", re.I)
 _HIT = re.compile(r"\b(?:that'?ll|that will|it'?ll|will|that|it|does|definitely)\s+hits?\b|\bthat'?s a hit\b|\bhits\b", re.I)
 _MISS = re.compile(r"\bmiss(?:es|ed)?\b|\b(?:doesn'?t|does not|won'?t|didn'?t) hit\b|\bblock(?:s|ed)?\b|\bdeflect", re.I)
 

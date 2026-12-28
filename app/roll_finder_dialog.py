@@ -187,6 +187,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         super().__init__(parent)
         from PySide6.QtGui import QKeySequence, QShortcut
         self.ctx, self.fmt_time = ctx, fmt_time
+        self.for_phone = bool(getattr(ctx, "for_phone", False))   # v2.124: never shown: its table is not filled (half a second for every choice)
         self._remember_sheets()
         self.play = ctx.play
         self._init_playback(ctx.pause)
@@ -2077,6 +2078,10 @@ class RollFinderDialog(QDialog, _RowPlayback):
         keep_scroll = self.table.verticalScrollBar().value()   # v2.72: where the list was scrolled to
         playing = self.shown[self._playing_row]["key"] if 0 <= self._playing_row < len(getattr(self, "shown", [])) else None
         self.shown = rows
+        if self.for_phone:
+            self._fill_people, self._fill_choices, self._built = self._who_names(), [label for label, _c in check_choices() + DM_CHOICES], set(range(len(rows)))
+            self._show_progress()
+            return
         self._playing_row = next((i for i, x in enumerate(rows) if x["key"] == playing), -1)   # v2.121: Space pauses it still after a choice
         self.table.blockSignals(True)
         self.table.setRowCount(len(rows))
@@ -2497,19 +2502,29 @@ class RollFinderDialog(QDialog, _RowPlayback):
             under = x.get("fold_under")
             if under and under in shown and (x["key"] not in parent or parent[x["key"]] == x.get("scene")) and under != x["key"]:
                 parent[x["key"]] = under
-        # v2.65: rows you grouped (or took out of a folder) yourself
+        # v2.65: rows you grouped (or took out of a folder) yourself. v2.124: a whole folder put in another one stays a folder in it (the second
+        # target of a spell that leaps on)
+        nested, heads = set(), {x["key"] for x in rows if x.get("role") == "check"}
         for x in rows:
             mine = getattr(self, "overrides", {}).get((x["key"], "group_under"))
             if mine == "-":
                 parent.pop(x["key"], None)
             elif mine and mine in shown and mine != x["key"]:
                 parent[x["key"]] = mine
+                if x["key"] in heads:
+                    nested.add(x["key"])
         for k in [k for k, p in parent.items() if parent.get(p) == k]:   # never two rows under each other
             parent.pop(k, None)
+        for k in list(parent):   # nor three in a ring: they would all be gone from the list
+            seen, p = {k}, parent.get(k)
+            while p in parent and p not in seen:
+                seen.add(p); p = parent[p]
+            if p == k:
+                parent.pop(k)
         # v2.53: one level only: a row under a damage roll that is itself under an attack goes under the attack
         for k in list(parent):
             seen = {k}
-            while parent[k] in parent and parent[k] not in seen:
+            while parent[k] in parent and parent[k] not in seen and parent[k] not in nested:
                 seen.add(parent[k]); parent[k] = parent[parent[k]]
         # v2.78: a check folder of a shared ask goes inside that ask's folder (the one place a folder is in a folder)
         for x in rows:
@@ -2938,7 +2953,46 @@ class RollFinderDialog(QDialog, _RowPlayback):
             from .unsaid_healing import note_for
             guess.update(estimated=True, target=guess.get("who", ""), used=cand.get("item", ""),
                          note=note_for(cand, lambda t: self.fmt_time(float(t))[:8]))
+        if not guess.get("lines"):   # v2.124
+            asked = next((s for s in self.segments if cand.get("trigger_text") and s.get("text") == cand["trigger_text"] and abs(float(s["start"]) - float(cand.get("trigger_start") or 0)) < 0.2), None)
+            guess["lines"] = self._guess_lines(seg, guess.get("check"), asked)
         return seg, guess
+
+    def _guess_lines(self, seg, kind, asked=None):
+        """v2.124: {part: line id} for a roll said on this line, read from the lines around it as the finder reads them for its own rolls: who asked, what it
+        was for, the damage and what came of it. Shown to be checked in Add roll, never saved by itself."""
+        from .context_clues import attack_result_lines
+        from .manual_roll import LABELS, damage_said, family, manual_check
+        fam = family(manual_check(kind)) if kind else "check"
+        parts, dm, said = LABELS.get(fam, LABELS["check"]), self._dm_sids(), seg.get("speaker_id", "")
+        out, a, b = {"roll": seg["_edit_id"]}, float(seg["start"]), float(seg["end"])
+        near = [s for s in self.segments if a - 30 <= float(s["start"]) <= b + 30 and s is not seg]
+        if parts.get("ask"):
+            if asked is None:
+                asked = next((s for s in reversed(near) if s.get("speaker_id") in dm and float(s["start"]) < a and re.search(r"\b(?:roll|make|give) (?:me |us )?(?:an? |your |for )", str(s.get("text") or ""), re.I)), None)
+            if asked is not None and asked.get("speaker_id") in dm and asked is not seg:
+                out["ask"] = asked["_edit_id"]
+        if parts.get("intent") and said and said not in dm:
+            line = intent_line(self.segments, [said], float(asked["start"]) if "ask" in out else a)
+            if line is not None:
+                out["intent"] = line["_edit_id"]
+        last = b
+        if parts.get("damage") and fam in ("attack", "dm_attack"):
+            hurt = next((s for s in near if float(s["start"]) >= b - 0.05 and s.get("speaker_id") == said and re.search(r"\bdamage\b", str(s.get("text") or ""), re.I) and damage_said(s.get("text")) is not None), None)
+            if hurt is not None:
+                out["damage"] = [hurt["_edit_id"]]; last = float(hurt["end"])
+        if parts.get("result") and fam != "initiative":
+            _word, lines = (attack_result_lines if fam in ("attack", "dm_attack", "damage") else result_lines)(self.segments, dm, last)
+            if lines:
+                out["result"] = lines[0]["_edit_id"]
+        used = set()
+        for k in ("roll", "damage", "ask", "result", "intent"):   # one line, one part
+            v = out.get(k)
+            if v is not None and (v[0] if isinstance(v, list) else v) in used:
+                out.pop(k)
+            elif v is not None:
+                used.add(v[0] if isinstance(v, list) else v)
+        return out
 
     def _dismiss_possible(self, cand):
         self._set_choice(cand["key"], "possible_dismissed", "1")
@@ -3366,7 +3420,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if i is not None:
             self.table.setCurrentCell(i, C_TIME)
             self.table.scrollToItem(self.table.item(i, C_TIME), QAbstractItemView.PositionAtCenter)
-        if not getattr(self, "for_phone", False):   # v2.122: worked on from the phone page: it is not shown here
+        if not self.for_phone:   # v2.122: worked on from the phone page: it is not shown here
             self.showNormal(); self.raise_(); self.activateWindow()
 
     def _found_row_at(self, eid):
@@ -3834,7 +3888,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             self._expanded.add(x["key"])
             return [x]
         if x.get("role") == "check" and not x.get("attack"):
-            people = [y for y in kids if y.get("role") == "person"]
+            people = [y for y in kids if y.get("role") in ("person", "check")]   # v2.124: a folder in it is a roll of its own
             if people:   # v2.121: their numbers were left without a tick, out of sight in the folder of each
                 self._expanded.add(x["key"])
                 own = [y for y in kids if y not in people]
@@ -3845,7 +3899,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if x.get("role") == "check":
             # v2.61: an attack's folder: its lines, the roll, its damage and damage taken are ticked with it; any other
             # number in it (someone else's, a second number from the DM) is not: the folder is opened so it shows
-            ok = [y for y in kids if y["type"] in ("line", "taken") and y.get("role") != "person" or y["key"] == x.get("main_key")
+            ok = [y for y in kids if y["type"] in ("line", "taken") and y.get("role") not in ("person", "check") or y["key"] == x.get("main_key")
                   or y.get("kind") == "damage" or y.get("repeat") or y.get("reroll")]
             if any(y not in ok and not y.get("checked") for y in kids):
                 self._expanded.add(x["key"])

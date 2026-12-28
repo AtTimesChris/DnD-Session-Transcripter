@@ -320,6 +320,52 @@ def test_a_choice_made_on_the_pc_between_two_taps_is_seen(phone):
     phone.db.set_roll_override(phone.run, key, "outcome", "fail"); assert roll(phone.call("rolls"), lambda r: r["key"] == key)["can"]["outcome"]["now"] == "fail"
 
 
+def test_only_what_changed_is_sent(phone):
+    d = phone.call("rolls"); have = {r["key"]: r for r in d["rows"]}; key = roll(d, lambda r: r["type"] == "roll" and r["title"].startswith("Stealth"))["key"]
+    c = phone.call("set", key=key, field="outcome", value="fail", has=d["n"]); assert "rows" not in c and "order" not in c and key in {r["key"] for r in c["changed"]} and len(c["changed"]) < len(have)
+    have.update({r["key"]: r for r in c["changed"]}); full = phone.call("rolls")["rows"]; assert [have[r["key"]] for r in full] == full
+    assert "rows" in phone.call("rolls", has=d["n"])   # an answer that got lost: everything again
+
+
+def test_a_whole_attack_inside_another_stays_a_folder(phone):
+    one = phone.call("save", edit_id="e10", a={"check": "Spell attack", "who": "Tov", "outcome": "pass", "target": "Crow", "damage": 5}, how="add")["at"]
+    d = phone.call("save", edit_id="e11", a={"check": "Spell attack", "who": "Tov", "total": 15, "outcome": "pass", "target": "Hare", "damage": 9}, under=one); two = d["at"]; by = {r["key"]: r for r in d["rows"]}
+    assert by[two]["parent"] == one and by[two]["depth"] == 1 and [r for r in d["rows"] if r["parent"] == two and r["depth"] == 2] and "Hare" in by[two]["title"] and "Crow" in by[one]["title"]
+    figures = phone.call("stats")["numbers"]["Tov"]; assert figures["damage_dealt"] >= 14
+    phone.call("folder", want=409, key=one, under=two)                                          # not in itself
+    d = phone.call("folder", key=two); assert {r["key"]: r for r in d["rows"]}[two]["parent"] == "" and phone.call("stats")["numbers"]["Tov"] == figures
+
+
+def test_a_folder_inside_an_attack_is_ticked_by_itself(phone):
+    d = phone.call("rolls"); goblin, wolf = (roll(d, lambda r, n=n: not r["parent"] and r["kids"] and n in r["title"])["key"] for n in ("DM attack", "Stealth"))
+    d = phone.call("folder", key=wolf, under=goblin); by = {r["key"]: r for r in d["rows"]}; assert by[wolf]["parent"] == goblin and by[wolf]["kids"]
+    by = {r["key"]: r for r in phone.call("tick", key=goblin)["rows"]}; assert by[goblin]["checked"] and not by[wolf]["checked"] and by[goblin]["left"]
+    by = {r["key"]: r for r in phone.call("tick", key=wolf)["rows"]}; assert by[wolf]["checked"] and not by[goblin]["left"]
+
+
+def test_the_lines_of_a_roll_are_guessed_and_other_rolls_lines_named(phone):
+    f = phone.call("form", edit_id="e5"); assert not f["editing"]
+    g = phone.call("guess", edit_id="e5", kind="Attack roll")["lines"]; assert g["roll"] == "e5" and g["damage"] == ["e7"]
+    g = phone.call("guess", edit_id="e9", kind="Saving throw")["lines"]; assert g["ask"] == "e8" and "damage" not in g or g["ask"] == "e8"
+    assert "Stealth" in f["used"]["e1"] and phone.db.roll_overrides(phone.run) == {}                 # only offered
+
+
+def test_the_table_and_the_stats(phone):
+    rows = phone.call("table")["rows"]; s = phone.call("stats"); assert [r["at"] for r in rows] == sorted(r["at"] for r in rows)
+    from app.roll_finder import session_stats
+    want = session_stats(phone.page.desk._finder.log_rows()); assert s["numbers"] == {w: {k: n for k, n in v.items() if n} for w, v in want.items()}
+    keys = {r["key"] for r in rows}; assert all(set(v) <= keys for v in s["behind"].values()) and s["ticked"][1]
+    k = next(r["key"] for r in rows if r["counts"] and r["check"].startswith("Stealth")); phone.call("mark", key=k, value="ignore", reason="a joke")
+    r = next(r for r in phone.call("table")["rows"] if r["key"] == k); assert not r["counts"] and "a joke" in r["why"]
+
+
+def test_what_may_be_one_roll_twice():
+    from app.roll_table import table
+    row = lambda key, t, who="Mira", n=12, kind="roll", **m: {"key": key, "start": t, "character": who, "kind": kind, "check": "Attack roll", "check_kind": "attack", "total": n, "outcome": "pass", **m}
+    out = {x["key"]: x for x in table([row("a", 10), row("b", 40), row("c", 500), row("d", 45, "Tov"), row("e", 50, n=13), row("f", 60, kind="ignored")])}
+    assert out["a"]["same"] == ["b"] and out["b"]["same"] == ["a"] and not any(out[k]["same"] for k in "cdef") and not out["f"]["counts"] and out["f"]["why"] == "ignored"
+
+
 # ---- the text ----
 def line(ph, id): return next(r for r in ph.call("lines")["rows"] if r["id"] == id)
 

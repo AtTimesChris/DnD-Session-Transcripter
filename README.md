@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.123
+# Local SessionKeeper — v2.124
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,16 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.123 (current)
+## v2.124 (current)
+
+- **Phone, Table:** every roll of the session in one table: number, who, result, whether it counts and if not why, and ⚑ rows that may be the same roll twice. Tap a row to hear or change it; Back returns to the table.
+- **Phone, Stats:** the Session summary's numbers per person; tap a number to see its rolls. Damage to whom, kills and falls.
+- **A whole attack inside another one** (phone and PC): the second target of a spell that leaps on keeps its own folder. On the phone: Folder… → Put this whole folder inside, or Add a roll inside this one…. What counts stays the same (11 sessions compared).
+- **Lines of a roll:** Possible rolls and Add a roll open with a guess of who asked, what it was for, the damage and what came of it, marked as a guess. Lines of other rolls say so, and the list of parts shows the line each part has now.
+- **Fixed on the phone:** Back in Missed? went to the next one. Clearing a search, or going back from a line, went to the start: you now stay at the line you chose, and it is marked. ‹ goes to the roll before. The phone's own back swipe does the same as Back.
+- **Quicker phone page:** choosing who or what kind 0.8 → 0.3 s, undo 1.3 → 0.4 s, saving a roll 3.3 → 1.2 s (measured on the PC, a session of 2 h 44); after a tick only the changed rows are sent.
+
+## v2.123
 
 - **The phone page for one device, without a code:** File → Work from your phone… → Who may use it. That device is known by its Tailscale key; every other one is refused.
 - **Its icon** on the Home Screen is the program's d20 (add the page to the Home Screen again to get it).

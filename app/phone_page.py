@@ -23,13 +23,13 @@ textarea{min-height:110px;resize:vertical}
 header{padding:calc(6px + env(safe-area-inset-top)) 10px 6px;background:var(--card);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
 header h1{font-size:17px;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 nav{display:flex;background:var(--card);border-bottom:1px solid var(--line)}
-nav button{flex:1;border:0;border-radius:0;border-bottom:3px solid transparent;background:none;padding:6px 4px}
+nav button{flex:1 1 auto;font-size:15px;border:0;border-radius:0;border-bottom:3px solid transparent;background:none;padding:6px 4px}
 nav button[aria-current=true]{border-color:var(--act);font-weight:600}
 main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px;position:relative}
 main>div{max-width:760px;margin:0 auto}
 footer{background:var(--card);border-top:1px solid var(--line);padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
 footer .bar{display:flex;gap:8px;max-width:760px;margin:0 auto;align-items:center}footer .bar+.bar{margin-top:8px}
-footer .bar button{flex:1;padding:8px 4px;font-size:15px}footer .bar .wide{flex:2}
+footer .bar button{flex:1;padding:8px 4px;font-size:15px}footer .bar .wide{flex:2}footer .bar .prev{flex:.5}
 .item{display:flex;gap:8px;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 6px;padding:0;align-items:stretch}
 .item .open{flex:1;min-width:0;border:0;background:none;text-align:left;padding:9px 10px}
 .item .side{border:0;background:none;min-width:46px;padding:0 10px;color:var(--dim)}
@@ -43,7 +43,11 @@ footer .bar button{flex:1;padding:8px 4px;font-size:15px}footer .bar .wide{flex:
 .field{margin:12px 0 0}.field>span,.field>label{display:block;font-size:14px;color:var(--dim);margin-bottom:4px}
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chips button[aria-pressed=true]{background:var(--act);color:var(--act-ink);border-color:var(--act);font-weight:600}
 .toggle[aria-pressed=true]{background:var(--act);color:var(--act-ink)}.chips button.guess[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:400;border-style:dashed}
-.item.role{border-color:var(--act);border-width:2px}.check{display:flex;gap:10px;align-items:center;margin-top:12px}.check input{width:26px;min-height:26px}
+.wide-table{overflow-x:auto;margin:0 -10px;-webkit-overflow-scrolling:touch}table{border-collapse:collapse;font-size:14px;min-width:100%}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap;vertical-align:top}th{color:var(--dim);font-weight:600;background:var(--bg)}
+th:first-child,td:first-child{position:sticky;left:0;background:var(--card);z-index:1}td.n{text-align:right;font-variant-numeric:tabular-nums}tr.off td{color:var(--dim)}tr.off td.num{text-decoration:line-through}tr.at td{background:var(--now)}
+td.w{white-space:normal;min-width:170px}td.s{white-space:normal;min-width:86px;overflow-wrap:break-word}td.num{font-weight:600;color:var(--ink)}td button{min-height:36px;padding:4px 10px}tbody tr{cursor:pointer}
+.item.at{outline:3px solid var(--act)}.item.role{border-color:var(--act);border-width:2px}.check{display:flex;gap:10px;align-items:center;margin-top:12px}.check input{width:26px;min-height:26px}
 .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.row>*{flex:1}
 #toast{position:fixed;left:10px;right:10px;bottom:calc(140px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);border-radius:10px;padding:10px 14px;z-index:9;max-width:740px;margin:0 auto}
 #busy{position:fixed;top:0;left:0;right:0;height:3px;background:var(--act);animation:b 1s infinite alternate;z-index:9}@keyframes b{from{opacity:.25}to{opacity:1}}
@@ -52,7 +56,7 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);co
 </style></head><body>
 <div id="busy" hidden></div>
 <header><button id="back" aria-label="Back" hidden>‹ Back</button><h1 id="title">SessionKeeper</h1><button id="undo" hidden>Undo</button></header>
-<nav id="tabs" hidden><button data-t="rolls">Rolls</button><button data-t="possible">Missed?</button><button data-t="text">Text</button></nav>
+<nav id="tabs" hidden><button data-t="rolls">Rolls</button><button data-t="table">Table</button><button data-t="possible">Missed?</button><button data-t="text">Text</button><button data-t="stats">Stats</button></nav>
 <main id="main" tabindex="-1"><div id="view"></div></main><footer id="foot" hidden></footer>
 <div id="toast" role="status" hidden></div><dialog id="box"></dialog><audio id="audio" preload="auto"></audio>
 <script nonce="NONCE">
@@ -60,6 +64,7 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);co
 const $=id=>document.getElementById(id), view=$("view"), foot=$("foot"), audio=$("audio");
 const mem=(k,d)=>{try{return JSON.parse(localStorage.getItem("lsk."+k))??d}catch{return d}}, keep=(k,v)=>{try{localStorage.setItem("lsk."+k,JSON.stringify(v))}catch{}};
 const S={run:"",title:"",tab:"rolls",screen:"sessions",rows:[],meta:{},open:new Set(),key:"",only:mem("only","left"),speed:mem("speed",1),auto:mem("auto",true),poss:[],pkey:"",less:false,
+ table:[],tf:{who:"",show:"all",keys:null,label:""},stats:null,trail:[],from:"list",
  lines:[],start:0,of:0,which:"all",find:"",line:"",speakers:[],lists:[],scroll:{}};
 let busy=0, load=0;
 
@@ -73,7 +78,7 @@ class Stop extends Error{constructor(d,s){super(d.error||"That did not work.");t
 /* quiet: loading beside what you do, so it holds no tap back */
 async function call(name,args,quiet){
  if(!quiet){busy++;$("busy").hidden=false}
- try{let r;try{r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:JSON.stringify(args||{}),credentials:"same-origin"})}
+ try{let r;try{r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:JSON.stringify(S.n&&args&&args.run?Object.assign({has:S.n},args):args||{}),credentials:"same-origin"})}
   catch{throw new Stop({error:"The PC cannot be reached. Is Tailscale connected here, and the program open on the PC?"},0)}
   let d;try{d=await r.json()}catch{d={error:"The PC gave no answer. Try again."};if(r.ok)throw new Stop(d,0)}
   if(r.status===401){pairing();throw new Stop(d,401)}
@@ -124,14 +129,17 @@ async function sessions(){const d=await call("sessions");audio.pause();S.run="";
  show(d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>openSession(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
   el("div",{cls:"dim"},`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:"")))))]),
   d.campaigns.length?null:el("p",{},"No session has a transcript yet."))}
-async function openSession(s){S.run=s.run;S.title=s.title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.find="";S.scroll={};S.rows=[];S.lines=[];S.poss=[];S.meta={};toast("Opening "+s.title+". A long session takes a few seconds.");
+async function openSession(s){S.run=s.run;S.title=s.title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.find="";S.lineAt=undefined;S.scroll={};S.rows=[];S.n=0;S.lines=[];S.poss=[];S.table=[];S.stats=null;S.trail=[];S.tf={who:"",show:"all",keys:null,label:""};S.meta={};toast("Opening "+s.title+". A long session takes a few seconds.");
  try{await tab(mem("tab","rolls"))}catch(e){if(e.status===404&&S.tab!=="text"){await tab("text");toast(e.message)}else{S.run="";throw e}}$("toast").hidden=true}
 async function tab(t){S.tab=t;await refresh();keep("tab",t);list()}
-async function refresh(){if(!S.run)return;if(S.tab==="rolls")take(await call("rolls",{run:S.run}));else if(S.tab==="possible")takePossible(await call("possible",{run:S.run}));else await getLines({start:S.start});if(S.screen==="list")list(true)}
-function list(stay){const y=stay&&S.screen==="list"?$("main").scrollTop:S.scroll[S.tab]||0;({rolls:rollList,possible:possibleList,text:textList})[S.tab]();$("main").scrollTop=y}
+async function refresh(){if(!S.run)return;if(S.tab==="rolls")take(await call("rolls",{run:S.run}));else if(S.tab==="table"){if(!S.by||!S.n)take(await call("rolls",{run:S.run}));S.table=(await call("table",{run:S.run})).rows}else if(S.tab==="stats"){if(!S.n)take(await call("rolls",{run:S.run}));S.stats=await call("stats",{run:S.run})}else if(S.tab==="possible")takePossible(await call("possible",{run:S.run}));else await getLines({start:S.start});if(S.screen==="list")list(true)}
+function list(stay){const y=stay&&S.screen==="list"?$("main").scrollTop:S.scroll[S.tab]||0;({rolls:rollList,table:tableList,possible:possibleList,text:textList,stats:statsView})[S.tab]();$("main").scrollTop=y;
+ if(!stay){const at=view.querySelector(".at");if(at){const b=at.getBoundingClientRect(),m=$("main").getBoundingClientRect();if(b.top<m.top||b.bottom>m.bottom)at.scrollIntoView({block:"center"})}}}
 
 /* rolls */
-function take(d){S.rows=d.rows;S.meta=Object.assign({},S.meta,{people:d.people,kinds:d.kinds,targets:d.targets,progress:d.progress,sound:d.sound});S.by=new Map(d.rows.map(r=>[r.key,r]))}
+function take(d){if(d.rows)S.by=new Map(d.rows.map(r=>[r.key,r]));else{for(const r of d.changed)S.by.set(r.key,r)}
+ if(d.rows)S.rows=d.rows;else{const order=d.order||S.rows.map(r=>r.key);S.rows=order.map(k=>S.by.get(k));if(d.order)S.by=new Map(S.rows.map(r=>[r.key,r]))}
+ S.n=d.n;const m={progress:d.progress};for(const k of["people","kinds","targets","sound"])if(d[k]!==undefined)m[k]=d[k];S.meta=Object.assign({},S.meta,m)}
 const isRoll=r=>r.type!=="line"||r.kids>0;
 const openRow=r=>!r.checked&&isRoll(r)||r.kids>0&&r.left>0;
 const hiddenRow=r=>{for(let p=S.by.get(r.parent);p;p=S.by.get(p.parent))if(!S.open.has(p.key))return true;return false};
@@ -140,7 +148,7 @@ function rollList(){const p=S.meta.progress||{};S.auto=mem("auto",true);const au
  const inside=new Set();if(S.only!=="all")for(const r of S.rows)if(S.only==="left"?openRow(r):r.flags.length||r.odd){inside.add(r.key);for(let q=S.by.get(r.parent);q;q=S.by.get(q.parent))inside.add(q.key)}
  const rows=S.rows.filter(r=>!hiddenRow(r)&&(S.only==="all"||inside.has(r.key)||r.parent&&S.open.has(r.parent)));
  show(el("p",{cls:"dim"},`✓ ${p.done} of ${p.of} entries checked · ${p.pct}% of the session`),filter,el("div",{cls:"chips row"},autoB),el("p",{}),rows.map(rollItem),rows.length?null:el("p",{},"Nothing here."))}
-function rollItem(r){const e=el("div",{cls:`item d${Math.min(3,r.depth)}`+(r.checked&&!r.left?" done":"")},
+function rollItem(r){const e=el("div",{cls:`item d${Math.min(3,r.depth)}`+(r.checked&&!r.left?" done":"")+(S.screen==="list"&&r.key===S.key?" at":"")},
   r.kids?el("button",{cls:"side",type:"button","aria-expanded":S.open.has(r.key),"aria-label":(S.open.has(r.key)?"Close":"Open")+" the folder",on:()=>{S.open.has(r.key)?S.open.delete(r.key):S.open.add(r.key);list(true)}},S.open.has(r.key)?"▾":"▸"):null,
   el("button",{cls:"open",type:"button",on:()=>rollCard(r.key)},el("div",{cls:"top"},el("b",{},(r.title||"Roll")+(r.added?" ✚":"")),r.time),
    el("div",{},[r.who,r.read].filter(Boolean).join(" · ")+outcomeText(r)),r.said?el("div",{cls:"dim said"},"“"+r.said+"”"):null,
@@ -156,7 +164,7 @@ function under(r,key){if(!key)return false;for(let p=r;p;p=S.by.get(p.parent))if
 function rowSpan(r){const longest=80;let a=r.a,b=r.b+1;if(b-a>longest)a=Math.max(a,r.at-15),b=Math.min(b,a+longest);return[a-.3,b]}
 function playRow(r){const[a,b]=rowSpan(r);if(going()&&P.run===S.run&&a>=now()-3&&a-now()<120)return;play(a,b)}   /* listening on, and it is said soon: nothing is skipped */
 async function around(at,mark){const d=await call("around",{run:S.run,at,before:12,after:60},true);if(S.screen!=="card")return;S.speakers=d.speakers;const box=$("around");if(box)box.replaceChildren(...d.rows.map(l=>lineItem(l,()=>lineCard(l,"card"),l.id===mark)))}
-async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}S.key=key;
+async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}if(!quiet&&S.key&&S.key!==key&&S.screen==="card"&&!S.going)S.trail.push(S.key);S.going=false;S.key=key;
  const at=S.rows.filter(x=>!x.parent),root=(x=>{while(x.parent&&S.by.get(x.parent))x=S.by.get(x.parent);return x})(r),c=r.can||{},kids=S.rows.filter(x=>x.parent===r.key);
  const set=(field,value)=>act(async()=>{const d=await call("set",{run:S.run,key:r.key,field,value});take(d);await rollCard(r.key,true);if(d.offer)await offered(d.offer)});
  const mark=(value,reason)=>act(async()=>{take(await call("mark",{run:S.run,key:r.key,value,reason:reason||"",opened:S.open.has(r.key)}));go()});
@@ -167,7 +175,7 @@ async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}S.
  const has=v=>c.outcome&&c.outcome.of.some(x=>x[1]===v);
  screen("card",`${at.indexOf(root)+1} of ${at.length} · ${r.time}`,{back:1,undo:1,foot:[
   player(...rowSpan(r)),
-  [r.checked?btn("Take tick off",()=>act(async()=>{await tick(r,false);rollCard(r.key,true)})):null,has("ignore")?btn("Not a roll…",()=>notRoll()):null,btn("Skip",()=>{const n=nextOpen(r.key,r.key);n?rollCard(n.key):toast("Nothing else is left.")}),
+  [r.checked?btn("Take tick off",()=>act(async()=>{await tick(r,false);rollCard(r.key,true)})):null,has("ignore")?btn("Not a roll…",()=>notRoll()):null,btn("‹",()=>{let k;do k=S.trail.pop();while(k&&!S.by.get(k));if(!k){const o=S.rows.filter(x=>isRoll(x)&&!x.parent),i=o.findIndex(x=>x===root);k=i>0?o[i-1].key:""}if(k){S.going=true;rollCard(k)}else toast("This is the first one.")},"prev"),btn("Skip",()=>{const n=nextOpen(r.key,r.key);n?rollCard(n.key):toast("Nothing else is left.")}),
    btn(r.checked&&!r.left?"Next ›":"✓ Right",()=>r.checked?go():act(async()=>{await tick(r,true);go()}),"main wide")]]});
  const chips=(label,of,now,field,guess)=>el("div",{cls:"field"},el("span",{},label),el("div",{cls:"chips"},of.map(([t,v])=>{const b=btn(t,()=>set(field,v),guess?"guess":"");b.setAttribute("aria-pressed",v===now);return b})));
  const typed=(label,now,of,field,guess)=>{const i=el("input",{value:now,id:"f-"+field,placeholder:guess?guess+"?":"",autocomplete:"off"});i.setAttribute("list","l-"+field);i.onchange=()=>{if(i.value.trim()!==now)set(field,i.value)};
@@ -184,15 +192,38 @@ async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}S.
    c.adv?chips("Advantage",c.adv.of,c.adv.now,"adv"):null,c.target?typed("Target / by",c.target.now,S.meta.targets||[],"target",c.target.guess):null,
    c.effect?chips("What came of it"+(c.effect.guess?" ("+c.effect.guess+"?)":""),c.effect.of,c.effect.now,"effect"):null,c.used?typed("Used",c.used.now,c.used.of,"used"):null,
    el("div",{cls:"row"},r.type!=="taken"?btn("Edit, with its lines…",()=>act(()=>rollForm({key:r.key}))):null,btn("Folder…",()=>folder(r))),
+   r.type!=="taken"?el("div",{cls:"row"},btn("Add a roll inside this one…",()=>pickLine(r))):null,
    r.own?el("div",{cls:"row"},btn("Remove this roll you added…",async()=>{if(await choose("Remove this roll?",[["Remove",1]],"Undo brings it back."))act(async()=>{take(await call("remove",{run:S.run,own:r.own}));list()})})):null),
   kids.length?[el("h2",{},"In this folder"),kids.map(rollItem)]:null,el("h2",{},"Lines around it"),el("p",{cls:"dim"},"Tap one to correct it. Go on ▶ keeps playing, and the lines follow."),el("div",{id:"around"},el("p",{cls:"dim"},"Loading…")),btn("Go on from here in Text",()=>act(async()=>{const at=going()?now():r.at;S.tab="text";S.which="all";S.find="";await getLines({at});S.scroll.text=0;S.screen="";list()})));
  if(quiet)$("main").scrollTop=y;else if(S.auto&&S.meta.sound)playRow(r);
  try{await around(r.at,r.edit_id)}catch(e){if($("around"))$("around").replaceChildren(el("p",{},e.message))}}
+/* a second attack of the same spell, a save it asked for: a roll of its own, in this one's folder */
+function pickLine(r){let lo=30,hi=90;screen("pick","Which line is it said on?",{back:1,foot:[player(...rowSpan(r))]});leave=()=>rollCard(r.key,true);
+ const draw=()=>act(async()=>{const d=await call("around",{run:S.run,at:r.b,before:lo,after:hi});if(S.screen!=="pick")return;show(el("p",{cls:"dim"},"Tap the line where the roll or its number was said. You fill in the rest next, and it goes in the folder of "+(r.title||"this roll")+(r.who?", "+r.who:"")+"."),btn("Earlier lines",()=>{lo+=60;draw()}),el("p",{}),d.rows.map(l=>lineItem(l,()=>act(()=>rollForm({edit_id:l.id,under:r.key,title:"Add a roll inside",back:()=>rollCard(r.key,true)})))),btn("Later lines",()=>{hi+=90;draw()}))});draw()}
 async function offered(o){const yes=await choose("The line's speaker",[["Yes, "+o.to_name+" said it",true,"main"],["No, leave the line",false]],`The line “${o.text}” has ${o.from_name} as its speaker${o.reviewed?" (Reviewed)":""}. Change that to ${o.to_name} too?`);
  if(yes)await act(async()=>{await call("line",{run:S.run,id:o.id,before:o.text,was:o.was,speaker:o.speaker});take(await call("rolls",{run:S.run}));if(S.screen==="card")rollCard(S.key,true)})}
 async function folder(r){const at=S.rows.indexOf(r),near=S.rows.filter((x,i)=>Math.abs(i-at)<40&&x.key!==r.key&&x.type!=="taken"&&isRoll(x)&&!under(x,r.key)&&x.key!==r.parent&&!x.parent).sort((a,b)=>Math.abs(a.at-r.at)-Math.abs(b.at-r.at)).slice(0,6);
- const v=await choose("Folder",[...(r.initiative&&!r.parent?[["Put the initiative rolls said around it in here","+"]]:[]),...(r.parent?[["Take it out of its folder","-"]]:[]),...near.map(x=>["Put it under "+x.time+" "+(x.title||"roll")+(x.who?", "+x.who:""),x.key])],"This changes only how rows are shown, not what counts.");
+ const v=await choose("Folder",[...(r.initiative&&!r.parent?[["Put the initiative rolls said around it in here","+"]]:[]),...(r.parent?[["Take it out of its folder","-"]]:[]),...near.map(x=>[(r.kids?"Put this whole folder inside ":"Put it under ")+x.time+" "+(x.title||"roll")+(x.who?", "+x.who:""),x.key])],"This changes only how rows are shown, not what counts.");
  if(v)await act(async()=>{take(v==="+"?await call("together",{run:S.run,key:r.key}):await call("folder",{run:S.run,key:r.key,under:v==="-"?"":v}));if(v!=="-")S.open.add(v==="+"?r.key:v);rollCard(r.key,true)})}
+
+/* every roll of the session in one table: what counts, and what may be there twice */
+function tableList(){const f=S.tf,people=[...new Set(S.table.map(r=>r.who).filter(Boolean))].sort(),shows=[["all","Every roll"],["yes","That count"],["no","That do not count"],["same","⚑ Maybe the same roll twice"],["open","Not ticked"]];
+ const ok=r=>(!f.keys||f.keys.includes(r.key))&&(!f.who||r.who===f.who)&&({all:true,yes:r.counts,no:!r.counts,same:r.same.length>0,open:!r.checked})[f.show];const rows=S.table.filter(ok);
+ screen("list",S.title,{back:1,undo:1,tabs:1});const pick=(label,of,now,fn)=>{const s=el("select",{},of.map(([v,x])=>el("option",{value:v,selected:v===now},x)));s.setAttribute("aria-label",label);s.onchange=()=>{fn(s.value);list(true)};return s};
+ const res=r=>({pass:/attack/i.test(r.check)?"Hit":"Pass",fail:/attack/i.test(r.check)?"Miss":"Fail",reroll:"Re-rolled"})[r.outcome]||"";
+ show(el("div",{cls:"row"},pick("Which rolls",shows,f.show,v=>f.show=v),pick("Who",[["","Everybody"],...people.map(p=>[p,p])],f.who,v=>f.who=v)),
+  f.keys?el("div",{cls:"row"},btn("Behind: "+f.label+"  ✕",()=>{f.keys=null;list()})):null,
+  el("p",{cls:"dim"},`${rows.length} of ${S.table.length} · ${rows.filter(r=>r.counts).length} count · ${S.table.filter(r=>r.same.length).length} maybe twice. Tap a roll to hear or change it.`),
+  el("div",{cls:"wide-table"},el("table",{},el("thead",{},el("tr",{},["Time","No.","Who","Roll","Result","Counts","Target / by","✓","Said"].map(h=>el("th",{},h)))),el("tbody",{},rows.map(r=>{const at=r.key===S.key;return el("tr",{cls:(r.counts?"":"off")+(at?" at":""),on:()=>{if(!S.by.get(r.key)){toast("That row is not in the list any more.");return}rollCard(r.key)}},
+   el("td",{},el("button",{type:"button"},r.time)),el("td",{cls:"n num"},(r.number??"")+(r.nat?" (nat "+r.nat+")":"")),el("td",{cls:"s"},r.who||"?"),el("td",{cls:"s"},r.check),el("td",{},[res(r),({killed:"killed it",down:"went down",died:"died"})[r.effect]].filter(Boolean).join(", ")),
+   el("td",{cls:"w"},r.counts?r.same.length?el("span",{cls:"note"},"⚑ yes, but also at "+r.same.map(k=>S.table.find(x=>x.key===k)?.time).join(", ")):"yes":"no: "+r.why),el("td",{cls:"s"},r.target),el("td",{},r.checked?"✓":""),el("td",{cls:"w"},r.text.length>90?r.text.slice(0,90)+"…":r.text))})))),rows.length?null:el("p",{},"No roll like that."))}
+/* the numbers of the session; tap one to see its rolls */
+function statsView(){const s=S.stats;screen("list",S.title,{back:1,tabs:1});const [t,of]=s.ticked;
+ const go=(who,k,label)=>act(async()=>{S.tf={who:"",show:"all",keys:s.behind[who+"|"+k]||[],label};S.tab="table";S.key="";await refresh();S.scroll.table=0;list()});
+ show(el("p",{cls:t<.7*of?"warn":"dim"},`${t} of ${of} rolls behind these numbers are ticked ✓. Tap a number to see its rolls.`),
+  s.views.map(([name,cols])=>{const used=cols.filter(([k])=>s.people.some(([w])=>s.numbers[w][k]));return used.length?[el("h2",{},name),el("div",{cls:"wide-table"},el("table",{},el("thead",{},el("tr",{},el("th",{},""),s.people.map(([,n])=>el("th",{},n)))),el("tbody",{},used.map(([k,label])=>el("tr",{},el("td",{},label),s.people.map(([w,n])=>{const v=s.numbers[w][k]||0;return el("td",{cls:"n"},v?btn(String(v),()=>go(w,k,n+", "+label)):"·")}))))))]:null}),
+  s.dealt.length?[el("h2",{},"Damage to whom"),el("div",{cls:"wide-table"},el("table",{},el("tbody",{},s.dealt.map(([w,x,n])=>el("tr",{},el("td",{},w),el("td",{cls:"w"},x),el("td",{cls:"n"},n))))))]:null,
+  s.kills.length||s.falls.length?[el("h2",{},"Kills and falls"),[...s.kills,...s.falls].sort().map(([at,x])=>el("p",{},at+"  "+x))]:null)}
 
 /* rolls that may have been missed */
 function takePossible(d){S.poss=d.rows;Object.assign(S.meta,{people:d.people,kinds:d.kinds,targets:d.targets,sound:d.sound})}
@@ -202,11 +233,11 @@ function possibleList(){screen("list",S.title,{back:1,undo:1,tabs:1});const less
 function possibleCard(key){const rows=S.poss.filter(p=>S.less||!p.less),i=rows.findIndex(p=>p.key===key),p=rows[i];if(!p){list();return}S.pkey=key;const next=rows[i+1];
  const on=()=>next&&S.poss.some(x=>x.key===next.key)?possibleCard(next.key):list();
  act(()=>rollForm({candidate:key,title:`${i+1} of ${rows.length} · ${p.time}`,why:[p.who,p.why].filter(Boolean).join(" · "),from:p.ask,
-  buttons:[btn("Dismiss",()=>act(async()=>{takePossible(await call("dismiss",{run:S.run,key}));on()})),btn("Skip",on)],then:async()=>{takePossible(await call("possible",{run:S.run}));on()}}))}
+  buttons:[btn("Dismiss",()=>act(async()=>{takePossible(await call("dismiss",{run:S.run,key}));on()})),btn("Skip",on)],back:()=>list(),then:async()=>{takePossible(await call("possible",{run:S.run}));on()}}))}
 /* the whole roll, as in the window on the PC: its boxes follow the kind, and every line can be given its part */
-async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",candidate:o.candidate||""},d=await call("form",Object.assign({run:S.run},target)),A=Object.assign({},d.a),L=Object.assign({},d.a.lines||{});
+async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",candidate:o.candidate||""};let guessed=!o.key;const mineL=()=>{guessed=false};const d=await call("form",Object.assign({run:S.run},target)),A=Object.assign({},d.a),L=Object.assign({},d.a.lines||{});
  S.meta=Object.assign({},S.meta,{people:d.people,targets:d.targets,sound:d.sound});if(!d.editing&&!L.roll)L.roll=d.edit_id;
- const home=async()=>{if(o.then)await o.then();else if(S.by&&S.by.get(o.key))rollCard(o.key,true);else list()};
+ const home=async()=>{if(o.back)o.back();else if(S.by&&S.by.get(o.key))rollCard(o.key,true);else list()};
  const a=(o.from??d.at)-.3,b=d.end+1.5;let near=[],lo=20,hi=40;
  const put=(k,v)=>{A[k]=v},id=k=>"a-"+k,wrap=(t,i)=>el("div",{cls:"field"},el("label",{for:i.id},t),i);
  const text=(k,t,of,tip)=>{const i=el("input",{id:id(k),value:A[k]??"",placeholder:tip||"",autocomplete:"off"});i.oninput=()=>put(k,i.value);if(of){i.setAttribute("list","a-l-"+k);return el("div",{},wrap(t,i),el("datalist",{id:"a-l-"+k},of.map(x=>el("option",{value:x}))))}return wrap(t,i)};
@@ -220,7 +251,7 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
  const give=(x,part)=>{const had=partOf(x);if(had==="damage"||had==="damage2")L.damage=L.damage.filter(v=>v!==x);else if(had)delete L[had];if(L.damage&&!L.damage.length)delete L.damage;
   if(part==="damage")L.damage=[x,...(L.damage||[]).slice(1)];else if(part==="damage2")L.damage=[...(L.damage||[]).slice(0,1),x];else if(part)L[part]=x};
  function drawFields(){const f=fam(),attack=f==="attack"||f==="dm_attack",d20=["attack","dm_attack","check","save","death","initiative","other"].includes(f),res=[["Not said",""],["Pass / hit","pass"],["Fail / miss","fail"]];
-  const kind=el("select",{id:"a-check"},[...(A.check?[]:[el("option",{value:""},"Choose…")]),...d.kinds.map(k=>el("option",{value:k,selected:k===A.check},k))]);kind.onchange=()=>{A.check=kind.value;drawFields();drawLines()};
+  const kind=el("select",{id:"a-check"},[...(A.check?[]:[el("option",{value:""},"Choose…")]),...d.kinds.map(k=>el("option",{value:k,selected:k===A.check},k))]);kind.onchange=()=>{A.check=kind.value;drawFields();drawLines();if(guessed)act(async()=>{const g=await call("guess",{run:S.run,edit_id:d.edit_id,kind:A.check});if(!guessed)return;for(const k of Object.keys(L))delete L[k];Object.assign(L,g.lines);drawLines()})};
   const parts=[wrap("What kind of roll",kind),text("who",f==="dm_attack"?"Who was attacked":"Who",d.people),
    two(num("total",{damage:"Damage (total)",healing:"Healed",passive:"Passive score",loot:"Number"}[f]||"Number (total)"),d20?pick("nat","Natural",[["—",""],["20","20"],["1","1"]]):null),
    d20?pick("adv","Advantage",[["Normal",""],["Advantage","adv"],["Disadvantage","dis"]]):null];
@@ -236,11 +267,11 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
  function order(){if(!A.order)A.order=[];const rows=[...A.order,...d.people.filter(p=>!A.order.some(x=>x.name===p)).map(name=>({name,total:""})),{name:"",total:""},{name:"",total:""}].slice(0,10);const take=()=>{A.order=rows.filter(x=>x.name&&String(x.total)!=="")};
   return el("div",{},rows.map((x,n)=>{const w=el("input",{value:x.name,placeholder:"name"}),i=el("input",{value:x.total,inputMode:"numeric",placeholder:"number"});w.setAttribute("aria-label","Name "+(n+1));i.setAttribute("aria-label","Initiative of "+(x.name||n+1));w.oninput=()=>{x.name=w.value;take()};i.oninput=()=>{x.total=i.value;take()};return two(w,i)}))}
  function drawLines(){const lab=labels();lines.replaceChildren(btn("Earlier lines",()=>{lo+=60;loadLines()}),el("p",{}),...near.map(l=>{const part=partOf(l.id),shown=part&&lab[part],e=lineItem(l,async()=>{
-   const v=await choose("What is this line?",[...Object.entries(lab).map(([k,t])=>[t,k,partOf(l.id)===k?"main":""]),...(partOf(l.id)?[["Not part of this roll","-"]]:[])],(l.who?l.who+": ":"")+"“"+l.text+"”");if(v){give(l.id,v==="-"?"":v);drawLines()}},false);
-   if(shown){e.classList.add("role");e.querySelector(".open").prepend(el("div",{cls:"note"},shown))}return e}),btn("Later lines",()=>{hi+=60;loadLines()}))}
+   const v=await choose("What is this line?",[...Object.entries(lab).map(([k,t])=>{const now=k==="damage"?(L.damage||[])[0]:k==="damage2"?(L.damage||[])[1]:L[k],n=now&&near.find(x=>x.id===now);return[t+(now===l.id?" ✓":now?" (now: "+(n?"“"+n.text.slice(0,40)+"”":"a line further away")+")":""),k,now===l.id?"main":""]}),...(partOf(l.id)?[["Not part of this roll","-"]]:[])],(l.who?l.who+": ":"")+"“"+l.text+"”"+(d.used[l.id]?" It is part of another roll already: "+d.used[l.id]+".":""));if(v){mineL();give(l.id,v==="-"?"":v);drawLines()}},false);
+   const tag=shown?shown+(guessed&&part!=="roll"?" (a guess: tap to change)":""):d.used[l.id]?"In another roll: "+d.used[l.id]:"";if(shown)e.classList.add("role");if(tag)e.querySelector(".open").prepend(el("div",{cls:shown?"note":"dim"},tag));return e}),btn("Later lines",()=>{hi+=60;loadLines()}))}
  const loadLines=()=>act(async()=>{near=(await call("around",{run:S.run,at:d.at,before:lo,after:hi})).rows;drawLines()});
- const save=how=>act(async()=>{const args=Object.assign({run:S.run,a:Object.assign({},A,{lines:L}),how:how||""},target);let r;try{r=await call("save",args)}catch(e){if(!e.data||!e.data.ask)throw e;setTimeout(async()=>{const v=await choose("Already found",e.data.ask,e.message);if(v)save(v)});return}
-  take(r);if(o.then)await o.then();else if(r.at&&S.by.get(r.at)){S.tab="rolls";rollCard(r.at,true)}else list();toast("Saved.")});
+ const save=how=>act(async()=>{const args=Object.assign({run:S.run,a:Object.assign({},A,{lines:L}),how:how||"",under:o.under||""},target);let r;try{r=await call("save",args)}catch(e){if(!e.data||!e.data.ask)throw e;setTimeout(async()=>{const v=await choose("Already found",e.data.ask,e.message);if(v)save(v)});return}
+  take(r);if(o.then)await o.then();else if(o.under){S.open.add(o.under);rollCard(o.under,true)}else if(r.at&&S.by.get(r.at)){if(S.tab!=="table")S.tab="rolls";rollCard(r.at,true)}else list();toast("Saved.")});
  for(const[k,v]of Object.entries(L))if(k!=="damage"&&!v)delete L[k];
  screen("add",o.title||(d.editing?"Edit roll":"Add a roll"),{back:1,foot:[player(a,b),[...(o.buttons||[]),btn(d.editing?"Save":"Add this roll",()=>save(),"main wide")]]});leave=()=>act(home);
  drawFields();show(el("div",{cls:"card"},el("p",{cls:"said"},"“"+d.said+"”"),o.why?el("div",{cls:"dim"},o.why):null,fields),el("h2",{},"The lines of this roll"),el("p",{cls:"dim"},"Tap a line to say what it is: the damage, the result, who asked…"),lines);
@@ -249,16 +280,18 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
 
 /* text */
 async function getLines(more){const d=await call("lines",Object.assign({run:S.run,which:S.which,find:S.find},more));S.lines=d.rows;S.start=d.start;S.of=d.of;S.speakers=d.speakers;S.lists=d.lists;S.meta.sound=d.sound}
-function lineItem(l,open,now){const e=el("div",{cls:"item"+(l.reviewed?" done":"")+(now?" now":"")},el("button",{cls:"open",type:"button",on:open},el("div",{cls:"top"},el("b",{},l.who||"Nobody"),l.time+(l.reviewed?" ✓":"")),el("div",{},l.text)),el("button",{cls:"side",type:"button","aria-label":"Play this line",on:()=>play(l.a-.2,l.b+.3)},"▶"));e.dataset.a=l.a;e.dataset.b=l.b;return e}
+function lineItem(l,open,now){const e=el("div",{cls:"item"+(l.reviewed?" done":"")+(now?" now":"")+(S.screen==="list"&&l.id===S.line?" at":"")},el("button",{cls:"open",type:"button",on:open},el("div",{cls:"top"},el("b",{},l.who||"Nobody"),l.time+(l.reviewed?" ✓":"")),el("div",{},l.text)),el("button",{cls:"side",type:"button","aria-label":"Play this line",on:()=>{S.line=l.id;S.lineAt=l.a;for(const x of view.querySelectorAll(".item.at"))x.classList.remove("at");if(S.screen==="list")e.classList.add("at");play(l.a-.2,l.b+.3)}},"▶"));e.dataset.a=l.a;e.dataset.b=l.b;return e}
 function textList(){const move=n=>act(async()=>{await getLines({start:Math.max(0,n)});S.scroll.text=0;textList();$("main").scrollTop=0});
  screen("list",S.title,{back:1,undo:1,tabs:1,foot:[[playButton(()=>{const l=S.lines.find(x=>x.id===S.line)||S.lines[0];if(!l)return;const at=P.run===S.run&&now()>=S.lines[0].a&&now()<S.lines.at(-1).b?now():l.a;play(at,0,true)}),btn("−10 s",()=>back(10,(S.lines[0]||{a:0}).a)),speedButton(),btn("‹",()=>move(S.start-60)),btn("›",()=>S.start+60<S.of?move(S.start+60):toast("This is the last page."))]]});
- const which=el("select",{id:"which"},S.lists.map(([v,t])=>el("option",{value:v,selected:v===S.which},t)));which.setAttribute("aria-label","Which lines");which.onchange=()=>{S.which=which.value;move(0)};
+ const which=el("select",{id:"which"},S.lists.map(([v,t])=>el("option",{value:v,selected:v===S.which},t)));which.setAttribute("aria-label","Which lines");which.onchange=()=>{S.which=which.value;settle()};
+ /* another list, or the search cleared: you stay at the line you were on */
+ const settle=()=>act(async()=>{const at=going()?now():S.lineAt;await getLines(at!==undefined&&!S.find?{at:Math.max(0,at)}:{start:0});S.scroll.text=0;S.screen="";list()});
  const find=el("input",{type:"search",value:S.find,placeholder:"Find words, or a time like 1:02:30"});find.setAttribute("aria-label","Find");
- find.onchange=()=>{const t=/^\d+(:\d\d){1,2}$/.test(find.value.trim())?find.value.trim().split(":").reduce((s,x)=>s*60+ +x,0):null;S.find=t===null?find.value:"";t===null?move(0):act(async()=>{await getLines({at:t});textList();$("main").scrollTop=0})};
+ find.onchange=()=>{const t=/^\d+(:\d\d){1,2}$/.test(find.value.trim())?find.value.trim().split(":").reduce((s,x)=>s*60+ +x,0):null;S.find=t===null?find.value.trim():"";if(t===null)settle();else act(async()=>{await getLines({at:t});S.line=S.lines[0]?.id||"";S.lineAt=t;textList();$("main").scrollTop=0})};
  show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>lineCard(l,"list"))))}
-function lineCard(l,from){S.line=l.id;const text=el("textarea",{id:"words",value:l.text,autocapitalize:"sentences"}),who=el("select",{id:"who"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v,selected:v===l.speaker},t)));
+function lineCard(l,from){S.line=l.id;S.lineAt=l.a;const text=el("textarea",{id:"words",value:l.text,autocapitalize:"sentences"}),who=el("select",{id:"who"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v,selected:v===l.speaker},t)));
  const home=()=>from==="card"?rollCard(S.key,true):list();
- const back=async()=>{if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});list()}};
+ const back=async()=>{if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});if(!S.lines.some(x=>x.id===l.id)&&!S.find&&S.which==="all")await getLines({at:l.a});list()}};
  const next=async()=>{if(from==="card"){await back();return}const i=S.lines.findIndex(x=>x.id===l.id);let n=S.lines[i+1];await getLines({start:S.start});n=n&&S.lines.find(x=>x.id===n.id);if(!n&&S.start+60<S.of){await getLines({start:S.start+60});n=S.lines[0]}
   if(n)lineCard(n,from);else{list();toast("That was the last line of this list.")}};
  const same={run:S.run,id:l.id,before:l.text,was:l.speaker};
@@ -269,7 +302,7 @@ function lineCard(l,from){S.line=l.id;const text=el("textarea",{id:"words",value
  leave=()=>{if(changed())choose("Not saved",[["Leave without saving",1]],"You changed this line.").then(v=>v&&home());else home()};
  show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"words"},"Words"),text),el("div",{cls:"field"},el("label",{for:"who"},"Who said it"),who),
   el("p",{cls:"dim"},"Two people in one line: put | between them, with {name} for who. {Sam} Okay! | {Alex} Yay!"),
-  el("div",{cls:"row"},btn("Split here |",()=>{const at=text.selectionStart;text.value=text.value.slice(0,at).trimEnd()+" | "+text.value.slice(at).trimStart();text.focus()}),btn("Add a roll here",()=>act(()=>rollForm({edit_id:l.id})))),
+  el("div",{cls:"row"},btn("Split here |",()=>{const at=text.selectionStart;text.value=text.value.slice(0,at).trimEnd()+" | "+text.value.slice(at).trimStart();text.focus()}),btn("Add a roll here",()=>act(()=>rollForm({edit_id:l.id,back:()=>lineCard(l,from)})))),
   el("div",{cls:"row"},btn("Add a line that is missing…",()=>newLine(l,from))),
   el("div",{cls:"row"},l.reviewed?btn("Not Reviewed",()=>tryit(async()=>{await call("line",Object.assign({},same,{reviewed:false}));await back()})):null,btn("Join to the line above",async()=>{if(await choose("Join these lines?",[["Join",1,"main"]],"This line's words go to the end of the line above, with that line's speaker. Undo brings it back."))tryit(async()=>{await call("merge",same);await back()})}),
    btn("Delete…",async()=>{if(await choose("Delete this line?",[["Delete",1]],"“"+l.text+"” Undo brings it back while the session is open."))tryit(async()=>{await call("delete",same);await back()})}))));
@@ -282,7 +315,12 @@ function newLine(l,from){const words=el("textarea",{id:"nw",autocapitalize:"sent
 
 /* the bar at the top */
 let leave=null;
-$("back").onclick=()=>{if(busy)return;const s=S.screen;if(["line","add","newline"].includes(s)&&leave)leave();else if(s==="card")list();else act(async()=>{audio.pause();await call("leave");await sessions()})};
+function goBack(){if($("box").open){$("box").dispatchEvent(new Event("cancel"));$("box").close();return}if(busy)return;const s=S.screen;if(["line","add","newline","pick"].includes(s)&&leave)leave();
+ else if(s==="card"){if(S.tab==="table"||S.tab==="rolls"||S.tab==="possible")act(async()=>{if(S.tab==="table")S.table=(await call("table",{run:S.run})).rows;list()});else list()}
+ else if(s==="list")act(async()=>{audio.pause();await call("leave",{run:undefined});S.run="";await sessions()})}
+$("back").onclick=goBack;
+/* the phone's own back swipe or button does the same, instead of leaving the page */
+history.replaceState({p:0},"");history.pushState({p:1},"");addEventListener("popstate",e=>{if(!e.state||e.state.p===0){history.pushState({p:1},"");goBack()}});
 $("undo").onclick=()=>act(async()=>{if(S.tab==="text"&&S.screen==="list"){await call("undo_text",{run:S.run});await refresh()}else{take(await call("undo_roll",{run:S.run}));if(S.screen==="card")rollCard(S.key,true);else await refresh()}toast("Undone.")});
 for(const b of $("tabs").children)b.onclick=()=>act(()=>tab(b.dataset.t));
 act(sessions);

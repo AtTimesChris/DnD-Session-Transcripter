@@ -4099,10 +4099,18 @@ class TranscriptEditor(QDialog):
                 if c:
                     out[c]=c; out.setdefault(c.split()[0],c)
             return out
+        for_phone=quiet and getattr(self,"from_phone",False)
         dm_ids={k for k,m in self.speaker_map.items() if not str(k).startswith("_") and isinstance(m,dict) and (m.get("role") or "")=="DM"}
         first_data=[]   # v2.41: the rolls found for the "none found?" check are reused when the window opens
+        found={}   # v2.124: for the phone page: the rolls are only looked for again when the lines or the people changed (0.8 s for every roll saved)
         def data():
             if first_data: return first_data.pop()
+            now=(getattr(self,"_edit_version",0),self._rows_version,json.dumps(self.speaker_map,sort_keys=True,default=str),sorted(self.name_db.player_characters(self.campaign_id).items()))
+            if for_phone and found.get("as")==now: return dict(found["data"])
+            d=find_all()
+            if for_phone: found.update({"as":now,"data":d})
+            return dict(d)
+        def find_all():
             rows=self._read_rows()
             events=find_rolls(rows,people=spoken_names(),dm=dm_ids)
             pc=self.name_db.player_characters(self.campaign_id)
@@ -4196,7 +4204,7 @@ class TranscriptEditor(QDialog):
                         work_out=getattr(self.parent(),"work_out_rolls",None),
                         save_progress=lambda pct,done,rows: self._save_roll_progress(run_id,pct,done,rows),
                         campaign_logs=lambda: self.name_db.campaign_roll_logs(self.campaign_id),
-                        apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
+                        for_phone=for_phone,apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
                         follow=follow,speed=speed,play_again=lambda a,b: self._play_range(a,b,again=True),
                         play_on=self._play_on_to,position=lambda: self.player.position()/1000,second_reading=second_reading,   # v2.121

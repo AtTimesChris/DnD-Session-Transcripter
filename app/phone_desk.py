@@ -16,7 +16,7 @@ from .roll_walk import in_order, span
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
-READ_ONLY = {"sessions", "rolls", "possible", "lines", "around"}
+READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats"}
 
 
 class _Job:
@@ -33,6 +33,8 @@ class PhoneDesk(QObject):
         super().__init__(window)
         self.w, self.db = window, window.db
         self._busy, self._finder, self._finder_run, self._choices = False, None, "", {}
+        self._sent, self._has = {"n": 0, "run": "", "rows": {}, "order": [], "names": {}}, None   # the rolls as the phone has them (_all)
+        self._cands = (None, [])
         self._opened, self._sounds = set(), {}   # editors opened from the phone; run id -> prepared recording
         self._asked.connect(self._take, Qt.QueuedConnection)
         self._phones.connect(self._save_phones, Qt.QueuedConnection)
@@ -71,6 +73,7 @@ class PhoneDesk(QObject):
             box = QApplication.activeModalWidget()
             if box is not None:
                 raise Refused(f"The program on the PC has a window open that waits for you ({box.windowTitle() or 'a question'}). Close it there first.", 423)
+            self._has = job.args.pop("has", None)
             with hushed():
                 try:
                     job.answer = getattr(self, "do_" + job.name)(**job.args)
@@ -135,7 +138,6 @@ class PhoneDesk(QObject):
             mine = ed.roll_finder(quiet=True)
             if mine is None:
                 raise Refused("No rolls were found in this session.", 404)
-            mine.for_phone = True
             self._finder, self._finder_run = mine, run
         elif mine.ctx.version() != getattr(mine, "_seen_version", None) or mine.ctx.overrides() != self._choices:
             mine._reload()   # lines or choices were changed on the PC meanwhile
@@ -178,7 +180,7 @@ class PhoneDesk(QObject):
     @staticmethod
     def _main(d, x):
         """The roll a folder stands for, or the row itself."""
-        return next((y for y in d.all_rows if x.get("main_key") and y["key"] == x["main_key"]), x)
+        return next((y for y in d.all_rows if y["key"] == x["main_key"]), x) if x.get("main_key") else x
 
     @staticmethod
     def _outcomes(x):
@@ -261,7 +263,7 @@ class PhoneDesk(QObject):
         from . import roll_hints
         return ([n for n, _rx in roll_hints.HEAL_SOURCES] if m["kind"] == "healing" else []) + d._used_names([m])
 
-    def _all(self, d):
+    def _rows(self, d):
         """Every row in the order and folders of the roll finder's full list, whatever the list on the PC is filtered to."""
         ordered, parent, children = d._grouped(d.all_rows)
         rows = []
@@ -271,8 +273,22 @@ class PhoneDesk(QObject):
                 seen.add(p); depth += 1; p = parent.get(p)
             rows.append(dict(self._show(d, x, depth, children.get(x["key"]) or [], d._descend(x, children)), parent=parent.get(x["key"], "")))
         self._keep(d)
+        return rows
+
+    def _all(self, d):
+        """The rolls for the phone. When it says which answer it has (has), only what is different since: a tick is then 1 KB, not 300."""
+        rows, names = self._rows(d), self._names(d)
         pct, done, of = getattr(d, "_progress_figures", (0, 0, 0))
-        return dict(self._names(d), rows=rows, progress={"pct": pct, "done": done, "of": of})
+        was, run = self._sent, d.ctx.run_id
+        now = {"n": was["n"] + 1, "run": run, "rows": {r["key"]: r for r in rows}, "order": [r["key"] for r in rows], "names": names}
+        self._sent = now
+        out = {"n": now["n"], "progress": {"pct": pct, "done": done, "of": of}}
+        if self._has != was["n"] or was["run"] != run or not was["n"]:
+            return dict(out, rows=rows, **names)
+        out["changed"] = [r for r in rows if was["rows"].get(r["key"]) != r]
+        if now["order"] != was["order"]:
+            out["order"] = now["order"]
+        return dict(out, **({} if names == was["names"] else names))
 
     def _names(self, d):
         """What the boxes of a roll can be set to."""
@@ -362,8 +378,12 @@ class PhoneDesk(QObject):
     def do_folder(self, run, key, under=""):
         """A row taken out of its folder, or put in the folder of another roll. Only how they are shown."""
         d = self._rolls(run); x = self._row(d, key)
-        if under == key:
-            raise Refused("A row cannot be in its own folder.")
+        if under:
+            up, seen = under, set(); parent = d._grouped(d.all_rows)[1]
+            while up and up not in seen:
+                if up == key:
+                    raise Refused("A row cannot be in its own folder.")
+                seen.add(up); up = parent.get(up)
         d._bulk([self._row(d, under), x], "group") if under else d._bulk([x], "ungroup")
         return self._all(d)
 
@@ -376,8 +396,15 @@ class PhoneDesk(QObject):
         return self._all(d)
 
     # ---- possible rolls, and a roll of your own ----
+    def _possible(self, d):
+        """The possible rolls, worked out once for the lines and choices as they are."""
+        now = (d.ctx.run_id, d.ctx.version(), d.ctx.overrides())
+        if self._cands[0] != now:
+            self._cands = (now, d._possible_list())
+        return self._cands[1]
+
     def _candidates(self, d):
-        return sorted(d._possible_list(), key=lambda c: (bool(c.get("less")), float(c["start"])))
+        return sorted(self._possible(d), key=lambda c: (bool(c.get("less")), float(c["start"])))
 
     def do_possible(self, run):
         from .roll_finder_dialog import why_with_ask
@@ -392,7 +419,7 @@ class PhoneDesk(QObject):
 
     def do_dismiss(self, run, key):
         d = self._rolls(run)
-        c = next((c for c in d._possible_list() if c["key"] == key), None)
+        c = next((c for c in self._possible(d) if c["key"] == key), None)
         if c is None:
             raise Refused("That one is no longer on the list.", reload=True)
         d._dismiss_possible(c); d.overrides = dict(d.ctx.overrides()); self._keep(d)
@@ -413,7 +440,7 @@ class PhoneDesk(QObject):
             seg = by_id.get(d._added.get(own, {}).get("edit_id") if own else main.get("edit_id")) or by_id.get(x.get("edit_id"))
             ways = {"key": own} if own else {"edit_row": x}
         elif candidate:
-            c = next((c for c in d._possible_list() if c["key"] == candidate), None)
+            c = next((c for c in self._possible(d) if c["key"] == candidate), None)
             if c is None:
                 raise Refused("That one is no longer on the list.", reload=True)
             seg, guess = d._possible_guess(c); ways = {"guess": guess}
@@ -429,15 +456,45 @@ class PhoneDesk(QObject):
         """What the window opens with, and what each kind of roll has fields and lines for."""
         from .manual_roll import LABELS, family, manual_check, type_names
         d = self._rolls(run); f = self._form(d, key, edit_id, candidate); dlg = f["dlg"]
-        a = dict(f["opened"] or f["existing"])
+        a = dict(f["opened"] or f["existing"]); editing = bool(f["own"] or f["editing_found"])
+        if not editing and len(a.get("lines") or {}) < 2:
+            a["lines"] = dict(d._guess_lines(f["seg"], a.get("check")), **(a.get("lines") or {}))
         kinds = type_names(f["custom"])
         if a.get("check") and a["check"] not in kinds:
             kinds.insert(0, a["check"])
         families = {k: family(manual_check(k)) for k in kinds}
         self._keep(d)
         return dict(self._names(d), a=a, kinds=kinds, families=families, labels={fam: {k: v for k, v in LABELS.get(fam, LABELS["check"]).items() if v} for fam in set(families.values())},
-                    said=f["seg"].get("text") or "", at=float(f["seg"]["start"]), end=float(f["seg"]["end"]), edit_id=f["seg"]["_edit_id"], editing=bool(f["own"] or f["editing_found"]), own=f["own"] or "",
+                    said=f["seg"].get("text") or "", at=float(f["seg"]["start"]), end=float(f["seg"]["end"]), edit_id=f["seg"]["_edit_id"], editing=editing, own=f["own"] or "", used=self._used_lines(d, f),
                     attacks=[[dlg.link.itemText(i), dlg.link.itemData(i)] for i in range(1, dlg.link.count())], more=[n for n, k in (("re-rolls", "rerolls"), ("the other side's rolls", "against")) if a.get(k)])
+
+    @staticmethod
+    def _used_lines(d, f):
+        """{line id: which other roll it is part of}, so a line is not given to two rolls by accident."""
+        by_key = {x["key"]: x for x in d.all_rows}; _o, parent, _c = d._grouped(d.all_rows)
+        mine = (f["found"] or {}).get("scene") if f["editing_found"] else None
+        out = {}
+        for x in d.all_rows:
+            own = (x.get("event") or {}).get("added_key")
+            if not x.get("edit_id") or x.get("outcome") in ("ignore", "none") or f["own"] and own == f["own"] or mine and mine in (x["key"], x.get("scene")) or f["editing_found"] and x is f["found"]:
+                continue
+            top, seen = x["key"], set()
+            while parent.get(top) and top not in seen:
+                seen.add(top); top = parent[top]
+            h = by_key.get(top, x)
+            if x.get("role") == "check":
+                continue   # the folder itself, not a line of it
+            from .roll_finder import check_label
+            name = h["text"] if h.get("role") == "check" else "Damage taken" if h["type"] == "taken" else check_label(h["check"]) if h["type"] == "roll" else h.get("text") or ""
+            out.setdefault(x["edit_id"], f"{d.fmt_time(h['start'])[:8]} {name}, {h.get('who') or h.get('character') or h.get('player') or h.get('target') or ''}".rstrip(", "))
+        return out
+
+    def do_guess(self, run, edit_id, kind):
+        """The parts the lines around this one seem to have, for this kind of roll."""
+        d = self._rolls(run); seg = next((s for s in d.segments if s.get("_edit_id") == edit_id), None)
+        if seg is None:
+            raise Refused("That line is no longer in the transcript.", reload=True)
+        return {"lines": d._guess_lines(seg, str(kind or "")[:60])}
 
     def _filled(self, d, before, a):
         """The fields from the phone over what the window opened with; a field left empty is cleared."""
@@ -473,7 +530,7 @@ class PhoneDesk(QObject):
             raise Refused("Choose what kind of roll it was.")
         return {k: v for k, v in out.items() if v not in (None, "")}
 
-    def do_save(self, run, a, key="", edit_id="", candidate="", how=""):
+    def do_save(self, run, a, key="", edit_id="", candidate="", how="", under=""):
         """Saves a roll as the window does. When there is a row on the line already, that is asked on the phone (how)."""
         from .manual_roll import unkept_fields
         from .roll_finder import check_label
@@ -490,9 +547,11 @@ class PhoneDesk(QObject):
         had = set(d._added)
         d._save_roll(v, first["seg"], first["own"], first["existing"], found, first["custom"], editing_found=first["editing_found"], opened=first["opened"], how=how or None)
         new = first["own"] or next(iter(set(d._added) - had), "")
-        rows = self._all(d)
-        at = next((r["key"] for r in rows["rows"] if new and r["own"] == new), "") or (key if any(r["key"] == key for r in rows["rows"]) else "")
-        return dict(rows, at=at)
+        find = lambda rows: next((r["key"] for r in rows if new and r["own"] == new), "") or (key if any(r["key"] == key for r in rows) else "")
+        at = find(self._rows(d))
+        if under and at and under != at:
+            d._bulk([self._row(d, under), self._row(d, at)], "group")
+        return dict(self._all(d), at=at)
 
     def do_remove(self, run, own):
         """A roll you added is taken away; Undo brings it back."""
@@ -505,7 +564,7 @@ class PhoneDesk(QObject):
     def do_together(self, run, key):
         """The initiative rolls said around this one, in its folder. Only how they are shown."""
         d = self._rolls(run); x = self._row(d, key)
-        rows = self._all(d)["rows"]; tops = [r for r in rows if not r["parent"] and r["initiative"]]
+        rows = self._rows(d); tops = [r for r in rows if not r["parent"] and r["initiative"]]
         if key not in [r["key"] for r in tops]:
             raise Refused("Start from an initiative roll that is not in a folder yet.")
         i = next(n for n, r in enumerate(tops) if r["key"] == key); lo = hi = i
@@ -518,6 +577,29 @@ class PhoneDesk(QObject):
             raise Refused("There is no other initiative roll within 45 seconds.")
         d._bulk([x, *others], "group")
         return self._all(d)
+
+    # ---- the whole session at a glance ----
+    def do_table(self, run):
+        """Every roll in one table: what counts, what does not and why, and what may be the same roll twice."""
+        from .roll_table import table
+        d = self._rolls(run); why = {x["key"]: x.get("reason") for x in d.all_rows if x.get("reason")}
+        rows = table([dict(r, reason=why.get(r["key"]) or r.get("reason")) for r in d.log_rows()]); self._keep(d)
+        for r in rows:
+            r["time"] = d.fmt_time(r["at"])[:8]
+        return {"rows": rows}
+
+    def do_stats(self, run):
+        """The Stats tab of the Session summary, and what is behind each number."""
+        from .roll_finder import DM_ROW, combat_log, session_stats, ticked_of
+        from .roll_finder_dialog import STAT_VIEWS, SUMMARY_COLS, summary_label
+        from .roll_table import behind
+        d = self._rolls(run); rows = d.log_rows(); stats, ticks, fights = session_stats(rows), ticked_of(rows), combat_log(rows); self._keep(d)
+        people = sorted(stats, key=lambda w: (w == DM_ROW, w.casefold())); titles = {k: summary_label(label) for k, label in SUMMARY_COLS}
+        when = lambda x: d.fmt_time(x["start"])[:8]
+        return {"people": [[w, d._dm_label() if w == DM_ROW else w, *ticks.get(w, (0, 0))] for w in people], "ticked": ticks[None],
+                "views": [[name, [[k, titles[k]] for k in (keys or [])]] for name, keys in STAT_VIEWS if keys], "numbers": {w: {k: n for k, n in s.items() if n} for w, s in stats.items()}, "behind": behind(rows),
+                "kills": [[when(x), f"{x['killer']} killed {x['target']}"] for x in fights["kills"]], "falls": [[when(x), f"{x['who']} {'died' if x['what'] == 'died' else 'went down'} ({x['cause']})"] for x in fights["falls"]],
+                "dealt": sorted(([who, target, n] for (who, target), n in fights["damage_by_target"].items()), key=lambda x: -x[2])}
 
     # ---- the text ----
     LISTS = (("all", "All lines"), ("open", "Not Reviewed yet"), ("first", "Most doubtful, not Reviewed"), ("words", "Reviewed, words doubtful"), ("voices", "Unsure who speaks"))

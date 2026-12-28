@@ -16,7 +16,7 @@ from .roll_walk import in_order, span
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
-READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats"}
+READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins"}
 
 
 class _Job:
@@ -387,6 +387,31 @@ class PhoneDesk(QObject):
         d._bulk([self._row(d, under), x], "group") if under else d._bulk([x], "ungroup")
         return self._all(d)
 
+    def do_twins(self, run, key):
+        """The rolls that may be this one said again, and which of the two would be kept."""
+        from .roll_finder import check_label
+        from .roll_finder_dialog import read_as
+        d = self._rolls(run); m = self._main(d, self._row(d, key))
+        if m["type"] != "roll" or m.get("outcome") in ("ignore", "none"):
+            return {"rows": []}
+        return {"rows": [{"key": y["key"], "main": m["key"], "keep": d._fuller(m, y)[0]["key"], "time": d.fmt_time(y["start"])[:8], "here": d.fmt_time(m["start"])[:8], "a": float(y["start"]), "b": float(y["end"]),
+                          "what": f"{check_label(y['check'])}, {read_as(y['result'] or {}) or 'no number'}, {y.get('character') or y.get('player') or 'nobody'}", "said": (y["result"] or {}).get("text") or ""} for y in d.twins(m) if y["type"] == "roll"]}
+
+    def do_merge_rolls(self, run, key, other, keep=""):
+        """One roll that was said twice. keep: the one that counts; without it the one with more in it."""
+        d = self._rolls(run); a, b = (self._main(d, self._row(d, k)) for k in (key, other))
+        first, again = (a, b) if keep == a["key"] else (b, a) if keep == b["key"] else d._fuller(a, b) if a["type"] == b["type"] == "roll" else (a, b)
+        try:
+            d.merge_rolls(first, again)
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        return dict(self._all(d), at=first["key"])
+
+    def do_two_rolls(self, run, key, other):
+        """They are two rolls: not asked about again."""
+        d = self._rolls(run); d.not_same(self._main(d, self._row(d, key)), self._main(d, self._row(d, other))); self._keep(d)
+        return {}
+
     def do_undo_roll(self, run):
         d = self._rolls(run)
         now = dict(d.ctx.overrides())
@@ -428,7 +453,7 @@ class PhoneDesk(QObject):
     # The Add / Edit roll window itself, filled in from the phone and never shown: what each kind of roll keeps, and how, is its own rule.
     TEXTS = ("check", "who", "note", "adv", "outcome", "target", "used", "effect", "cause", "extra_from", "found")
     NUMBERS = ("total", "damage", "ac", "dc", "extra_damage", "nat", "die", "dice")
-    SLOTS = ("ask", "intent", "roll", "target", "result")
+    SLOTS = ("ask", "intent", "roll", "leap", "target", "result")
 
     def _form(self, d, key, edit_id, candidate, fill=None):
         """The window for a row (edit), a possible roll or a line (add), as the PC opens it."""
@@ -652,7 +677,7 @@ class PhoneDesk(QObject):
         row = ed._row_for_edit_id(id)
         return {"line": self._line(ed, ed._row_segment(row)) if row >= 0 else None}
 
-    def do_line(self, run, id, before, was="", text=None, speaker=None, reviewed=None):
+    def do_line(self, run, id, before, was="", text=None, speaker=None, reviewed=None, start=None, end=None):
         """Words, speaker and Reviewed of one line. before and was: the words and speaker the phone showed."""
         ed = self._editor(run); self._still(ed, id, before, was)
         text = None if text is None else " ".join(str(text).split())
@@ -666,6 +691,11 @@ class PhoneDesk(QObject):
             n = ed.apply_line_changes(words, speakers=people, where="Phone", ask=False) if words or people else 0
         except ValueError as exc:
             raise Refused(str(exc)) from None
+        if start is not None and end is not None and not words.get(id, "").count("|"):
+            try:
+                n += bool(ed.set_line_times(id, start, end))
+            except (TypeError, ValueError) as exc:
+                raise Refused(str(exc)) from None
         if reviewed is not None:
             ed.set_line_reviewed(id, bool(reviewed))
         return dict(self._lines_after(ed, id), changed=n, split=bool(words) and ("|" in text or "{" in text))

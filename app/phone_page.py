@@ -51,6 +51,7 @@ td.w{white-space:normal;min-width:170px}td.s{white-space:normal;min-width:86px;o
 .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.row>*{flex:1}
 #toast{position:fixed;left:10px;right:10px;bottom:calc(140px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);border-radius:10px;padding:10px 14px;z-index:9;max-width:740px;margin:0 auto}
 #busy{position:fixed;top:0;left:0;right:0;height:3px;background:var(--act);animation:b 1s infinite alternate;z-index:9}@keyframes b{from{opacity:.25}to{opacity:1}}
+.tight{flex-wrap:nowrap;gap:5px}.tight button{padding:8px 0;font-size:15px;white-space:nowrap;min-width:0}details{margin-top:14px}summary{padding:10px 0;cursor:pointer;color:var(--dim)}
 dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);width:min(560px,94vw);max-height:88vh;overflow:auto;padding:14px}dialog::backdrop{background:#0008}
 @media(prefers-reduced-motion:reduce){#busy{animation:none}}
 </style></head><body>
@@ -183,7 +184,7 @@ async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}if
  const kind=c.kind!==undefined?el("select",{id:"f-kind"},[...new Set([c.kind,...S.meta.kinds])].map(k=>el("option",{value:k,selected:k===c.kind},k))):null;if(kind)kind.onchange=()=>set("kind",kind.value);
  const who=S.meta.people||[];
  const y=$("main").scrollTop;
- show(el("div",{cls:"card"},el("h2",{},(r.title||"Roll")+(r.checked?" ✓":"")),el("div",{},[r.who,r.read].filter(Boolean).join(" · ")+outcomeText(r)),r.said?el("p",{cls:"said"},"“"+r.said+"”"):null,r.sheet?el("div",{cls:"dim"},r.sheet):null,
+ show(el("div",{id:"twins"}),el("div",{cls:"card"},el("h2",{},(r.title||"Roll")+(r.checked?" ✓":"")),el("div",{},[r.who,r.read].filter(Boolean).join(" · ")+outcomeText(r)),r.said?el("p",{cls:"said"},"“"+r.said+"”"):null,r.sheet?el("div",{cls:"dim"},r.sheet):null,
    r.note?el("div",{cls:r.odd?"warn":"dim"},r.note):null,r.flags.map(f=>el("div",{cls:"warn"},"⚑ "+f)),
    c.outcome&&["none","ignore"].includes(c.outcome.now)?el("div",{cls:"warn"},"Not counted"+(r.reason?": "+r.reason:"")+". ",btn("Count it again",()=>set("outcome",""))):null,
    c.who!==undefined?chips("Who",[...new Set([...who,...(c.who?[c.who]:[])])].map(n=>[n,n]),c.who,"who"):null,
@@ -192,11 +193,18 @@ async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}if
    c.adv?chips("Advantage",c.adv.of,c.adv.now,"adv"):null,c.target?typed("Target / by",c.target.now,S.meta.targets||[],"target",c.target.guess):null,
    c.effect?chips("What came of it"+(c.effect.guess?" ("+c.effect.guess+"?)":""),c.effect.of,c.effect.now,"effect"):null,c.used?typed("Used",c.used.now,c.used.of,"used"):null,
    el("div",{cls:"row"},r.type!=="taken"?btn("Edit, with its lines…",()=>act(()=>rollForm({key:r.key}))):null,btn("Folder…",()=>folder(r))),
-   r.type!=="taken"?el("div",{cls:"row"},btn("Add a roll inside this one…",()=>pickLine(r))):null,
+   r.type!=="taken"?el("div",{cls:"row"},btn("Add a roll inside this one…",()=>pickLine(r)),btn("Merge with…",()=>mergePick(r))):null,
    r.own?el("div",{cls:"row"},btn("Remove this roll you added…",async()=>{if(await choose("Remove this roll?",[["Remove",1]],"Undo brings it back."))act(async()=>{take(await call("remove",{run:S.run,own:r.own}));list()})})):null),
   kids.length?[el("h2",{},"In this folder"),kids.map(rollItem)]:null,el("h2",{},"Lines around it"),el("p",{cls:"dim"},"Tap one to correct it. Go on ▶ keeps playing, and the lines follow."),el("div",{id:"around"},el("p",{cls:"dim"},"Loading…")),btn("Go on from here in Text",()=>act(async()=>{const at=going()?now():r.at;S.tab="text";S.which="all";S.find="";await getLines({at});S.scroll.text=0;S.screen="";list()})));
  if(quiet)$("main").scrollTop=y;else if(S.auto&&S.meta.sound)playRow(r);
+ if(c.who!==undefined&&r.type!=="taken")call("twins",{run:S.run,key:r.key},true).then(d=>{if(S.key!==key||S.screen!=="card")return;const box=$("twins");if(box)box.replaceChildren(...d.rows.map(w=>el("div",{cls:"warn"},"The same number is also at "+w.time+": "+w.what+". “"+w.said+"” One roll, said twice?",
+   el("div",{cls:"row"},btn("▶ Hear it",()=>play(w.a-3,w.b+1)),btn("Merge",()=>mergeWith(r,w)),btn("No, two rolls",()=>act(async()=>{await call("two_rolls",{run:S.run,key:r.key,other:w.key});rollCard(r.key,true)}))))))}).catch(()=>{});
  try{await around(r.at,r.edit_id)}catch(e){if($("around"))$("around").replaceChildren(el("p",{},e.message))}}
+/* one roll that was said twice: one counts, the other is kept in its folder as said again */
+async function mergeWith(r,w){const v=await choose("Merge: which one counts?",[["Keep "+w.here+(w.keep===w.main?" (has more in it)":""),w.main,w.keep===w.main?"main":""],["Keep "+w.time+(w.keep===w.key?" (has more in it)":""),w.key,w.keep===w.key?"main":""]],"The one you keep also gets what only the other had (who, target, result). The other is no longer counted and stays in its folder. Undo takes it back.");
+ if(v)await act(async()=>{const d=await call("merge_rolls",{run:S.run,key:r.key,other:w.key,keep:v});take(d);const k=S.by.get(d.at);S.open.add(k&&k.parent||d.at);rollCard(k&&k.parent&&S.by.get(k.parent).main===d.at?k.parent:d.at);toast("Merged. Undo takes it back.")})}
+async function mergePick(r){const near=S.rows.filter(x=>x.type==="roll"&&x.key!==r.main&&x.key!==r.key&&Math.abs(x.at-r.at)<240&&!(x.can&&x.can.outcome&&["none","ignore"].includes(x.can.outcome.now))).sort((a,b)=>Math.abs(a.at-r.at)-Math.abs(b.at-r.at)).slice(0,8);if(!near.length){toast("There is no other roll within four minutes.");return}
+ const v=await choose("Merge with which roll?",near.map(x=>[x.time+" "+(x.title||"roll")+", "+[x.who,x.read].filter(Boolean).join(", "),x.key]),"For one roll that was said twice.");if(!v)return;const x=S.by.get(v);mergeWith(r,{key:v,main:r.main,keep:r.main,time:x.time,here:r.time})}
 /* a second attack of the same spell, a save it asked for: a roll of its own, in this one's folder */
 function pickLine(r){let lo=30,hi=90;screen("pick","Which line is it said on?",{back:1,foot:[player(...rowSpan(r))]});leave=()=>rollCard(r.key,true);
  const draw=()=>act(async()=>{const d=await call("around",{run:S.run,at:r.b,before:lo,after:hi});if(S.screen!=="pick")return;show(el("p",{cls:"dim"},"Tap the line where the roll or its number was said. You fill in the rest next, and it goes in the folder of "+(r.title||"this roll")+(r.who?", "+r.who:"")+"."),btn("Earlier lines",()=>{lo+=60;draw()}),el("p",{}),d.rows.map(l=>lineItem(l,()=>act(()=>rollForm({edit_id:l.id,under:r.key,title:"Add a roll inside",back:()=>rollCard(r.key,true)})))),btn("Later lines",()=>{hi+=90;draw()}))});draw()}
@@ -291,16 +299,21 @@ function textList(){const move=n=>act(async()=>{await getLines({start:Math.max(0
  show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>lineCard(l,"list"))))}
 function lineCard(l,from){S.line=l.id;S.lineAt=l.a;const text=el("textarea",{id:"words",value:l.text,autocapitalize:"sentences"}),who=el("select",{id:"who"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v,selected:v===l.speaker},t)));
  const home=()=>from==="card"?rollCard(S.key,true):list();
- const back=async()=>{if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});if(!S.lines.some(x=>x.id===l.id)&&!S.find&&S.which==="all")await getLines({at:l.a});list()}};
+ const back=async()=>{if(l.fresh)delete l.fresh;if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});if(!S.lines.some(x=>x.id===l.id)&&!S.find&&S.which==="all")await getLines({at:l.a});list()}};
  const next=async()=>{if(from==="card"){await back();return}const i=S.lines.findIndex(x=>x.id===l.id);let n=S.lines[i+1];await getLines({start:S.start});n=n&&S.lines.find(x=>x.id===n.id);if(!n&&S.start+60<S.of){await getLines({start:S.start+60});n=S.lines[0]}
   if(n)lineCard(n,from);else{list();toast("That was the last line of this list.")}};
  const same={run:S.run,id:l.id,before:l.text,was:l.speaker};
+ /* where the line begins and ends: by ear */
+ let ta=l.a,tb=l.b;const clock=s=>{const x=Math.max(0,Math.round(s*10)/10);return[Math.floor(x/3600),Math.floor(x/60%60)].map(n=>String(n).padStart(2,"0")).join(":")+":"+(x%60).toFixed(1).padStart(4,"0")};
+ const timeRow=(label,get,set,hear)=>{const out=el("b",{},clock(get())),go=v=>{set(Math.max(0,Math.round(v*100)/100));out.textContent=clock(get());hear()};
+  return el("div",{cls:"field"},el("span",{},label+" ",out),el("div",{cls:"row tight"},btn("−0.5",()=>go(get()-.5)),btn("−0.1",()=>go(get()-.1)),btn("+0.1",()=>go(get()+.1)),btn("+0.5",()=>go(get()+.5)),btn("Now",()=>{if(P.run!==S.run||P.want!==null){toast("Play first, and tap Now when you hear it.");return}const t=now();set(Math.round(t*100)/100);out.textContent=clock(get())})))};
+ const times=el("details",{},el("summary",{},"When it is said: "+clock(l.a)+" to "+clock(l.b)),timeRow("Begins",()=>ta,v=>ta=v,()=>play(ta,tb)),timeRow("Ends",()=>tb,v=>tb=v,()=>play(Math.max(ta,tb-1.5),tb)),el("p",{cls:"dim"},"Now takes the place the sound is at. It moves in the list when it belongs elsewhere."));if(l.fresh)times.open=true;
  const tryit=async fn=>{const e=await act(fn);if(e&&e.data&&e.data.line)lineCard(e.data.line,from)};
- const changed=()=>text.value.trim()!==l.text||who.value!==l.speaker;
- const save=(reviewed,then)=>tryit(async()=>{if(!changed()&&reviewed)await call("line_right",same);else await call("line",Object.assign({},same,{text:text.value,speaker:who.value===l.speaker?null:who.value,reviewed:reviewed?true:null}));await then()});
+ const moved=()=>Math.abs(ta-l.a)>.004||Math.abs(tb-l.b)>.004,changed=()=>text.value.trim()!==l.text||who.value!==l.speaker||moved();
+ const save=(reviewed,then)=>tryit(async()=>{if(!changed()&&reviewed)await call("line_right",same);else await call("line",Object.assign({},same,{text:text.value,speaker:who.value===l.speaker?null:who.value,reviewed:reviewed?true:null,start:moved()?ta:null,end:moved()?tb:null}));if(moved()){S.line=l.id;S.lineAt=ta}await then()});
  screen("line",l.time+(l.reviewed?" · Reviewed":""),{back:1,foot:[player(l.a-.3,l.b+.5),[btn("Skip",()=>act(next)),btn("Save",()=>save(false,back)),btn("✓ Right, next",()=>save(true,next),"main wide")]]});
  leave=()=>{if(changed())choose("Not saved",[["Leave without saving",1]],"You changed this line.").then(v=>v&&home());else home()};
- show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"words"},"Words"),text),el("div",{cls:"field"},el("label",{for:"who"},"Who said it"),who),
+ show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"words"},"Words"),text),el("div",{cls:"field"},el("label",{for:"who"},"Who said it"),who),times,
   el("p",{cls:"dim"},"Two people in one line: put | between them, with {name} for who. {Sam} Okay! | {Alex} Yay!"),
   el("div",{cls:"row"},btn("Split here |",()=>{const at=text.selectionStart;text.value=text.value.slice(0,at).trimEnd()+" | "+text.value.slice(at).trimStart();text.focus()}),btn("Add a roll here",()=>act(()=>rollForm({edit_id:l.id,back:()=>lineCard(l,from)})))),
   el("div",{cls:"row"},btn("Add a line that is missing…",()=>newLine(l,from))),
@@ -310,7 +323,7 @@ function lineCard(l,from){S.line=l.id;S.lineAt=l.a;const text=el("textarea",{id:
 function newLine(l,from){const words=el("textarea",{id:"nw",autocapitalize:"sentences"}),who=el("select",{id:"nwho"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v},t))),here=P.run===S.run&&P.want===null&&Math.abs(now()-l.a)<120?now():null,
   clock=s=>[s/3600,s/60%60,s%60].map(x=>String(Math.floor(x)).padStart(2,"0")).join(":"),where=el("select",{id:"nat"},[["before","Before “"+l.text.slice(0,40)+"”"],["after","After “"+l.text.slice(0,40)+"”"],...(here!==null?[["at","Where the sound was paused, "+clock(here)]]:[])].map(([v,t])=>el("option",{value:v},t)));
  screen("newline","Add a line",{back:1,foot:[[playButton(()=>play(l.a-4,l.b+3)),speedButton()],[btn("Add the line",()=>act(async()=>{if(!words.value.trim()){toast("Type what was said.");return}const r=await call("new_line",{run:S.run,id:l.id,before:l.text,was:l.speaker,text:words.value,speaker:who.value,where:where.value,at:here});
-   if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});S.line=r.line.id;list()}toast("Added at "+r.line.time+".")}),"main wide")]]});leave=()=>lineCard(l,from);
+   if(from!=="card")await getLines({at:r.line.a});lineCard(Object.assign({fresh:true},r.line),from);toast("Added at "+r.line.time+". Set when it is said if that is not right.")}),"main wide")]]});leave=()=>lineCard(l,from);
  show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"nw"},"What was said"),words),el("div",{cls:"field"},el("label",{for:"nwho"},"Who said it"),who),el("div",{cls:"field"},el("label",{for:"nat"},"Where"),where)));words.focus()}
 
 /* the bar at the top */

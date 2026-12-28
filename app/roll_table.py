@@ -3,6 +3,7 @@
 rows: the roll finder's log rows (RollFinderDialog.log_rows). Whether a row counts is contributions(), as in the stats: nothing is decided here."""
 from .roll_finder import contributions, damage_total  # noqa: F401  (damage_total: for callers)
 
+OVERLAP = 3.0         # the same number by anybody this close together: read out by one, repeated by another
 SAME_WITHIN = 120.0   # seconds between two rows with the same person and number that may be one roll
 WHY = {"ignored": "ignored", "damage_repeat": "said again, or an earlier figure: counted on another row", "roll_repeat": "said again: counted on another row", "reroll": "re-rolled: another number was kept",
        "against": "the other side of a contest", "dm_attack_repeat": "said again: counted on another row", "cancelled": "no roll"}
@@ -43,7 +44,8 @@ def table(rows):
         for y in seen[i + 1:]:
             if y["at"] - x["at"] > SAME_WITHIN:
                 break
-            if (x["who"], x["number"], x["check"].startswith("Damage")) == (y["who"], y["number"], y["check"].startswith("Damage")):
+            alike = (x["number"], x["check"].startswith("Damage")) == (y["number"], y["check"].startswith("Damage"))
+            if alike and (x["who"] == y["who"] or y["at"] - x["at"] <= OVERLAP and "Initiative" not in (x["check"], y["check"])):
                 x["same"].append(y["key"]); y["same"].append(x["key"])
     return out
 

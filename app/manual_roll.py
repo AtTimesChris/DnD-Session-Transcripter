@@ -226,6 +226,9 @@ def event_from_manual(a, key, segments):
         e["opposed"] = ", ".join(x.get("by") for x in a.get("against") or [] if x.get("by")) or "the other side"
     if res_line is not None:
         e["result_eid"] = res_line.get("_edit_id")
+    leap = _seg(segments, lines.get("leap"))
+    if leap is not None:   # v2.125
+        e["leap_eid"] = leap.get("_edit_id")
     if tgt_line is not None:
         e["target_eid"] = tgt_line.get("_edit_id")
     if a.get("link_to") is not None:
@@ -401,35 +404,35 @@ def damage_said(text):
 # v2.63.1: the window's line names for each kind of roll (None: not shown for it)
 LABELS = {
     "attack": {"ask": "Asked for on", "intent": "What they try (said on)", "roll": "To-hit said on", "damage": "Damage said on",
-               "damage2": "More damage on", "target": "Target named on", "result": "What came of it"},
+               "damage2": "More damage on", "target": "Target named on", "leap": "Set off another attack (matching dice…)", "result": "What came of it"},
     "dm_attack": {"ask": "Attack said on", "intent": None, "roll": "Number said on", "damage": "Damage said on",
-                  "damage2": "More damage on", "target": "Attacker named on", "result": "What came of it"},
+                  "damage2": "More damage on", "target": "Attacker named on", "leap": None, "result": "What came of it"},
     "damage": {"ask": None, "intent": None, "roll": "Damage said on", "damage": None, "damage2": None, "target": None,
-               "result": "What came of it"},
+               "leap": None, "result": "What came of it"},
     "healing": {"ask": "Asked for on", "intent": None, "roll": "Healing said on", "damage": None, "damage2": None,
-                "target": None, "result": "What came of it"},
+                "target": None, "leap": None, "result": "What came of it"},
     "loot": {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None, "target": None,
-             "result": "What was found (said on)"},
+             "leap": None, "result": "What was found (said on)"},
     "passive": {"ask": "Described / asked on", "intent": None, "roll": "Score said on", "damage": None, "damage2": None,
-                "target": None, "result": "What came of it"},
+                "target": None, "leap": None, "result": "What came of it"},
     "check": {"ask": "Asked for on", "intent": "What it was for", "roll": "Roll said on", "damage": None, "damage2": None,
-              "target": None, "result": "What came of it"},
+              "target": None, "leap": None, "result": "What came of it"},
 }
 LABELS["other"] = LABELS["check"]
 # v2.65: saving throws (and concentration), death saves and initiative
 LABELS["save"] = {"ask": "Asked for on", "intent": "What caused it (said on)", "roll": "Roll said on", "damage": "Damage said on",
-                  "damage2": None, "target": None, "result": "What came of it"}
+                  "damage2": None, "target": None, "leap": None, "result": "What came of it"}
 LABELS["death"] = {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None,
-                   "target": None, "result": "What came of it"}
+                   "target": None, "leap": None, "result": "What came of it"}
 LABELS["initiative"] = {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None,
-                        "target": None, "result": "Order said on"}
+                        "target": None, "leap": None, "result": "Order said on"}
 
 
 # v2.73: what Edit roll can put on a row the finder found (as that row's choices). Anything else the window holds
 # (a natural 1 on a roll whose number was never said, a DC, re-rolls, another "Roll said on" line...) has no place on
 # the finder's row; it used to be dropped without a word.
 FILL_FIELDS = ("check", "who", "adv", "outcome", "target", "used", "effect", "note", "checked", "total")
-FILL_LINES = ("intent", "ask", "result", "target")
+FILL_LINES = ("intent", "ask", "result", "target", "leap")
 _PLAIN = {"nat": "Natural", "dc": "DC", "damage": "Damage", "rerolls": "Re-rolled", "against": "Against", "cause": "Cause",
           "half": "Half damage", "order": "Initiative order", "extra_from": "Extra damage from", "extra_damage": "Extra damage",
           "ac": "AC", "shield": "Shield", "link_to": "Belongs to", "die": "Die", "dice": "Dice", "found": "Found",

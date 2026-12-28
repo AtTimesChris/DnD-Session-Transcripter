@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.124
+# Local SessionKeeper — v2.125
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.124 (current)
+## v2.125 (current)
+
+- **One roll said twice: merge it** (phone and PC). A roll that may be there twice asks: hear it, merge, or “two rolls”. One counts and also gets what only the other had; the other stays in its folder as said again. Undo takes it back. On the phone also Merge with…,
+  for any two rolls; on the PC: right-click the roll, or two selected rows. The same number said by two people within 3 seconds is pointed out too.
+- **Matching dice set off another attack:** an attack has a new part for the line that says so (“two threes”), and a Chromatic Orb attack finds it by itself (Player's Handbook 2024: two or more of its d8s the same, and the orb leaps to another target).
+- **“We got two threes”** is no longer read as a 2. Eleven sessions compared: that one wrong damage of 2 is gone, nothing else changed; the score is the same. The Campaign summary offers to work the figures out again.
+- **When a line is said (phone):** open a line, When it is said: begin and end by 0.1 or 0.5 seconds, or Now while you listen. The line moves to its place. A line you add opens there.
+
+## v2.124
 
 - **Phone, Table:** every roll of the session in one table: number, who, result, whether it counts and if not why, and ⚑ rows that may be the same roll twice. Tap a row to hear or change it; Back returns to the table.
 - **Phone, Stats:** the Session summary's numbers per person; tap a number to see its rolls. Damage to whom, kills and falls.

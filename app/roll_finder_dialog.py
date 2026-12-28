@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
+from .roll_finder import (matching_dice, bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, DM_CHOICES, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -35,7 +35,7 @@ WIDGET_COLS = (C_CHECK, C_WHO, C_ADV, C_OUT, C_PLAY, C_USED, C_TARGET, C_EFFECT)
 # v2.54: keyboard review (the table must have the focus; typing in a list or a line is never taken as a key)
 KEYS_HELP = ("Keys: 1 to 9 who (the names are under Selected roll) · W what kind of roll (type a few letters, Enter) · J / K next / previous row · P pass · F fail · N no roll · I ignore this number · C or Enter checked as "
              "shown · U next row to check · Shift+U next unsure · Space play / pause · R play over and over · > < faster / slower · Ctrl+F search · Ctrl+G go to a time · Ctrl+Z undo your last change (several rows changed in one go are one) · Ctrl+= / Ctrl+- text size")
-ROLE_LABELS = {"askgroup": "Same ask", "person": "One person","intent": "What for","ask": "Asked", "against": "Against", "result": "Result", "target": "Target", "missing": "Not heard"}   # v2.57 (v2.61: Target)
+ROLE_LABELS = {"askgroup": "Same ask", "person": "One person","intent": "What for","ask": "Asked", "against": "Against", "result": "Result", "target": "Target", "leap": "Set off another", "missing": "Not heard"}   # v2.57 (v2.61: Target)
 DONE_TIP = ("✓ Checked: you listened and this row is right. Ticking it keeps what the row shows now as your choices "
             "(Pass / fail, Asked for, Adv / Dis, Who), so a later change to how rolls are found cannot change it. Ticking a "
             "closed attack ticks its damage rows too; any other number folded under it is shown for you to check. The rows you tick are saved as answers (data\\roll_answers\\checked), "
@@ -1693,6 +1693,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                             self.ctx.who(lines[0].get("speaker_id", "")),
                                             " ".join(str(z.get("text") or "").strip() for z in lines), e,
                                             read={"down": "down / killed?", "hit": "hit", "miss": "missed"}.get(word, "")))
+            # v2.125: the line that says the spell leaps on: the one you chose, else matching dice said after a Chromatic Orb hit
+            lid = e.get("leap_eid") or self.overrides.get((k0, "leap_line")); leap, yours = None, bool(lid)
+            if lid:
+                leap = next((s for s in self.segments if s.get("_edit_id") == lid), None)
+            elif not dm_attack and ("chromatic orb" in (main.get("used") or "").casefold() or not main.get("used") and any(
+                    "chromatic orb" in str(s.get("text") or "").casefold() and s.get("speaker_id") in self._sids_of(main) for s in self.segments if first_t - 40 <= float(s["start"]) <= first_t + 5)):
+                sids = self._sids_of(main)
+                leap = next((s for s in self.segments if s.get("speaker_id") in sids and first_t <= float(s["start"]) <= last + 30 and matching_dice(s.get("text"))), None)
+            if leap is not None:
+                extra.append(self._line_row(f"leap|{k0}", "leap", hk, leap["start"], leap["end"], leap.get("_edit_id"), self.ctx.who(leap.get("speaker_id", "")), str(leap.get("text") or "").strip(), e,
+                                            note="chosen by you" if yours else "guessed: matching damage dice, so the orb leaps to another target (a new attack roll and new damage)"))
             for y in members:
                 y["scene"] = hk
             members.sort(key=lambda y: y["start"])
@@ -2981,12 +2992,16 @@ class RollFinderDialog(QDialog, _RowPlayback):
             hurt = next((s for s in near if float(s["start"]) >= b - 0.05 and s.get("speaker_id") == said and re.search(r"\bdamage\b", str(s.get("text") or ""), re.I) and damage_said(s.get("text")) is not None), None)
             if hurt is not None:
                 out["damage"] = [hurt["_edit_id"]]; last = float(hurt["end"])
+        if parts.get("leap"):
+            on = next((s for s in near if float(s["start"]) >= a and s.get("speaker_id") == said and matching_dice(s.get("text"))), None)
+            if on is not None:
+                out["leap"] = on["_edit_id"]
         if parts.get("result") and fam != "initiative":
             _word, lines = (attack_result_lines if fam in ("attack", "dm_attack", "damage") else result_lines)(self.segments, dm, last)
             if lines:
                 out["result"] = lines[0]["_edit_id"]
         used = set()
-        for k in ("roll", "damage", "ask", "result", "intent"):   # one line, one part
+        for k in ("roll", "damage", "leap", "ask", "result", "intent"):   # one line, one part
             v = out.get(k)
             if v is not None and (v[0] if isinstance(v, list) else v) in used:
                 out.pop(k)
@@ -3118,6 +3133,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             bulk[sub.addAction("Ignore these numbers (not counted)")] = "ignore"
             bulk[sub.addAction("Tick ✓ Checked")] = "checked"
             bulk[sub.addAction("Take the ✓ off")] = "unchecked"
+            two = [next((y for y in self.all_rows if y["key"] == z.get("main_key")), z) for z in many] if len(many) == 2 else []
+            if len(two) == 2 and all(y["type"] == "roll" for y in two):   # v2.125
+                bulk[sub.addAction("Merge: one roll, said twice")] = ("merge", two)
             sub.addSeparator()   # v2.65: group / ungroup (how the rows are shown; what counts does not change)
             bulk[sub.addAction("Group under the first selected row")] = "group"
             bulk[sub.addAction("Take out of their folders")] = "ungroup"
@@ -3125,6 +3143,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
         elif x["key"] in getattr(self, "_parent", {}) or (x["key"], "group_under") in self.overrides:
             bulk[menu.addAction("Take this row out of its folder")] = "ungroup"
             many = [x]
+        if len(many) < 2 or many == [x]:
+            this = next((y for y in self.all_rows if y["key"] == x.get("main_key")), x)
+            for y in self.twins(this) if this["type"] == "roll" else ():   # v2.125
+                if y["type"] == "roll":
+                    at = f"{self.fmt_time(y['start'])[:8]}, {check_label(y['check'])} {read_as(y['result'] or {})}"
+                    bulk[menu.addAction(f"Said again at {at}: merge the two")] = ("merge", [this, y])
+                    bulk[menu.addAction(f"Not the same roll as {self.fmt_time(y['start'])[:8]}")] = ("not_same", [this, y])
         no_intent = menu.addAction("This roll has no “What for” line") if x.get("role") == "intent" else None
         add = menu.addAction("Add roll here…") if seg else None
         added_key = (x.get("event") or {}).get("added_key")   # v2.63: a roll you added (its folder row too)
@@ -3165,7 +3190,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
         if chosen is None:
             return
-        if chosen in bulk:
+        if chosen in bulk and bulk[chosen][0] in ("merge", "not_same"):
+            (self._merge_ask if bulk[chosen][0] == "merge" else self.not_same)(*bulk[chosen][1])
+        elif chosen in bulk:
             self._bulk(many, bulk[chosen])
         elif chosen is add:
             self._add_roll(seg)
@@ -3358,6 +3385,78 @@ class RollFinderDialog(QDialog, _RowPlayback):
             from .notices import notify
             notify(f"Playback speed {self.ctx.speed(step):.2f}x (the editor's speed too).", self)
 
+    # ---- v2.125: one roll that was said twice ----
+    def twins(self, x):
+        """The rows that may be this roll said again (roll_table), without those you called rolls of their own."""
+        from .roll_table import table
+        now = (id(self.all_rows), self.ctx.overrides())
+        if getattr(self, "_table_as", None) != now:
+            self._table, self._table_as = {r["key"]: r for r in table(self.log_rows())}, now
+        own = {o for (k, f), v in self.overrides.items() if f == "not_same" and v for o in ((v,) if k == x["key"] else (k,) if v == x["key"] else ())}
+        by_key = {y["key"]: y for y in self.all_rows}
+        return [by_key[k] for k in (self._table.get(x["key"]) or {}).get("same", ()) if k in by_key and k not in own]
+
+    def _fuller(self, a, b):
+        """(the row to keep, the one said again): the one with a number, then the one with more filled in, then the later one (the answer usually comes last)."""
+        def full(x):
+            r = x.get("result") or {}
+            return (r.get("total") is not None or r.get("nat") is not None, bool(x["event"].get("added_key")), sum(bool(v) for v in (x.get("vs"), x.get("effect"), x.get("used"), x.get("manual"), x.get("check_set"), r.get("bonus") is not None)), x["start"])
+        return (a, b) if full(a) >= full(b) else (b, a)
+
+    def merge_rolls(self, keep, again):
+        """Two rows that are one roll said twice: keep stays and counts, with what only the other one had; again is no longer counted and is kept in
+        keep's folder as the evidence. One Ctrl+Z takes all of it back. ValueError when they cannot be one."""
+        if keep is again or keep["type"] != "roll" or again["type"] != "roll":
+            raise ValueError("Only two rolls can be merged (damage taken that was only found cannot).")
+        if (keep["kind"] == "damage") != (again["kind"] == "damage"):
+            raise ValueError("One is a roll and the other is damage: put one in the folder of the other instead.")
+        when = self.fmt_time(keep["start"])[:8]
+        _o, parent, children = self._grouped(self.all_rows)
+        by_key = {y["key"]: y for y in self.all_rows}
+        head = lambda x: x["scene"] if x.get("scene") in by_key and by_key[x["scene"]].get("role") == "check" and by_key[x["scene"]].get("main_key") == x["key"] else x["key"]
+        mine, theirs = head(keep), head(again)
+        with self._one_step("two rolls merged"), self._together():
+            fill = []
+            if not (keep["character"] or keep["player"]) and (again["character"] or again["player"]):
+                fill.append((keep["key"], "who", again["character"] or again["player"]))
+            if keep["kind"] == "roll" and not keep.get("outcome") and again.get("outcome") in ("pass", "fail"):
+                fill.append((keep["key"], "outcome", again["outcome"]))
+            if keep["check"][0] == "unknown" and again["check"][0] != "unknown" and check_from_label(check_label(again["check"])):
+                fill.append((keep["key0"], "check", check_label(again["check"])))
+            fill += [(keep["key"], f, again[k]) for f, k in (("target", "vs"), ("effect", "effect"), ("used", "used")) if again.get(k) and not keep.get(k)]
+            if not keep.get("adv") and again.get("adv") in ("adv", "dis") and keep["kind"] == "roll" and not keep["dm_attack"]:
+                fill.append((keep["key"], "adv", again["adv"]))
+            for k, f, v in fill:
+                self._set_choice(k, f, v)
+            gone = [again]
+            if theirs != again["key"]:   # the same damage said again with it
+                total = lambda y: damage_total(y["result"]) if y.get("kind") == "damage" and y.get("result") else None
+                have = {total(y) for y in self._descend(by_key[mine], children)} - {None}
+                gone += [y for y in self._descend(by_key[theirs], children) if y is not again and total(y) is not None and total(y) in have]
+            for y in gone:
+                self._set_choice(y["key"], "outcome", "ignore")
+                self._set_choice(y["key"], "reason", f"the same roll as {when}")
+                self._set_choice(y["key"], "checked", "1")
+            if parent.get(theirs) != mine and theirs != mine and parent.get(mine) != theirs:
+                self._set_choice(theirs, "group_under", mine)
+        self._expanded.add(mine)
+        self._rebuild()
+
+    def not_same(self, a, b):
+        """They are two rolls: not asked about again."""
+        with self._one_step("two rolls of their own"):
+            self._set_choice(a["key"], "not_same", b["key"])
+        self.overrides = self.ctx.overrides()
+
+    def _merge_ask(self, a, b):
+        from .notices import notify
+        keep, again = self._fuller(a, b)
+        try:
+            self.merge_rolls(keep, again)
+        except ValueError as exc:
+            notify(str(exc), self); return
+        notify(f"Merged: the roll at {self.fmt_time(keep['start'])[:8]} counts; {self.fmt_time(again['start'])[:8]} is in its folder as said again. Ctrl+Z takes it back.", self)
+
     def _ignored_note(self, x):
         """v2.57: a short note each time a row is set to Ignore this number, so one set by accident is noticed."""
         from .notices import notify
@@ -3491,7 +3590,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         lines = {"roll": main.get("edit_id")}
         for y in kids:
             role = y.get("role")
-            if y["type"] == "line" and role in ("intent", "ask", "result", "target") and y.get("edit_id"):
+            if y["type"] == "line" and role in ("intent", "ask", "result", "target", "leap") and y.get("edit_id"):
                 lines[role] = y["edit_id"]
         dmg = [y for y in kids if y["type"] == "roll" and y["kind"] == "damage" and y.get("result")]
         if dmg:
@@ -3679,7 +3778,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         # v2.63.1: the result line and target line you chose; Result on the damage it came from; your note; the whole folder ticked
         kids = [y for y in self.all_rows if x.get("scene") and y.get("scene") == x["scene"]]
         now = {y.get("role"): y.get("edit_id") for y in kids if y["type"] == "line"}
-        for role, field in (("result", "result_line"), ("target", "target_line")):
+        for role, field in (("result", "result_line"), ("target", "target_line"), ("leap", "leap_line")):
             if lines.get(role) and lines[role] != now.get(role):
                 self._set_choice(k0, field, lines[role])
         if a.get("effect"):
@@ -5735,7 +5834,7 @@ class AddRollDialog(QDialog):
     ADV = [("Normal", ""), ("Advantage", "adv"), ("Disadvantage", "dis")]
     OUT = [("not said", ""), ("Pass / hit", "pass"), ("Fail / miss", "fail")]
     EFFECT = [("—", ""), ("Killed it", "killed"), ("Went down", "down"), ("Died", "died")]
-    SLOTS = ("ask", "intent", "roll", "damage", "damage2", "target", "result")
+    SLOTS = ("ask", "intent", "roll", "damage", "damage2", "leap", "target", "result")
 
     def __init__(self, people, line_text, time_text, parent=None, lines=None, anchor_id=None, targets=(), attacks=(),
                  custom_types=(), existing=None, preselect=None, fmt_time=None, who_of=None, editor_line=None,
@@ -6330,7 +6429,7 @@ def _mix_up(x):
 
 
 NO_ROW = ("ac|", "award|", "fight|", "covered|", "possible|")   # v2.84: choices that are not about one row
-FIELD_NAMES = {"title": "Award's title", "contest": "Contest or game", "possible_dismissed": "Possible roll dismissed", "linked": "Linked to a later number", "group_under": "In the folder of", "covered": "No rolls here (stretch)","note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
+FIELD_NAMES = {"not_same": "Not the same roll as", "leap_line": "Set off another attack", "title": "Award's title", "contest": "Contest or game", "possible_dismissed": "Possible roll dismissed", "linked": "Linked to a later number", "group_under": "In the folder of", "covered": "No rolls here (stretch)","note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
                "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
 EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 

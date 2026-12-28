@@ -359,6 +359,50 @@ def test_the_table_and_the_stats(phone):
     r = next(r for r in phone.call("table")["rows"] if r["key"] == k); assert not r["counts"] and "a joke" in r["why"]
 
 
+def test_one_roll_said_twice_is_merged(phone):
+    for eid, more in (("e9", {}), ("e11", {"target": "Crow"})): d = phone.call("save", edit_id=eid, a={"check": "Initiative" if eid == "e11" else "Roll (check not said)", "who": "Mira", "total": 8, **more}, how="add" if eid == "e9" else "")
+    rows = {r["key"]: r for r in d["rows"]}; late = rows[d["at"]]["main"]; first = roll(d, lambda r: r["own"] and r["type"] == "roll" and r["at"] < 200)["key"]
+    had = phone.db.roll_overrides(phone.run); d = phone.call("merge_rolls", key=late, other=first, keep=late); by = {r["key"]: r for r in d["rows"]}
+    assert d["at"] == late and not [r for r in phone.call("table")["rows"] if r["key"] == first and r["counts"]] and by[first]["reason"].startswith("the same roll as 00:05") and by[first]["checked"]
+    up = by[first]
+    while up["parent"]: up = by[up["parent"]]
+    assert up["main"] == late                                                                    # in the folder of the one that counts
+    phone.call("undo_roll"); assert phone.db.roll_overrides(phone.run) == had
+    phone.call("merge_rolls", want=409, key=late, other=late)
+
+
+def test_twins_are_asked_about_until_you_say(phone):
+    b = line(phone, "e11"); phone.call("line", id="e11", before=b["text"], was="S1", start=165, end=167)
+    d = phone.call("save", edit_id="e10", a={"check": "DEX save", "who": "Mira", "total": 29}, how="add"); phone.call("save", edit_id="e11", a={"check": "DEX save", "who": "Mira", "total": 29})
+    key = d["at"]; t = phone.call("twins", key=key)["rows"]; assert len(t) == 1 and t[0]["keep"] in (t[0]["key"], t[0]["main"])
+    phone.call("two_rolls", key=key, other=t[0]["key"]); assert phone.call("twins", key=key)["rows"] == [] == phone.call("twins", key=t[0]["key"])["rows"]
+
+
+def test_merging_at_the_pc(phone, app):
+    b = line(phone, "e11"); phone.call("line", id="e11", before=b["text"], was="S1", start=165, end=167)
+    phone.call("save", edit_id="e10", a={"check": "DEX save", "who": "Mira", "total": 29}, how="add"); phone.call("save", edit_id="e11", a={"check": "DEX save", "who": "Mira", "total": 29, "outcome": "pass"})
+    ed = phone.w._open_editors[0]; ed._ask_answers_use = lambda: False; ed.roll_finder(); app.processEvents(); d = ed._roll_finder; one, two = (x for x in d.all_rows if x["type"] == "roll" and (x["result"] or {}).get("total") == 29)
+    assert d.twins(one) == [two] and d._fuller(one, two)[0] is two; d._merge_ask(one, two)
+    rows = [x for x in d.all_rows if x["type"] == "roll" and (x["result"] or {}).get("total") == 29]; assert [x["outcome"] for x in rows] == ["ignore", "pass"]
+    d._undo_choice(); assert "ignore" not in [x["outcome"] for x in d.all_rows]; d.close(); app.processEvents()
+
+
+def test_matching_dice_set_off_another_attack(phone):
+    from app.roll_finder import matching_dice, read_results
+    assert read_results("We got two threes baby!") == [] and read_results("I got a two.")[0]["total"] == 2 and [r["total"] for r in read_results("two threes, so six damage")] == [6]
+    assert all(matching_dice(s) for s in ("Two threes!", "a pair of fours", "I rolled doubles")) and not any(matching_dice(s) for s in ("double nat 20", "double check", "two or three", "double damage"))
+    a = line(phone, "e7"); phone.call("line", id="e7", before=a["text"], was="S2", text="Two threes on the Chromatic Orb!")
+    g = phone.call("guess", edit_id="e5", kind="Spell attack")["lines"]; assert g["leap"] == "e7"
+    d = phone.call("save", edit_id="e5", a={"check": "Spell attack", "who": "Tov", "total": 17, "lines": {"roll": "e5", "leap": "e7"}}, how="replace"); own = roll(d, lambda r: r["key"] == d["at"])["own"]
+    assert json.loads(phone.db.roll_overrides(phone.run)[(own, "added")])["lines"]["leap"] == "e7" and roll(d, lambda r: r["title"] == "Set off another")["said"].startswith("Two threes")
+
+
+def test_an_orb_leap_is_shown_by_itself(phone):
+    a = line(phone, "e3"); phone.call("line", id="e3", before=a["text"], was="S1", text="I cast Chromatic Orb at it.", speaker="S2", start=40, end=42)
+    b = line(phone, "e7"); phone.call("line", id="e7", before=b["text"], was="S2", text="Two threes!")
+    d = phone.call("save", edit_id="e5", a={"check": "Spell attack", "who": "Tov", "total": 17, "outcome": "pass"}, how="replace"); r = roll(d, lambda r: r["title"] == "Set off another"); assert "Two threes" in r["said"] and "guessed" in r["note"]
+
+
 def test_what_may_be_one_roll_twice():
     from app.roll_table import table
     row = lambda key, t, who="Mira", n=12, kind="roll", **m: {"key": key, "start": t, "character": who, "kind": kind, "check": "Attack roll", "check_kind": "attack", "total": n, "outcome": "pass", **m}
@@ -384,6 +428,13 @@ def test_a_line_changed_on_the_pc_meanwhile_is_never_overwritten(phone):
     for name, more in (("line", {"text": "Typed on the phone."}), ("merge", {}), ("delete", {}), ("line_right", {})):
         d = phone.call(name, want=409, id="e11", before=a["text"], was="S1", **more); assert d["line"]["text"] == "Typed on the PC."
     assert saved(phone)["e11"]["text"] == "Typed on the PC."
+
+
+def test_when_a_line_is_said(phone):
+    a = line(phone, "e10"); phone.call("line", id="e10", before=a["text"], was="S2", start=104.2, end=105.9); b = line(phone, "e10"); assert (b["a"], b["b"], b["text"], b["speaker"]) == (104.2, 105.9, a["text"], "S2")
+    phone.call("line", id="e10", before=a["text"], was="S2", start=61.0, end=62.0); assert [r["id"] for r in phone.call("lines")["rows"]][5:8] == ["e5", "e10", "e6"] and saved(phone)["e10"]["start"] == 61.0   # it moved to its place
+    phone.call("line", want=409, id="e10", before=a["text"], was="S2", start=70, end=60)
+    phone.call("undo_text"); assert line(phone, "e10")["a"] == 104.2; phone.call("undo_text"); assert line(phone, "e10")["a"] == a["a"]
 
 
 def test_a_line_that_was_missing(phone):

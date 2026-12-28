@@ -2588,6 +2588,24 @@ class TranscriptEditor(QDialog):
         self.history.addItem("Added a line at "+fmt_time(start)); self._schedule_draft_save(); self._undo_capture()
         return seg["_edit_id"]
 
+    def set_line_times(self,edit_id,start,end):
+        """v2.125: where a line begins and ends, in seconds; it moves to its place in the list. One undo step. -> False when it is gone."""
+        row=self._row_for_edit_id(edit_id)
+        if row<0: return False
+        start,end=round(max(0.0,float(start)),3),round(float(end),3)
+        if end-start<0.05: raise ValueError("The end must be after the start. Nothing was changed.")
+        self._undo_capture(); self._ensure_row(row)
+        self._cw(row,0).setText(fmt_time(start)); self._cw(row,1).setText(fmt_time(end))
+        near=[self._row_segment(r)['start'] for r in (row-1,row+1) if 0<=r<self.table.rowCount()]
+        order=[self._row_segment(r)['start'] for r in range(max(0,row-1),min(self.table.rowCount(),row+2))]
+        if near and order!=sorted(order):   # it belongs elsewhere now
+            seg=next(s for s in self._read_rows() if s['_edit_id']==edit_id)
+            self._unregister_speaker_combo(self._cw(row,2)); self.table.removeRow(row)
+            to=next((r for r in range(self.table.rowCount()) if self._row_segment(r)['start']>start),self.table.rowCount())
+            self.table.insertRow(to); self._make_row_widgets(to,seg); self._reindex_text_editors(min(row,to))
+        self._rebuild_playback_index(); self.history.addItem("Line time set · "+fmt_time(start)); self._schedule_draft_save(); self._undo_capture()
+        return True
+
     def split_at_cursor(self):
         row=self._selected_row()
         if row<0: return

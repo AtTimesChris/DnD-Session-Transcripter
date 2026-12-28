@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.121"
+RESULTS_SINCE = "2.125"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -72,6 +72,15 @@ def corrected(text):
     if a is None or b is None or a == b or "one" in (m.group("a").lower(), m.group("b").lower()):
         return text, None   # "that one, no, 12" is not a number taken back
     return text[:m.start("a")] + text[m.start("b"):], a
+
+
+_MATCHING = re.compile(r"\b(?:two|three|four|five|2|3|4|5) (?:ones|twos|threes|fours|fives|sixes|sevens|eights)\b", re.I)
+_DOUBLES = re.compile(r"\b(?:double|(?:a )?pair of|matching) (?:ones|twos|threes|fours|fives|sixes|sevens|eights|dice)\b|\b(?:got|rolled|that'?s) (?:a )?doubles?\b(?! (?:check|damage|nat))", re.I)
+
+
+def matching_dice(text):
+    """v2.125: dice that show the same number, as said: "two threes", "a pair of fours", "I rolled doubles". What makes a Chromatic Orb leap on."""
+    return bool(_MATCHING.search(text or "") or _DOUBLES.search(text or ""))
 
 
 def said_faces(text):
@@ -364,6 +373,7 @@ def read_results(text):
         return []   # v2.46: counting squares of movement, not a roll
     if _STAT_BLOCK.search(text):
         return []   # v2.74: a stat block read out ("an average of 6 damage a hit, two attacks, +5 to hit")
+    text = _MATCHING.sub(" … ", text)   # v2.125: "we got two threes": two dice that both show 3, not a 2
     text = _HOW_MANY.sub(" … ", _DESCRIBES.sub(" … ", _NEEDED.sub(" … ", text or "")))   # v2.82, v2.83, v2.120
     text, taken_back = corrected(text)   # v2.84
     out, used = [], []

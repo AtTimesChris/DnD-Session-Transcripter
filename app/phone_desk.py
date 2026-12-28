@@ -1,0 +1,630 @@
+"""v2.122: what the phone page asks for, done in the program's own editor and roll finder.
+
+There are no rules about rolls or lines here: folders, ticks, undo and saving are the windows' own. The server's threads call ask(); the work is
+done one at a time on the window thread, because the database and the windows belong to it. Plan: docs/PHONE_PAGE_PLAN.md."""
+import json
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QApplication
+
+from .activity_log import once, result
+from .notices import hushed
+from .phone_server import Refused
+from .roll_walk import in_order, span
+
+ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
+PAGE_OF_LINES = 60
+READ_ONLY = {"sessions", "rolls", "possible", "lines", "around"}
+
+
+class _Job:
+    def __init__(self, name, args):
+        self.name, self.args, self.done = name, args, threading.Event()
+        self.answer, self.error, self.given_up = None, None, False
+
+
+class PhoneDesk(QObject):
+    _asked = Signal(object)
+    _phones = Signal(str)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.w, self.db = window, window.db
+        self._busy, self._finder, self._finder_run, self._choices = False, None, "", {}
+        self._opened, self._sounds = set(), {}   # editors opened from the phone; run id -> prepared recording
+        self._asked.connect(self._take, Qt.QueuedConnection)
+        self._phones.connect(self._save_phones, Qt.QueuedConnection)
+
+    # ---- from the server's threads ----
+    def ask(self, name, args):
+        if not hasattr(self, "do_" + name) or not name.isidentifier():
+            raise Refused("This page is older than the program: load it again.", 404)
+        job = _Job(name, args)
+        self._asked.emit(job)
+        if not job.done.wait(ANSWER_IN):
+            job.given_up = True   # not done later behind your back, unless it has begun already
+            raise Refused("The program on the PC is busy. Look at the list again before you repeat this.", 503)
+        if job.error is not None:
+            raise job.error
+        return job.answer
+
+    def sound(self, run_id):
+        return self._sounds.get(run_id, "")
+
+    def phones_changed(self, text):
+        self._phones.emit(text)
+
+    # ---- on the window thread ----
+    def _save_phones(self, text):
+        from .phone_rules import PHONES_KEY
+        self.db.meta_set(PHONES_KEY, text)
+
+    def _take(self, job):
+        if job.given_up:
+            return
+        if self._busy:   # a window being opened lets other events through
+            QTimer.singleShot(50, self, lambda: self._take(job)); return
+        self._busy = True
+        try:
+            box = QApplication.activeModalWidget()
+            if box is not None:
+                raise Refused(f"The program on the PC has a window open that waits for you ({box.windowTitle() or 'a question'}). Close it there first.", 423)
+            with hushed():
+                try:
+                    job.answer = getattr(self, "do_" + job.name)(**job.args)
+                finally:
+                    for ed in self.w._open_editors:
+                        ed.from_phone = False
+            if job.name not in READ_ONLY:
+                result("Phone page", job.name)
+        except Refused as exc:
+            job.error = exc
+        except TypeError as exc:
+            import logging
+            logging.getLogger("localsessionkeeper").exception("Phone page: %s", job.name)
+            job.error = Refused(f"That could not be read: {exc}" if "argument" in str(exc) else "That went wrong on the PC. The program's log says what.", 400)
+        except Exception as exc:
+            job.error = exc
+        finally:
+            self._busy = False
+            job.done.set()
+
+    # ---- the session's windows ----
+    def _editor(self, run):
+        """The editor of this version: the one open on the PC, or one opened minimised."""
+        w = self.w
+        ed = next((e for e in w._open_editors if e.run["id"] == run), None)
+        if ed is None:
+            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (str(run),)).fetchone()
+            if row is None:
+                raise Refused("That version is no longer there.", 404)
+            if w._diarizing_run_id == run:
+                raise Refused("Identify speakers is still writing to this session. Try again when it is finished.")
+            if getattr(w, "_opening_editor", False):
+                raise Refused("The program is opening a session. Try again in a moment.")
+            if (Path(w.config.get("backups_dir", "backups")) / "transcript_drafts" / f"{run}.json").exists():
+                raise Refused("This session has edits that were not saved. Open it once on the PC first: it asks what to do with them.")
+            self._let_go(keep=run)
+            w._opening_editor = True
+            try:
+                ed = w._build_editor(row, row["recording_id"], minimised=True)
+            finally:
+                w._opening_editor = False
+            self._opened.add(run)
+        wav = Path(w.config.get("recordings_dir", "recordings")) / "processed_audio" / f"{ed.run['recording_id']}.wav"
+        self._sounds[run] = str(wav) if wav.is_file() else ""
+        ed.from_phone = True   # until this request is answered: nothing is asked on the PC
+        return ed
+
+    def _rolls(self, run):
+        """The roll finder of this version: the one shown on the PC, else one of our own that is not shown. Never both at work."""
+        from shiboken6 import isValid
+        ed = self._editor(run)
+        shown = getattr(ed, "_roll_finder", None)
+        if shown is not None and isValid(shown) and shown.isVisible():
+            self._drop_finder()
+            d = shown
+            if d.ctx.version() != getattr(d, "_seen_version", None):
+                d._reload()
+            return d
+        mine = self._finder if self._finder is not None and isValid(self._finder) and self._finder_run == run else None
+        if mine is None:
+            self._drop_finder()
+            mine = ed.roll_finder(quiet=True)
+            if mine is None:
+                raise Refused("No rolls were found in this session.", 404)
+            mine.for_phone = True
+            self._finder, self._finder_run = mine, run
+        elif mine.ctx.version() != getattr(mine, "_seen_version", None) or mine.ctx.overrides() != self._choices:
+            mine._reload()   # lines or choices were changed on the PC meanwhile
+        return mine
+
+    def _keep(self, d):
+        """What is saved now: another state at the next request was made on the PC."""
+        if d is self._finder:
+            self._choices = d.ctx.overrides()
+
+    def _drop_finder(self):
+        from shiboken6 import isValid
+        d, self._finder = self._finder, None
+        if d is not None and isValid(d):
+            figures = getattr(d, "_progress_figures", None)
+            if figures:
+                d.ctx.save_progress(*figures)   # as its window does when it closes
+            d.deleteLater()
+
+    def _let_go(self, keep=""):
+        """Closes the sessions the phone opened, saved, except those you took up on the PC."""
+        if self._finder_run != keep:
+            self._drop_finder()
+        for ed in list(self.w._open_editors):
+            run = ed.run["id"]
+            if run in self._opened and run != keep:
+                self._opened.discard(run)
+                if ed.isMinimized():
+                    ed.close()
+
+    def finish(self):
+        self._drop_finder(); self._let_go()
+
+    def _row(self, d, key):
+        x = next((y for y in d.all_rows if y["key"] == key), None)
+        if x is None:
+            raise Refused("That row has changed since. The list was loaded again.", reload=True)
+        return x
+
+    @staticmethod
+    def _main(d, x):
+        """The roll a folder stands for, or the row itself."""
+        return next((y for y in d.all_rows if x.get("main_key") and y["key"] == x["main_key"]), x)
+
+    @staticmethod
+    def _outcomes(x):
+        from .roll_finder_dialog import DAMAGE_OUTCOMES, DM_OUTCOMES, OUTCOMES
+        if x["type"] != "roll" or x["kind"] not in ("roll", "damage"):
+            return []
+        return DAMAGE_OUTCOMES if x["kind"] == "damage" else DM_OUTCOMES if x["dm_attack"] else OUTCOMES
+
+    # ---- sessions ----
+    def do_sessions(self):
+        from .session_list import ROLL_PROGRESS_KEY, read_json, shown_title
+        runs = {}
+        for r in self.db.conn.execute("SELECT id, recording_id, created_at, segment_count, reviewed_count FROM transcript_runs ORDER BY created_at DESC, rowid DESC"):
+            runs.setdefault(r["recording_id"], []).append(r)
+        open_now = {e.run["id"] for e in self.w._open_editors}
+        out = []
+        for c in self.db.campaigns():
+            rows = []
+            for rec in self.db.recordings(c["id"]):
+                mine = sorted(runs.get(rec["id"], []), key=lambda r: (r["id"] in open_now, r["reviewed_count"] or 0, r["created_at"] or ""), reverse=True)
+                if not mine:
+                    continue
+                r = mine[0]; rolls = read_json(self.db.meta_get(ROLL_PROGRESS_KEY.format(r["id"])), None)
+                rows.append({"run": r["id"], "title": shown_title(rec["display_title"], rec["filename"]), "lines": r["segment_count"] or 0, "reviewed": r["reviewed_count"] or 0,
+                             "rolls": {"done": rolls.get("done"), "rows": rolls.get("rows")} if isinstance(rolls, dict) else None, "open": r["id"] in open_now, "versions": len(mine)})
+            if rows:
+                out.append({"name": c["name"], "sessions": rows, "current": c["id"] == self.w.current_campaign_id})
+        out.sort(key=lambda c: not c["current"])
+        return {"campaigns": out}
+
+    def do_leave(self):
+        self.finish()
+        return {}
+
+    # ---- rolls ----
+    def _show(self, d, x, depth, kids, below):
+        from .roll_finder import check_label
+        from .roll_finder_dialog import ADV, DM_EFFECTS, EFFECTS_LABEL, PLAYER_EFFECTS, ROLE_LABELS, _mix_up, read_as
+        main = self._main(d, x)
+        a, b = span(x, below)
+        own = (main.get("event") or {}).get("added_key") or ""
+        out = {"own": own, "initiative": main["type"] == "roll" and main["check"][0] == "initiative", "key": x["key"], "main": main["key"], "type": x["type"], "depth": depth, "kids": len(kids), "time": d.fmt_time(min([x["start"]] + [k["start"] for k in below]))[:8], "at": float(x["start"]),
+               "a": a, "b": b, "edit_id": x.get("edit_id"), "checked": bool(x.get("checked")), "reason": self._main(d, x).get("reason") or "", "number": bool(self._main(d, x).get("result")) or x["type"] == "taken", "left": sum(1 for k in below if k["type"] in ("roll", "taken") and not k.get("checked")),
+               "note": x.get("odd") or "", "odd": bool(x["type"] == "roll" and _mix_up(x)), "flags": list(x.get("flags") or []), "added": bool((x.get("event") or {}).get("added_key"))}
+        if x["type"] == "line":
+            role = x.get("role")
+            out.update(title=x["text"] if role == "check" else ROLE_LABELS.get(role, ""), said="" if role == "check" else x.get("text") or "", who=x.get("who") or "", read=x.get("read") or "")
+        elif x["type"] == "taken":
+            t = x["taken"]
+            out.update(title="Damage taken", said=t["text"], who=x["target"] or "", read=f"takes {t['amount']}")
+        else:
+            r = x["result"]
+            out.update(title="Damage taken" if x["dm_attack"] and x["kind"] == "damage" else "Damage" if x["kind"] == "damage" and not x["check_set"] and x["key"] != x["key0"] else check_label(x["check"]),
+                       said=r["text"] if r else x["event"].get("ask_text") or "", who=x["character"] or x["player"] or "", read=read_as(r) if r else "no number said", sheet=x["info"].get("label") or "")
+        if main["type"] in ("roll", "taken"):   # what can be set, on the roll the row stands for
+            m, roll = main, main["type"] == "roll"
+            kind = (out if m is x else {"title": "Damage taken" if roll and m["dm_attack"] and m["kind"] == "damage" else check_label(m["check"]) if roll else ""})["title"]
+            can = {"who": (m["target"] if not roll else m["character"] or m["player"]) or ""}
+            if roll:
+                can["kind"] = kind
+                if self._outcomes(m):
+                    can["outcome"] = {"now": m.get("outcome") or "", "guess": bool(m.get("outcome") and not m.get("manual")), "of": [[t, v] for t, v in self._outcomes(m)], "why": m.get("evidence") or ""}
+                if m["kind"] == "roll" and not m["dm_attack"]:
+                    can["adv"] = {"now": m.get("adv") or "", "of": [[t, v] for t, v in ADV]}
+                if (m["kind"] in ("damage", "healing") or m["key"] == m["key0"] and m["check"][0] in ("attack", "spell_attack", "unknown", "damage")) and not m["dm_attack"]:
+                    can["used"] = {"now": m.get("used") or "", "of": self._used(d, m)}
+            if m.get("side"):
+                can["target"] = {"now": m.get("vs") or "", "guess": "" if m.get("vs") else m.get("vs_suggest") or ""}
+                if m["side"] != "heal":
+                    can["effect"] = {"now": m.get("effect") or "", "guess": "" if m.get("effect") else EFFECTS_LABEL.get(m.get("effect_suggest"), ""), "of": [[t or "Nothing", v] for t, v in (PLAYER_EFFECTS if m["side"] == "player" else DM_EFFECTS)]}
+            if x.get("attack"):
+                can["target"] = {"now": x.get("folder_vs") or "", "guess": "" if x.get("folder_vs") else x.get("folder_vs_suggest") or ""}
+            out["can"] = can
+            if m is not x and roll:
+                out["read"] = out["read"] or read_as(m["result"] or {}) if m["result"] else "no number said"
+        return out
+
+    @staticmethod
+    def _used(d, m):
+        from . import roll_hints
+        return ([n for n, _rx in roll_hints.HEAL_SOURCES] if m["kind"] == "healing" else []) + d._used_names([m])
+
+    def _all(self, d):
+        """Every row in the order and folders of the roll finder's full list, whatever the list on the PC is filtered to."""
+        ordered, parent, children = d._grouped(d.all_rows)
+        rows = []
+        for x in ordered:
+            depth, p, seen = 0, parent.get(x["key"]), set()
+            while p and p not in seen:
+                seen.add(p); depth += 1; p = parent.get(p)
+            rows.append(dict(self._show(d, x, depth, children.get(x["key"]) or [], d._descend(x, children)), parent=parent.get(x["key"], "")))
+        self._keep(d)
+        pct, done, of = getattr(d, "_progress_figures", (0, 0, 0))
+        return dict(self._names(d), rows=rows, progress={"pct": pct, "done": done, "of": of})
+
+    def _names(self, d):
+        """What the boxes of a roll can be set to."""
+        from .roll_finder import DM_CHOICES, check_choices
+        return {"people": d._who_names(), "kinds": in_order([label for label, _c in check_choices() + DM_CHOICES]), "targets": sorted(set(d._target_names) | {x["vs"] for x in d.all_rows if x.get("vs")}, key=str.casefold),
+                "sound": bool(self._sounds.get(d.ctx.run_id))}
+
+    def do_rolls(self, run):
+        d = self._rolls(run)
+        once("Phone page, rolls", f"run={run}")
+        return self._all(d)
+
+    def _tick(self, d, x, on, opened):
+        """✓ as in the window: what is ticked with a folder is the window's own rule, for the folder as it stands on the phone."""
+        kept = d._parent, d._children, d._expanded
+        _o, d._parent, d._children = d._grouped(d.all_rows)
+        d._expanded = {x["key"]} if opened else set()
+        try:
+            rows = d._with_rows_under(x)
+        finally:
+            d._parent, d._children, d._expanded = kept
+        d._set_checked(rows, bool(on))
+
+    def do_tick(self, run, key, on=True, opened=False):
+        d = self._rolls(run)
+        self._tick(d, self._row(d, key), on, opened)
+        return self._all(d)
+
+    def do_mark(self, run, key, value, reason="", opened=False):
+        """No roll, Ignore, Pass…, and ticked: one step for undo (the keys N, I, P and F)."""
+        d = self._rolls(run); x = self._row(d, key); m = self._main(d, x)
+        self._allowed(m, value)
+        with d._one_step("a roll marked on the phone"):
+            d._set_outcome(m["key"], value, reason=str(reason)[:200])
+            self._tick(d, x, True, opened)
+        return self._all(d)
+
+    def _allowed(self, m, value):
+        if value not in [v for _t, v in self._outcomes(m)]:
+            raise Refused("That does not fit this row.")
+
+    def do_set(self, run, key, field, value):
+        """One box of a row: who, kind, outcome, adv, target, effect or used."""
+        d = self._rolls(run); x = self._row(d, key); m = self._main(d, x); value = str(value or "").strip()[:200]; offer = None
+        roll = m["type"] == "roll"
+        if m["type"] not in ("roll", "taken"):
+            raise Refused("There is nothing to set on this row.")
+        if field == "who":
+            offer = self._who(d, m, value)
+        elif field == "kind" and roll:
+            from .roll_finder import DM_CHOICES, check_choices
+            if value not in [t for t, _c in check_choices() + DM_CHOICES]:
+                raise Refused("That kind of roll is not on the list.")
+            d._set_field(m["key"], "check", value)
+        elif field == "outcome" and roll:
+            self._allowed(m, value); d._set_outcome(m["key"], value, reason="")
+        elif field == "adv" and roll and m["kind"] == "roll" and not m["dm_attack"] and value in ("", "adv", "dis", "both"):
+            d._set_adv(m["key"], value)
+        elif field == "used" and roll and not m["dm_attack"]:
+            d._set_field(m["key"], "used", value)
+        elif field == "target" and x.get("attack"):
+            d._set_folder_target(x, value)
+        elif field == "target" and m.get("side"):
+            d._set_combat(m["key"], "target", value, m.get("vs", ""))
+        elif field == "effect" and m.get("side") in ("player", "dm") and value in ("", "killed", "down", "died"):
+            d._set_combat(m["key"], "effect", value, m.get("effect", ""))
+        else:
+            raise Refused("That does not fit this row.")
+        if getattr(d, "_behind", False):
+            d._rebuild()   # the phone shows no box of its own that could be right while the row is not
+        return dict(self._all(d), offer=offer)
+
+    def _who(self, d, m, name):
+        """Who, and when the line itself has another speaker: that correction, offered (the window puts it in its lines panel to be applied)."""
+        from .roll_walk import listed_name
+        waiting = dict(d._speaker_edits)
+        d._set_who(m["key"], listed_name(name, d._who_names()))
+        new = {k: v for k, v in d._speaker_edits.items() if waiting.get(k) != v}
+        if not new:
+            return None
+        d._speaker_edits = waiting; d.apply_btn.setEnabled(bool(d._edits or waiting))
+        if not (d._edits or waiting):
+            d._show_context(d.table.currentRow(), keep=True)   # its lines panel said "(Apply)"
+        eid, sid = next(iter(new.items())); line = next(s for s in d.segments if s["_edit_id"] == eid)
+        return {"id": eid, "text": line.get("text", ""), "was": line.get("speaker_id") or "", "speaker": sid, "from_name": d.ctx.who(line.get("speaker_id") or "") or "nobody", "to_name": d.ctx.who(sid), "reviewed": bool(line.get("speaker_confirmed"))}
+
+    def do_folder(self, run, key, under=""):
+        """A row taken out of its folder, or put in the folder of another roll. Only how they are shown."""
+        d = self._rolls(run); x = self._row(d, key)
+        if under == key:
+            raise Refused("A row cannot be in its own folder.")
+        d._bulk([self._row(d, under), x], "group") if under else d._bulk([x], "ungroup")
+        return self._all(d)
+
+    def do_undo_roll(self, run):
+        d = self._rolls(run)
+        now = dict(d.ctx.overrides())
+        if not any(v not in (None, "") for v in now.values()) and not d._steps.newest(now, d.ctx.override_times()):
+            raise Refused("Nothing to undo.")
+        d._undo_choice()
+        return self._all(d)
+
+    # ---- possible rolls, and a roll of your own ----
+    def _candidates(self, d):
+        return sorted(d._possible_list(), key=lambda c: (bool(c.get("less")), float(c["start"])))
+
+    def do_possible(self, run):
+        from .roll_finder_dialog import why_with_ask
+        d = self._rolls(run); out = []
+        for c in self._candidates(d):
+            asked = c.get("trigger_start")
+            out.append({"key": c["key"], "time": d.fmt_time(c["start"])[:8], "a": float(c["start"]), "b": float(c["end"]), "ask": min(float(asked), c["start"]) if asked is not None else max(0.0, c["start"] - 12),
+                        "who": c.get("who") or (d.ctx.who(c["speaker_id"]) if c.get("speaker_id") else ""), "number": c.get("total") if c.get("second") else c.get("number"), "guessed": bool(c.get("unsaid")), "kind": c.get("probably") or "", "said": c.get("text") or "",
+                        "why": why_with_ask(c, d.fmt_time), "less": bool(c.get("less")), "edit_id": c.get("edit_id")})
+        self._keep(d)
+        return dict(self._names(d), rows=out)
+
+    def do_dismiss(self, run, key):
+        d = self._rolls(run)
+        c = next((c for c in d._possible_list() if c["key"] == key), None)
+        if c is None:
+            raise Refused("That one is no longer on the list.", reload=True)
+        d._dismiss_possible(c); d.overrides = dict(d.ctx.overrides()); self._keep(d)
+        return self.do_possible(run)
+
+    # The Add / Edit roll window itself, filled in from the phone and never shown: what each kind of roll keeps, and how, is its own rule.
+    TEXTS = ("check", "who", "note", "adv", "outcome", "target", "used", "effect", "cause", "extra_from", "found")
+    NUMBERS = ("total", "damage", "ac", "dc", "extra_damage", "nat", "die", "dice")
+    SLOTS = ("ask", "intent", "roll", "target", "result")
+
+    def _form(self, d, key, edit_id, candidate, fill=None):
+        """The window for a row (edit), a possible roll or a line (add), as the PC opens it."""
+        by_id = {s.get("_edit_id"): s for s in d.segments}
+        if key:
+            x = self._row(d, key); main, _head = d._folder_main(x); own = (main.get("event") or {}).get("added_key")
+            if main["type"] != "roll":
+                raise Refused("Damage taken that was found has no such window. Set its boxes here, or add a roll on its line.")
+            seg = by_id.get(d._added.get(own, {}).get("edit_id") if own else main.get("edit_id")) or by_id.get(x.get("edit_id"))
+            ways = {"key": own} if own else {"edit_row": x}
+        elif candidate:
+            c = next((c for c in d._possible_list() if c["key"] == candidate), None)
+            if c is None:
+                raise Refused("That one is no longer on the list.", reload=True)
+            seg, guess = d._possible_guess(c); ways = {"guess": guess}
+        else:
+            seg, ways = by_id.get(edit_id), {}
+        if seg is None:
+            raise Refused("That line is no longer in the transcript.", reload=True)
+        f = d._roll_form(seg, fill=fill, **ways)
+        f["dlg"].deleteLater()
+        return dict(f, seg=seg, own=ways.get("key"), editing_found="edit_row" in ways)
+
+    def do_form(self, run, key="", edit_id="", candidate=""):
+        """What the window opens with, and what each kind of roll has fields and lines for."""
+        from .manual_roll import LABELS, family, manual_check, type_names
+        d = self._rolls(run); f = self._form(d, key, edit_id, candidate); dlg = f["dlg"]
+        a = dict(f["opened"] or f["existing"])
+        kinds = type_names(f["custom"])
+        if a.get("check") and a["check"] not in kinds:
+            kinds.insert(0, a["check"])
+        families = {k: family(manual_check(k)) for k in kinds}
+        self._keep(d)
+        return dict(self._names(d), a=a, kinds=kinds, families=families, labels={fam: {k: v for k, v in LABELS.get(fam, LABELS["check"]).items() if v} for fam in set(families.values())},
+                    said=f["seg"].get("text") or "", at=float(f["seg"]["start"]), end=float(f["seg"]["end"]), edit_id=f["seg"]["_edit_id"], editing=bool(f["own"] or f["editing_found"]), own=f["own"] or "",
+                    attacks=[[dlg.link.itemText(i), dlg.link.itemData(i)] for i in range(1, dlg.link.count())], more=[n for n, k in (("re-rolls", "rerolls"), ("the other side's rolls", "against")) if a.get(k)])
+
+    def _filled(self, d, before, a):
+        """The fields from the phone over what the window opened with; a field left empty is cleared."""
+        if not isinstance(a, dict):
+            raise Refused("That could not be read.", 400)
+        out = dict(before)
+        for k in self.TEXTS:
+            if k in a:
+                out[k] = str(a[k] or "").strip()[:300]
+        for k in self.NUMBERS:
+            if k in a:
+                try:
+                    out[k] = None if a[k] in (None, "") else int(a[k])
+                except (TypeError, ValueError):
+                    raise Refused("A number was expected.") from None
+                if out[k] is not None and not -99 <= out[k] <= 999:
+                    raise Refused("That number is too large.")
+        for k in ("shield", "half", "estimated"):
+            if k in a:
+                out[k] = bool(a[k])
+        if "link_to" in a:
+            out["link_to"] = None if a["link_to"] in (None, "") else float(a["link_to"])
+        if isinstance(a.get("order"), list):
+            out["order"] = [{"name": str(x.get("name") or "").strip()[:100], "total": int(x["total"])} for x in a["order"][:10] if str(x.get("total") or "").lstrip("-").isdigit() and str(x.get("name") or "").strip()]
+        if isinstance(a.get("lines"), dict):
+            here = {s.get("_edit_id") for s in d.segments}
+            lines = {k: v for k, v in a["lines"].items() if k in self.SLOTS and v in here}
+            damage = [v for v in a["lines"].get("damage") or [] if v in here][:2]
+            out["lines"] = dict(lines, **({"damage": damage} if damage else {}))
+        if out.get("adv") not in ("", None, "adv", "dis") or out.get("outcome") not in ("", None, "pass", "fail") or out.get("nat") not in (None, 1, 20) or out.get("effect") not in ("", None, "killed", "down", "died"):
+            raise Refused("That could not be read.", 400)
+        if not out.get("check"):
+            raise Refused("Choose what kind of roll it was.")
+        return {k: v for k, v in out.items() if v not in (None, "")}
+
+    def do_save(self, run, a, key="", edit_id="", candidate="", how=""):
+        """Saves a roll as the window does. When there is a row on the line already, that is asked on the phone (how)."""
+        from .manual_roll import unkept_fields
+        from .roll_finder import check_label
+        from .roll_finder_dialog import damage_total, read_as
+        if how not in ("", "fill", "replace", "add"):
+            raise Refused("That could not be read.", 400)
+        d = self._rolls(run); first = self._form(d, key, edit_id, candidate); fill = self._filled(d, first["opened"] or first["existing"], a)
+        v = self._form(d, key, edit_id, candidate, fill=fill)["dlg"].values(); found = first["found"]
+        if found is not None and not first["own"] and not first["editing_found"] and not how:
+            r = found.get("result") or {}
+            same = v.get("total") in (None, r.get("total"), damage_total(r)) and not unkept_fields(v, first["opened"] or {})
+            raise Refused(f"There is a row on this line already: {check_label(found['check'])}, {read_as(r) or 'no number'}, {found.get('character') or found.get('player') or 'no one'}.",
+                          ask=([["Fill in that row", "fill"]] if same else []) + [["Replace it", "replace"], ["Add beside it", "add"]])
+        had = set(d._added)
+        d._save_roll(v, first["seg"], first["own"], first["existing"], found, first["custom"], editing_found=first["editing_found"], opened=first["opened"], how=how or None)
+        new = first["own"] or next(iter(set(d._added) - had), "")
+        rows = self._all(d)
+        at = next((r["key"] for r in rows["rows"] if new and r["own"] == new), "") or (key if any(r["key"] == key for r in rows["rows"]) else "")
+        return dict(rows, at=at)
+
+    def do_remove(self, run, own):
+        """A roll you added is taken away; Undo brings it back."""
+        d = self._rolls(run)
+        if own not in d._added:
+            raise Refused("That roll is no longer there.", reload=True)
+        d._drop_added(own)
+        return self._all(d)
+
+    def do_together(self, run, key):
+        """The initiative rolls said around this one, in its folder. Only how they are shown."""
+        d = self._rolls(run); x = self._row(d, key)
+        rows = self._all(d)["rows"]; tops = [r for r in rows if not r["parent"] and r["initiative"]]
+        if key not in [r["key"] for r in tops]:
+            raise Refused("Start from an initiative roll that is not in a folder yet.")
+        i = next(n for n, r in enumerate(tops) if r["key"] == key); lo = hi = i
+        while lo and tops[lo]["at"] - tops[lo - 1]["at"] <= 45:
+            lo -= 1
+        while hi + 1 < len(tops) and tops[hi + 1]["at"] - tops[hi]["at"] <= 45:
+            hi += 1
+        others = [self._row(d, r["key"]) for n, r in enumerate(tops) if lo <= n <= hi and n != i]
+        if not others:
+            raise Refused("There is no other initiative roll within 45 seconds.")
+        d._bulk([x, *others], "group")
+        return self._all(d)
+
+    # ---- the text ----
+    LISTS = (("all", "All lines"), ("open", "Not Reviewed yet"), ("first", "Most doubtful, not Reviewed"), ("words", "Reviewed, words doubtful"), ("voices", "Unsure who speaks"))
+
+    def _listed(self, ed, which):
+        """The ids of the lines in one of the lists, None for all: the lists of the editor's own Show."""
+        if which == "open":
+            return {s["_edit_id"] for s in ed._rows_shared() if not s["speaker_confirmed"]}
+        if which == "first":
+            return ed._check_groups()["first"]
+        if which == "words":
+            return ed._words_to_check()
+        if which == "voices":
+            return ed._voice_key_rows()
+        return None
+
+    @staticmethod
+    def _line(ed, s):
+        from .transcript_editor import fmt_time
+        return {"id": s["_edit_id"], "time": fmt_time(s["start"])[:8], "a": s["start"], "b": s["end"], "speaker": s["speaker_id"], "who": ed._who(s["speaker_id"]) if s["speaker_id"] else "", "text": s["text"], "reviewed": bool(s["speaker_confirmed"])}
+
+    def _speakers(self, ed):
+        return [[sid, ed._who(sid)] for sid in ed._speaker_ids()]
+
+    def do_lines(self, run, which="all", start=0, at=None, find=""):
+        """A page of lines. at: the page from this second on; find: only lines with these words."""
+        ed = self._editor(run)
+        rows, wanted, find = ed._rows_shared(), self._listed(ed, which), str(find or "").strip().casefold()
+        rows = [s for s in rows if (wanted is None or s["_edit_id"] in wanted) and (not find or find in s["text"].casefold())]
+        start = max(0, int(start))
+        if at is not None:
+            start = next((i for i, s in enumerate(rows) if s["end"] > float(at)), max(0, len(rows) - 1))
+        return {"rows": [self._line(ed, s) for s in rows[start:start + PAGE_OF_LINES]], "start": start, "of": len(rows), "speakers": self._speakers(ed), "lists": [list(x) for x in self.LISTS], "sound": bool(self._sounds.get(run))}
+
+    def do_around(self, run, at, before=12, after=35):
+        ed = self._editor(run); at = float(at); a, b = at - min(300.0, float(before)), at + min(300.0, float(after))
+        return {"rows": [self._line(ed, s) for s in ed._rows_shared() if a <= s["start"] <= b][:150], "speakers": self._speakers(ed)}
+
+    def _still(self, ed, id, before, was):
+        """The line's row, when it is as the phone showed it. Otherwise nothing is changed and the phone shows how it is now."""
+        row = ed._row_for_edit_id(id)
+        if row < 0:
+            raise Refused("That line is gone: it was split, merged or removed. The list was loaded again.", reload=True)
+        now = ed._row_segment(row)
+        if now["text"] != str(before).strip() or (now["speaker_id"] or "") != (was or ""):
+            raise Refused("This line was changed on the PC meanwhile. Nothing was changed; it is shown as it is now.", line=self._line(ed, now))
+        return row
+
+    def _lines_after(self, ed, id):
+        row = ed._row_for_edit_id(id)
+        return {"line": self._line(ed, ed._row_segment(row)) if row >= 0 else None}
+
+    def do_line(self, run, id, before, was="", text=None, speaker=None, reviewed=None):
+        """Words, speaker and Reviewed of one line. before and was: the words and speaker the phone showed."""
+        ed = self._editor(run); self._still(ed, id, before, was)
+        text = None if text is None else " ".join(str(text).split())
+        if text == "":
+            raise Refused("A line needs words. Use Delete to take it out.")
+        if speaker and speaker not in ed._speaker_ids():
+            raise Refused("That speaker is not in this session.")
+        words = {id: text} if text is not None and text != str(before).strip() else {}
+        people = {id: speaker} if speaker is not None and speaker != (was or "") else {}
+        try:
+            n = ed.apply_line_changes(words, speakers=people, where="Phone", ask=False) if words or people else 0
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        if reviewed is not None:
+            ed.set_line_reviewed(id, bool(reviewed))
+        return dict(self._lines_after(ed, id), changed=n, split=bool(words) and ("|" in text or "{" in text))
+
+    def do_new_line(self, run, id, before, was="", where="after", text="", speaker="", at=None):
+        """Words that were said and have no line yet."""
+        ed = self._editor(run); self._still(ed, id, before, was)
+        text = " ".join(str(text).split())
+        if not text or "|" in text or "{" in text:
+            raise Refused("Type the words of one person.")
+        if speaker and speaker not in ed._speaker_ids():
+            raise Refused("That speaker is not in this session.")
+        if where not in ("before", "after", "at") or where == "at" and at is None:
+            raise Refused("That could not be read.", 400)
+        return self._lines_after(ed, ed.insert_line(id, where, text, speaker, at))
+
+    def do_line_right(self, run, id, before, was=""):
+        """The line is right as it is: Reviewed, or when it is Reviewed already, its words are right (it leaves the doubtful list)."""
+        ed = self._editor(run); row = self._still(ed, id, before, was)
+        if ed._row_reviewed(row):
+            ed._say_words_ok(row)
+        else:
+            ed.set_line_reviewed(id, True)
+        return self._lines_after(ed, id)
+
+    def do_merge(self, run, id, before, was=""):
+        ed = self._editor(run); row = self._still(ed, id, before, was)
+        if row == 0:
+            raise Refused("This is the first line.")
+        above = ed._row_edit_id(row - 1)
+        ed._undo_capture(); ed._merge_row(row, ask=False); ed._undo_capture()
+        return self._lines_after(ed, above)
+
+    def do_delete(self, run, id, before, was=""):
+        ed = self._editor(run); row = self._still(ed, id, before, was)
+        ed._undo_capture(); ed._remove_row(row); ed._undo_capture()
+        return {"line": None}
+
+    def do_undo_text(self, run):
+        ed = self._editor(run)
+        if not (ed._undo_stack or getattr(ed, "_ok_said", None)):
+            raise Refused("Nothing to undo in the text since this session was opened.")
+        ed.undo()
+        return {}

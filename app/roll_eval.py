@@ -280,12 +280,17 @@ def _who(row):
     return row.get("player") or row.get("character") or "?"
 
 
+HEARD_ON = 120.0   # v2.121: as roll_walk.RUNS_ON: between rows further apart nobody listened, so nothing is known there
+
+
 def stretches(rows):
-    """[[start, end]] of the runs of rows you ticked Checked with no unticked row between them (rows in time order).
+    """[[start, end]] of the runs of rows you ticked Checked with no unticked row between them (rows in time order), and not more than HEARD_ON apart.
     Only inside these is every roll known, so only there can a row with no answer be counted as "not a roll"."""
     out, run = [], []
     for x in sorted(rows, key=lambda y: float(y.get("start") or 0)):
         if x.get("checked"):
+            if run and float(x.get("start") or 0) - run[-1] > HEARD_ON:
+                out.append([run[0] - 1.0, run[-1] + 1.0]); run = []
             run.append(float(x.get("start") or 0))
         elif run:
             out.append([run[0] - 1.0, run[-1] + 1.0]); run = []
@@ -396,6 +401,8 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
         if not row:
             out(f"{os.path.basename(f)}: its transcript version is not in the database"); continue
         run = dict(row)
+        # v2.121: the finder alone: with your choices on its rows, every row you corrected was right (only in this copy)
+        db.conn.execute("delete from roll_overrides where run_id=?", (run["id"],)); db.conn.commit()
         ed = te.TranscriptEditor(run, None, None, [], [], {}, os.path.join(tmp, "b"), None, None, None, name_db=db, campaign_id=run["cid"])
         ed.roll_finder()
         d = getattr(ed, "_roll_finder", None)

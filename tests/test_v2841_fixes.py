@@ -228,7 +228,7 @@ def test_a_campaign_counts_a_session_transcribed_twice_once(app, tmp_path, monke
     from test_v284_reviewing import log
     choices, seen = {}, {}
     d = _finder(app, tmp_path, monkeypatch, choices)
-    d.ctx.campaign_logs = lambda: [("r1", "One.m4a", [log("One.m4a", "Mira", 10)]), ("r2", "One.m4a", [log("One.m4a", "Mira", 10)])]
+    d.ctx.campaign_logs = lambda: [(r, "One.m4a", [dict(log("One.m4a", "Mira", 10), total=9)]) for r in ("r1", "r2")]
 
     class Seen:
         def __init__(self, stats, *_a, rows=(), **_k): seen.update(stats=stats, rows=rows)

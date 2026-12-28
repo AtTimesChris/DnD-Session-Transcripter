@@ -1,0 +1,290 @@
+"""v2.122: the phone page itself (one page, no other files, nothing from the internet). NONCE is filled in by phone_server for every load.
+
+Words from the session are only ever put in as text (textContent), never as HTML. What a tap does is decided in the program (phone_desk)."""
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sessions"><meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="icon" type="image/png" href="/icon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>SessionKeeper</title>
+<style nonce="NONCE">
+:root{color-scheme:light dark;--bg:#f4f5f7;--card:#fff;--ink:#1b1f24;--dim:#5b6470;--line:#d5dae0;--act:#1f6f54;--act-ink:#fff;--soft:#e3efe9;--warn:#8a4b00;--warn-bg:#fdf0dc;--now:#fff3b0}
+@media(prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1f242a;--ink:#e8ebee;--dim:#a0a9b4;--line:#38404a;--act:#3fa37e;--act-ink:#08130e;--soft:#22382f;--warn:#f0b866;--warn-bg:#3a2c16;--now:#4a4420}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;-webkit-text-size-adjust:100%;overflow-wrap:anywhere}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.45}button.main{background:var(--act);color:var(--act-ink);border-color:var(--act);font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--act);outline-offset:1px}
+input,select,textarea{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+textarea{min-height:110px;resize:vertical}
+header{padding:calc(6px + env(safe-area-inset-top)) 10px 6px;background:var(--card);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+header h1{font-size:17px;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+nav{display:flex;background:var(--card);border-bottom:1px solid var(--line)}
+nav button{flex:1;border:0;border-radius:0;border-bottom:3px solid transparent;background:none;padding:6px 4px}
+nav button[aria-current=true]{border-color:var(--act);font-weight:600}
+main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px;position:relative}
+main>div{max-width:760px;margin:0 auto}
+footer{background:var(--card);border-top:1px solid var(--line);padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+footer .bar{display:flex;gap:8px;max-width:760px;margin:0 auto;align-items:center}footer .bar+.bar{margin-top:8px}
+footer .bar button{flex:1;padding:8px 4px;font-size:15px}footer .bar .wide{flex:2}
+.item{display:flex;gap:8px;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 6px;padding:0;align-items:stretch}
+.item .open{flex:1;min-width:0;border:0;background:none;text-align:left;padding:9px 10px}
+.item .side{border:0;background:none;min-width:46px;padding:0 10px;color:var(--dim)}
+.item.done{background:var(--soft)}.item.now{background:var(--now)}
+.d1{margin-left:16px;width:calc(100% - 16px)}.d2{margin-left:32px;width:calc(100% - 32px)}.d3{margin-left:44px;width:calc(100% - 44px)}
+.top{display:flex;gap:8px;font-size:14px;color:var(--dim)}.top b{color:var(--ink);font-size:16px;flex:1}
+.dim{color:var(--dim);font-size:14px}.note{color:var(--warn);font-size:14px}.said{margin:3px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.card h2{font-size:19px;margin:0 0 4px}.card .said{font-size:18px}
+.warn{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:6px 9px;margin:6px 0;font-size:14px}
+.field{margin:12px 0 0}.field>span,.field>label{display:block;font-size:14px;color:var(--dim);margin-bottom:4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips button[aria-pressed=true]{background:var(--act);color:var(--act-ink);border-color:var(--act);font-weight:600}
+.toggle[aria-pressed=true]{background:var(--act);color:var(--act-ink)}.chips button.guess[aria-pressed=true]{background:var(--soft);color:var(--ink);font-weight:400;border-style:dashed}
+.item.role{border-color:var(--act);border-width:2px}.check{display:flex;gap:10px;align-items:center;margin-top:12px}.check input{width:26px;min-height:26px}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.row>*{flex:1}
+#toast{position:fixed;left:10px;right:10px;bottom:calc(140px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);border-radius:10px;padding:10px 14px;z-index:9;max-width:740px;margin:0 auto}
+#busy{position:fixed;top:0;left:0;right:0;height:3px;background:var(--act);animation:b 1s infinite alternate;z-index:9}@keyframes b{from{opacity:.25}to{opacity:1}}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);width:min(560px,94vw);max-height:88vh;overflow:auto;padding:14px}dialog::backdrop{background:#0008}
+@media(prefers-reduced-motion:reduce){#busy{animation:none}}
+</style></head><body>
+<div id="busy" hidden></div>
+<header><button id="back" aria-label="Back" hidden>‹ Back</button><h1 id="title">SessionKeeper</h1><button id="undo" hidden>Undo</button></header>
+<nav id="tabs" hidden><button data-t="rolls">Rolls</button><button data-t="possible">Missed?</button><button data-t="text">Text</button></nav>
+<main id="main" tabindex="-1"><div id="view"></div></main><footer id="foot" hidden></footer>
+<div id="toast" role="status" hidden></div><dialog id="box"></dialog><audio id="audio" preload="auto"></audio>
+<script nonce="NONCE">
+"use strict";
+const $=id=>document.getElementById(id), view=$("view"), foot=$("foot"), audio=$("audio");
+const mem=(k,d)=>{try{return JSON.parse(localStorage.getItem("lsk."+k))??d}catch{return d}}, keep=(k,v)=>{try{localStorage.setItem("lsk."+k,JSON.stringify(v))}catch{}};
+const S={run:"",title:"",tab:"rolls",screen:"sessions",rows:[],meta:{},open:new Set(),key:"",only:mem("only","left"),speed:mem("speed",1),auto:mem("auto",true),poss:[],pkey:"",less:false,
+ lines:[],start:0,of:0,which:"all",find:"",line:"",speakers:[],lists:[],scroll:{}};
+let busy=0, load=0;
+
+/* small helpers */
+function el(tag,props,...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(props||{})){if(k==="on")e.addEventListener("click",v);else if(k==="cls")e.className=v;else if(k.startsWith("aria-")||k==="for")e.setAttribute(k,v);else e[k]=v}
+ for(const c of kids.flat(Infinity))if(c!==null&&c!==undefined&&c!==false)e.append(c);return e}
+const btn=(text,on,cls)=>el("button",{on,cls:cls||"",type:"button"},text);
+let toastTimer;function toast(t){$("toast").textContent=t;$("toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").hidden=true,Math.min(9000,2500+t.length*45))}
+$("toast").onclick=()=>$("toast").hidden=true;
+class Stop extends Error{constructor(d,s){super(d.error||"That did not work.");this.data=d;this.status=s}}
+/* quiet: loading beside what you do, so it holds no tap back */
+async function call(name,args,quiet){
+ if(!quiet){busy++;$("busy").hidden=false}
+ try{let r;try{r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:JSON.stringify(args||{}),credentials:"same-origin"})}
+  catch{throw new Stop({error:"The PC cannot be reached. Is Tailscale connected here, and the program open on the PC?"},0)}
+  let d;try{d=await r.json()}catch{d={error:"The PC gave no answer. Try again."};if(r.ok)throw new Stop(d,0)}
+  if(r.status===401){pairing();throw new Stop(d,401)}
+  if(!r.ok)throw new Stop(d,r.status);return d}
+ finally{if(!quiet&&!--busy)$("busy").hidden=true}}
+/* one tap at a time: a second one while the first is on its way would act on a list that is about to change */
+async function act(fn){if(busy)return;try{await fn()}catch(e){if(!(e instanceof Stop)){toast("Something went wrong on this page: "+e.message);throw e}
+ if(e.status!==401)toast(e.message);if(e.data.reload){try{await refresh()}catch{}}return e}}
+function ask(title,value){return new Promise(ok=>{const b=$("box"),i=el("input",{id:"ask",value});i.setAttribute("aria-label",title);b.replaceChildren(el("h2",{},title),i,el("div",{cls:"row"},btn("Cancel",()=>{b.close();ok(null)}),btn("OK",()=>{b.close();ok(i.value.trim())},"main")));b.oncancel=()=>ok(null);b.showModal();i.focus()})}
+function choose(title,options,text){return new Promise(ok=>{const b=$("box");b.replaceChildren(el("h2",{},title),text?el("p",{},text):null,...options.map(([t,v,c])=>el("div",{cls:"row"},btn(t,()=>{b.close();ok(v)},c))),el("div",{cls:"row"},btn("Cancel",()=>{b.close();ok(null)})));b.oncancel=()=>ok(null);b.showModal()})}
+
+/* sound: one player with half an hour of the recording in it, so going on, back and to the next row is only moving in it */
+const P={from:0,run:"",stop:null,want:null,on:false}, HALF=1800;
+const now=()=>P.want!==null?P.want:P.from+audio.currentTime, going=()=>!audio.paused&&P.stop===null&&P.on;
+function play(a,b,on){if(!S.meta.sound){toast("The sound of this session is not prepared on the PC.");return}
+ a=Math.max(0,a);P.on=!!on;P.stop=on?null:b;
+ if(P.run!==S.run||a<P.from||a>P.from+HALF-120||audio.error){P.run=S.run;P.from=Math.max(0,a-60);P.want=a;audio.src="/clip?run="+encodeURIComponent(S.run)+"&a="+P.from.toFixed(2)+"&b="+(P.from+HALF).toFixed(2)}
+ else if(audio.readyState<1)P.want=a;else audio.currentTime=a-P.from;
+ audio.playbackRate=audio.defaultPlaybackRate=S.speed;start()}
+function start(){audio.play().catch(e=>{if(e.name==="NotAllowedError")toast("Tap ▶ once: then the phone lets rows play by themselves.")})}
+function goOn(a){P.on=true;P.stop=null;if(P.run!==S.run)play(a,0,true);else if(audio.paused)start();sound()}
+function back(s,a){const on=P.on;if(P.run!==S.run)play(a-s,a+5,false);else{play(now()-s,Math.max(P.stop||0,now()+2),on)}}
+audio.onloadedmetadata=()=>{if(P.want!==null){const w=P.want;P.want=null;audio.currentTime=w-P.from}};
+audio.onended=()=>{if(P.stop===null&&audio.duration>HALF-5)play(P.from+HALF-.1,0,true);else sound()};audio.onplay=audio.onpause=sound;audio.onerror=()=>{if(audio.src&&P.run){P.run="";toast("No sound there.")}};
+setInterval(()=>{if(audio.paused||P.want!==null)return;if(P.stop!==null&&now()>=P.stop){audio.pause();return}follow()},120);
+let following=false;async function follow(){const t=now(),items=[...view.querySelectorAll(".item[data-a]")];let here=null;for(const e of items){const on=+e.dataset.a<=t&&t<+e.dataset.b;e.classList.toggle("now",on);if(on)here=e}
+ if(!P.on||following||busy)return;
+ if(S.screen==="list"&&S.tab==="text"&&S.which==="all"&&!S.find&&S.lines.length){const last=S.lines.at(-1);if(t>last.b&&S.start+S.lines.length<S.of||t<S.lines[0].a-1){following=true;try{await getLines({at:t});if(S.screen==="list"&&S.tab==="text")textList()}catch{}following=false}
+  else if(here&&here!==P.seen){P.seen=here;here.scrollIntoView({block:"center"})}}
+ else if(S.screen==="card"&&$("around")){const last=items.at(-1);if(last&&t>+last.dataset.a){following=true;try{await around(t)}catch{}following=false}}}
+function sound(){const b=$("pp"),g=$("go");if(b)b.textContent=audio.paused?"▶ Play":"❚❚ Pause";if(g)g.setAttribute("aria-pressed",going())}
+/* ▶ from the start of the row or line; − a few seconds back; Go on: the recording just keeps playing */
+function player(a,b){return[playButton(()=>play(a,b)),btn("−10 s",()=>back(10,a)),(()=>{const g=btn("Go on ▶",()=>goOn(a),"toggle");g.id="go";g.setAttribute("aria-pressed",going());return g})(),speedButton()]}
+function speedButton(){const b=btn(S.speed+"×",()=>{const of=[.75,1,1.25,1.5,2];S.speed=of[(of.indexOf(S.speed)+1)%of.length];keep("speed",S.speed);audio.playbackRate=audio.defaultPlaybackRate=S.speed;b.textContent=S.speed+"×"});b.setAttribute("aria-label","Speed of the sound");return b}
+function playButton(fn){const b=btn(audio.paused?"▶ Play":"❚❚ Pause",()=>audio.paused?fn():audio.pause());b.id="pp";return b}
+
+/* screens */
+function screen(name,title,opts){opts=opts||{};if(S.screen==="list")S.scroll[S.tab]=$("main").scrollTop;S.screen=name;$("title").textContent=title;$("back").hidden=!opts.back;$("undo").hidden=!opts.undo;$("tabs").hidden=!opts.tabs;
+ for(const b of $("tabs").children)b.setAttribute("aria-current",b.dataset.t===S.tab);foot.hidden=!opts.foot;foot.replaceChildren(...(opts.foot||[]).map(r=>el("div",{cls:"bar"},r)))}
+function show(...kids){view.replaceChildren(...kids.flat(Infinity).filter(Boolean));$("main").scrollTop=0}
+
+function pairing(){audio.pause();const code=el("input",{id:"code",inputMode:"numeric",autocomplete:"one-time-code",placeholder:"8 figures"});screen("pair","Pair this phone");
+ const go=()=>act(async()=>{await call("pair",{code:code.value,name:/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0]||"Phone"});await sessions()});
+ code.onkeydown=e=>{if(e.key==="Enter")go()};
+ show(el("div",{cls:"card"},el("p",{},"On the PC: File, Work from your phone. Type the code shown there."),el("div",{cls:"field"},el("label",{for:"code"},"Code"),code),el("div",{cls:"row"},btn("Pair",go,"main"))))}
+
+async function sessions(){const d=await call("sessions");audio.pause();S.run="";screen("sessions","Your sessions");
+ show(d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>openSession(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
+  el("div",{cls:"dim"},`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:"")))))]),
+  d.campaigns.length?null:el("p",{},"No session has a transcript yet."))}
+async function openSession(s){S.run=s.run;S.title=s.title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.find="";S.scroll={};S.rows=[];S.lines=[];S.poss=[];S.meta={};toast("Opening "+s.title+". A long session takes a few seconds.");
+ try{await tab(mem("tab","rolls"))}catch(e){if(e.status===404&&S.tab!=="text"){await tab("text");toast(e.message)}else{S.run="";throw e}}$("toast").hidden=true}
+async function tab(t){S.tab=t;await refresh();keep("tab",t);list()}
+async function refresh(){if(!S.run)return;if(S.tab==="rolls")take(await call("rolls",{run:S.run}));else if(S.tab==="possible")takePossible(await call("possible",{run:S.run}));else await getLines({start:S.start});if(S.screen==="list")list(true)}
+function list(stay){const y=stay&&S.screen==="list"?$("main").scrollTop:S.scroll[S.tab]||0;({rolls:rollList,possible:possibleList,text:textList})[S.tab]();$("main").scrollTop=y}
+
+/* rolls */
+function take(d){S.rows=d.rows;S.meta=Object.assign({},S.meta,{people:d.people,kinds:d.kinds,targets:d.targets,progress:d.progress,sound:d.sound});S.by=new Map(d.rows.map(r=>[r.key,r]))}
+const isRoll=r=>r.type!=="line"||r.kids>0;
+const openRow=r=>!r.checked&&isRoll(r)||r.kids>0&&r.left>0;
+const hiddenRow=r=>{for(let p=S.by.get(r.parent);p;p=S.by.get(p.parent))if(!S.open.has(p.key))return true;return false};
+function rollList(){const p=S.meta.progress||{};S.auto=mem("auto",true);const autoB=btn("Play by itself: "+(S.auto?"on":"off"),()=>{S.auto=!S.auto;keep("auto",S.auto);list(true)});autoB.setAttribute("aria-pressed",S.auto);screen("list",S.title,{back:1,undo:1,tabs:1,foot:[[btn("Go on where I was ›",()=>{const r=S.by.get(S.key);const n=r&&openRow(r)?r:nextOpen(S.key);n?rollCard(n.key):toast("Every roll is ticked.")},"main wide")]]});
+ const filter=el("div",{cls:"chips"},[["left","Left to do"],["all","All"],["flag","⚑ To look at"]].map(([v,t])=>{const b=btn(t,()=>{S.only=v;keep("only",v);list()});b.setAttribute("aria-pressed",S.only===v);return b}));
+ const inside=new Set();if(S.only!=="all")for(const r of S.rows)if(S.only==="left"?openRow(r):r.flags.length||r.odd){inside.add(r.key);for(let q=S.by.get(r.parent);q;q=S.by.get(q.parent))inside.add(q.key)}
+ const rows=S.rows.filter(r=>!hiddenRow(r)&&(S.only==="all"||inside.has(r.key)||r.parent&&S.open.has(r.parent)));
+ show(el("p",{cls:"dim"},`✓ ${p.done} of ${p.of} entries checked · ${p.pct}% of the session`),filter,el("div",{cls:"chips row"},autoB),el("p",{}),rows.map(rollItem),rows.length?null:el("p",{},"Nothing here."))}
+function rollItem(r){const e=el("div",{cls:`item d${Math.min(3,r.depth)}`+(r.checked&&!r.left?" done":"")},
+  r.kids?el("button",{cls:"side",type:"button","aria-expanded":S.open.has(r.key),"aria-label":(S.open.has(r.key)?"Close":"Open")+" the folder",on:()=>{S.open.has(r.key)?S.open.delete(r.key):S.open.add(r.key);list(true)}},S.open.has(r.key)?"▾":"▸"):null,
+  el("button",{cls:"open",type:"button",on:()=>rollCard(r.key)},el("div",{cls:"top"},el("b",{},(r.title||"Roll")+(r.added?" ✚":"")),r.time),
+   el("div",{},[r.who,r.read].filter(Boolean).join(" · ")+outcomeText(r)),r.said?el("div",{cls:"dim said"},"“"+r.said+"”"):null,
+   r.odd||r.flags.length?el("div",{cls:"note"},"⚑ "+[r.odd?r.note:"",...r.flags].filter(Boolean).join(" · ")):null,r.checked&&r.left?el("div",{cls:"note"},r.left+" inside not ticked"):null),
+  el("button",{cls:"side",type:"button","aria-label":r.checked?"Take the tick off":"Right: tick it",on:()=>act(()=>tick(r,!r.checked))},r.checked?"✓":"○"));return e}
+function outcomeText(r){const o=r.can&&r.can.outcome;if(!o||!o.now)return"";const t=o.of.find(x=>x[1]===o.now);return" · "+(t?t[0]:o.now)+(o.guess?"?":"")}
+async function tick(r,on){take(await call("tick",{run:S.run,key:r.key,on,opened:S.open.has(r.key)}));unfold(r.key);if(S.screen==="list")list(true)}
+function unfold(key){const r=S.by.get(key);if(r&&r.checked&&r.left)S.open.add(key)}
+/* the next row not ticked: a ticked folder with something left in it is gone into */
+function nextOpen(key,skip){const at=S.rows.findIndex(r=>r.key===key);const order=[...S.rows.slice(at+1),...S.rows.slice(0,at+1)];
+ return order.find(r=>r.key!==skip&&!r.checked&&isRoll(r)&&!under(r,skip))||null}
+function under(r,key){if(!key)return false;for(let p=r;p;p=S.by.get(p.parent))if(p.key===key)return true;return false}
+function rowSpan(r){const longest=80;let a=r.a,b=r.b+1;if(b-a>longest)a=Math.max(a,r.at-15),b=Math.min(b,a+longest);return[a-.3,b]}
+function playRow(r){const[a,b]=rowSpan(r);if(going()&&P.run===S.run&&a>=now()-3&&a-now()<120)return;play(a,b)}   /* listening on, and it is said soon: nothing is skipped */
+async function around(at,mark){const d=await call("around",{run:S.run,at,before:12,after:60},true);if(S.screen!=="card")return;S.speakers=d.speakers;const box=$("around");if(box)box.replaceChildren(...d.rows.map(l=>lineItem(l,()=>lineCard(l,"card"),l.id===mark)))}
+async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}S.key=key;
+ const at=S.rows.filter(x=>!x.parent),root=(x=>{while(x.parent&&S.by.get(x.parent))x=S.by.get(x.parent);return x})(r),c=r.can||{},kids=S.rows.filter(x=>x.parent===r.key);
+ const set=(field,value)=>act(async()=>{const d=await call("set",{run:S.run,key:r.key,field,value});take(d);await rollCard(r.key,true);if(d.offer)await offered(d.offer)});
+ const mark=(value,reason)=>act(async()=>{take(await call("mark",{run:S.run,key:r.key,value,reason:reason||"",opened:S.open.has(r.key)}));go()});
+ const go=()=>{unfold(r.key);const n=nextOpen(r.key);if(n)rollCard(n.key);else{list();toast("Every roll is ticked.")}};
+ const notRoll=async()=>{const never=has("none"),of=r.number?"ignore":never?"none":"ignore";let v=await choose("Why does it not count?",[["A joke, or only talk",[of,"a joke or talk, not a real roll"]],...(never?[["Asked for, but never rolled",["none","never rolled"]]]:[]),
+   ...(r.number?[["Said again: it counts on another row",["ignore","said again (counted on another row)"]],["Another number, not a roll",["ignore","not a roll (another number)"]],["Re-rolled (Lucky, Halfling luck)",["ignore","re-rolled (Lucky, Halfling luck)"]],["The real roll is another row",["ignore","wrong kind: the real roll is another row"]],["Somebody else's roll",["ignore","someone else's roll"]]]:[]),["Another reason…",[of,null]],["No reason",[of,""]]],"It is ticked and never counted. You can take it back with Undo.");
+  if(!v)return;if(v[1]===null){const why=await ask("Why does it not count?","");if(why===null)return;v=[of,why]}mark(v[0],v[1])};
+ const has=v=>c.outcome&&c.outcome.of.some(x=>x[1]===v);
+ screen("card",`${at.indexOf(root)+1} of ${at.length} · ${r.time}`,{back:1,undo:1,foot:[
+  player(...rowSpan(r)),
+  [r.checked?btn("Take tick off",()=>act(async()=>{await tick(r,false);rollCard(r.key,true)})):null,has("ignore")?btn("Not a roll…",()=>notRoll()):null,btn("Skip",()=>{const n=nextOpen(r.key,r.key);n?rollCard(n.key):toast("Nothing else is left.")}),
+   btn(r.checked&&!r.left?"Next ›":"✓ Right",()=>r.checked?go():act(async()=>{await tick(r,true);go()}),"main wide")]]});
+ const chips=(label,of,now,field,guess)=>el("div",{cls:"field"},el("span",{},label),el("div",{cls:"chips"},of.map(([t,v])=>{const b=btn(t,()=>set(field,v),guess?"guess":"");b.setAttribute("aria-pressed",v===now);return b})));
+ const typed=(label,now,of,field,guess)=>{const i=el("input",{value:now,id:"f-"+field,placeholder:guess?guess+"?":"",autocomplete:"off"});i.setAttribute("list","l-"+field);i.onchange=()=>{if(i.value.trim()!==now)set(field,i.value)};
+  return el("div",{cls:"field"},el("label",{for:"f-"+field},label),i,el("datalist",{id:"l-"+field},of.map(t=>el("option",{value:t}))),guess?el("div",{cls:"row"},btn("Use “"+guess+"”",()=>set(field,guess))):null)};
+ const kind=c.kind!==undefined?el("select",{id:"f-kind"},[...new Set([c.kind,...S.meta.kinds])].map(k=>el("option",{value:k,selected:k===c.kind},k))):null;if(kind)kind.onchange=()=>set("kind",kind.value);
+ const who=S.meta.people||[];
+ const y=$("main").scrollTop;
+ show(el("div",{cls:"card"},el("h2",{},(r.title||"Roll")+(r.checked?" ✓":"")),el("div",{},[r.who,r.read].filter(Boolean).join(" · ")+outcomeText(r)),r.said?el("p",{cls:"said"},"“"+r.said+"”"):null,r.sheet?el("div",{cls:"dim"},r.sheet):null,
+   r.note?el("div",{cls:r.odd?"warn":"dim"},r.note):null,r.flags.map(f=>el("div",{cls:"warn"},"⚑ "+f)),
+   c.outcome&&["none","ignore"].includes(c.outcome.now)?el("div",{cls:"warn"},"Not counted"+(r.reason?": "+r.reason:"")+". ",btn("Count it again",()=>set("outcome",""))):null,
+   c.who!==undefined?chips("Who",[...new Set([...who,...(c.who?[c.who]:[])])].map(n=>[n,n]),c.who,"who"):null,
+   kind?el("div",{cls:"field"},el("label",{for:"f-kind"},"What kind of roll"),kind):null,
+   c.outcome?chips(c.outcome.guess?"Result of the roll (a guess"+(c.outcome.why?": “"+c.outcome.why+"”)":")"):"Result of the roll",c.outcome.of.filter(x=>x[1]!=="none"&&x[1]!=="ignore"),c.outcome.now,"outcome",c.outcome.guess):null,
+   c.adv?chips("Advantage",c.adv.of,c.adv.now,"adv"):null,c.target?typed("Target / by",c.target.now,S.meta.targets||[],"target",c.target.guess):null,
+   c.effect?chips("What came of it"+(c.effect.guess?" ("+c.effect.guess+"?)":""),c.effect.of,c.effect.now,"effect"):null,c.used?typed("Used",c.used.now,c.used.of,"used"):null,
+   el("div",{cls:"row"},r.type!=="taken"?btn("Edit, with its lines…",()=>act(()=>rollForm({key:r.key}))):null,btn("Folder…",()=>folder(r))),
+   r.own?el("div",{cls:"row"},btn("Remove this roll you added…",async()=>{if(await choose("Remove this roll?",[["Remove",1]],"Undo brings it back."))act(async()=>{take(await call("remove",{run:S.run,own:r.own}));list()})})):null),
+  kids.length?[el("h2",{},"In this folder"),kids.map(rollItem)]:null,el("h2",{},"Lines around it"),el("p",{cls:"dim"},"Tap one to correct it. Go on ▶ keeps playing, and the lines follow."),el("div",{id:"around"},el("p",{cls:"dim"},"Loading…")),btn("Go on from here in Text",()=>act(async()=>{const at=going()?now():r.at;S.tab="text";S.which="all";S.find="";await getLines({at});S.scroll.text=0;S.screen="";list()})));
+ if(quiet)$("main").scrollTop=y;else if(S.auto&&S.meta.sound)playRow(r);
+ try{await around(r.at,r.edit_id)}catch(e){if($("around"))$("around").replaceChildren(el("p",{},e.message))}}
+async function offered(o){const yes=await choose("The line's speaker",[["Yes, "+o.to_name+" said it",true,"main"],["No, leave the line",false]],`The line “${o.text}” has ${o.from_name} as its speaker${o.reviewed?" (Reviewed)":""}. Change that to ${o.to_name} too?`);
+ if(yes)await act(async()=>{await call("line",{run:S.run,id:o.id,before:o.text,was:o.was,speaker:o.speaker});take(await call("rolls",{run:S.run}));if(S.screen==="card")rollCard(S.key,true)})}
+async function folder(r){const at=S.rows.indexOf(r),near=S.rows.filter((x,i)=>Math.abs(i-at)<40&&x.key!==r.key&&x.type!=="taken"&&isRoll(x)&&!under(x,r.key)&&x.key!==r.parent&&!x.parent).sort((a,b)=>Math.abs(a.at-r.at)-Math.abs(b.at-r.at)).slice(0,6);
+ const v=await choose("Folder",[...(r.initiative&&!r.parent?[["Put the initiative rolls said around it in here","+"]]:[]),...(r.parent?[["Take it out of its folder","-"]]:[]),...near.map(x=>["Put it under "+x.time+" "+(x.title||"roll")+(x.who?", "+x.who:""),x.key])],"This changes only how rows are shown, not what counts.");
+ if(v)await act(async()=>{take(v==="+"?await call("together",{run:S.run,key:r.key}):await call("folder",{run:S.run,key:r.key,under:v==="-"?"":v}));if(v!=="-")S.open.add(v==="+"?r.key:v);rollCard(r.key,true)})}
+
+/* rolls that may have been missed */
+function takePossible(d){S.poss=d.rows;Object.assign(S.meta,{people:d.people,kinds:d.kinds,targets:d.targets,sound:d.sound})}
+function possibleList(){screen("list",S.title,{back:1,undo:1,tabs:1});const less=S.poss.filter(p=>p.less).length,rows=S.poss.filter(p=>S.less||!p.less);
+ show(el("p",{cls:"dim"},"Numbers and asks that may be a roll with no entry yet. Nothing is added by itself."),rows.map(p=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>possibleCard(p.key)},el("div",{cls:"top"},el("b",{},(p.kind||"Roll?")+(p.number!==null&&p.number!==undefined?" "+(p.guessed?"≈ ":"")+p.number:"")),p.time),el("div",{},p.who),el("div",{cls:"dim said"},"“"+p.said+"”"),el("div",{cls:"dim"},p.why)))),
+  rows.length?null:el("p",{},"Nothing left here."),less?btn(S.less?`Hide the ${less} less likely`:`Show ${less} less likely`,()=>{S.less=!S.less;list(true)}):null)}
+function possibleCard(key){const rows=S.poss.filter(p=>S.less||!p.less),i=rows.findIndex(p=>p.key===key),p=rows[i];if(!p){list();return}S.pkey=key;const next=rows[i+1];
+ const on=()=>next&&S.poss.some(x=>x.key===next.key)?possibleCard(next.key):list();
+ act(()=>rollForm({candidate:key,title:`${i+1} of ${rows.length} · ${p.time}`,why:[p.who,p.why].filter(Boolean).join(" · "),from:p.ask,
+  buttons:[btn("Dismiss",()=>act(async()=>{takePossible(await call("dismiss",{run:S.run,key}));on()})),btn("Skip",on)],then:async()=>{takePossible(await call("possible",{run:S.run}));on()}}))}
+/* the whole roll, as in the window on the PC: its boxes follow the kind, and every line can be given its part */
+async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",candidate:o.candidate||""},d=await call("form",Object.assign({run:S.run},target)),A=Object.assign({},d.a),L=Object.assign({},d.a.lines||{});
+ S.meta=Object.assign({},S.meta,{people:d.people,targets:d.targets,sound:d.sound});if(!d.editing&&!L.roll)L.roll=d.edit_id;
+ const home=async()=>{if(o.then)await o.then();else if(S.by&&S.by.get(o.key))rollCard(o.key,true);else list()};
+ const a=(o.from??d.at)-.3,b=d.end+1.5;let near=[],lo=20,hi=40;
+ const put=(k,v)=>{A[k]=v},id=k=>"a-"+k,wrap=(t,i)=>el("div",{cls:"field"},el("label",{for:i.id},t),i);
+ const text=(k,t,of,tip)=>{const i=el("input",{id:id(k),value:A[k]??"",placeholder:tip||"",autocomplete:"off"});i.oninput=()=>put(k,i.value);if(of){i.setAttribute("list","a-l-"+k);return el("div",{},wrap(t,i),el("datalist",{id:"a-l-"+k},of.map(x=>el("option",{value:x}))))}return wrap(t,i)};
+ const num=(k,t,tip)=>{const i=el("input",{id:id(k),value:A[k]??"",inputMode:"numeric",placeholder:tip||"not said",autocomplete:"off"});i.oninput=()=>put(k,i.value);return wrap(t,i)};
+ const pick=(k,t,of)=>{const i=el("select",{id:id(k)},of.map(([x,v])=>el("option",{value:v,selected:String(v)===String(A[k]??"")},x)));i.onchange=()=>put(k,i.value);return wrap(t,i)};
+ const tick=(k,t)=>{const i=el("input",{id:id(k),type:"checkbox",checked:!!A[k]});i.onchange=()=>put(k,i.checked);return el("label",{cls:"check"},i,t)};
+ const two=(...x)=>el("div",{cls:"row"},x);
+ const fields=el("div"),lines=el("div");
+ const fam=()=>d.families[A.check]||(A.check?"other":"check"),labels=()=>d.labels[fam()]||{};
+ const partOf=x=>{for(const[k,v]of Object.entries(L)){if(k==="damage"){const n=v.indexOf(x);if(n===0)return"damage";if(n===1)return"damage2"}else if(v===x)return k}return""};
+ const give=(x,part)=>{const had=partOf(x);if(had==="damage"||had==="damage2")L.damage=L.damage.filter(v=>v!==x);else if(had)delete L[had];if(L.damage&&!L.damage.length)delete L.damage;
+  if(part==="damage")L.damage=[x,...(L.damage||[]).slice(1)];else if(part==="damage2")L.damage=[...(L.damage||[]).slice(0,1),x];else if(part)L[part]=x};
+ function drawFields(){const f=fam(),attack=f==="attack"||f==="dm_attack",d20=["attack","dm_attack","check","save","death","initiative","other"].includes(f),res=[["Not said",""],["Pass / hit","pass"],["Fail / miss","fail"]];
+  const kind=el("select",{id:"a-check"},[...(A.check?[]:[el("option",{value:""},"Choose…")]),...d.kinds.map(k=>el("option",{value:k,selected:k===A.check},k))]);kind.onchange=()=>{A.check=kind.value;drawFields();drawLines()};
+  const parts=[wrap("What kind of roll",kind),text("who",f==="dm_attack"?"Who was attacked":"Who",d.people),
+   two(num("total",{damage:"Damage (total)",healing:"Healed",passive:"Passive score",loot:"Number"}[f]||"Number (total)"),d20?pick("nat","Natural",[["—",""],["20","20"],["1","1"]]):null),
+   d20?pick("adv","Advantage",[["Normal",""],["Advantage","adv"],["Disadvantage","dis"]]):null];
+  if(attack)parts.push(two(pick("outcome","Hit or miss",res),num("damage",f==="dm_attack"?"Damage taken":"Damage","from its line")),text("target",f==="dm_attack"?"Attacked by":"Target",d.targets),f==="attack"?text("used","Weapon or spell",null):null,
+   pick("effect","What came of it",[["—",""],["Killed it","killed"],["Went down","down"],["Died","died"]]),f==="attack"?two(text("extra_from","Extra damage from",null,"Sneak Attack…"),num("extra_damage","its part")):two(num("ac","AC")),f==="dm_attack"?tick("shield","Shield cast (+5 AC)"):null);
+  if(["check","other","passive","save"].includes(f))parts.push(two(num("dc","DC","no DC said"),pick("outcome","Pass or fail",res)));
+  if(f==="save")parts.push(text("cause","Against (spell, trap, creature)",d.targets),num("damage","Damage taken"),tick("half","Half damage on a pass"));
+  if(f==="healing")parts.push(text("target","Who was healed",d.people),tick("estimated","My estimate: the amount was not said"));
+  if(f==="damage")parts.push(pick("link_to","Belongs to an earlier attack",[["Its own roll",""],...d.attacks]));
+  if(f==="loot"||f==="other")parts.push(two(num("dice","How many dice","1"),num("die","Sides of the die",f==="loot"?"100":"20")),text("found","Found",null));
+  if(f==="initiative")parts.push(el("div",{cls:"field"},el("span",{},"The whole order, if you want it on this one roll (optional)"),order()));
+  parts.push(text("note","Note",null,"optional"),d.more.length?el("p",{cls:"dim"},"Kept as they are: "+d.more.join(" and ")+" (edit those on the PC)."):null);fields.replaceChildren(...parts.filter(Boolean))}
+ function order(){if(!A.order)A.order=[];const rows=[...A.order,...d.people.filter(p=>!A.order.some(x=>x.name===p)).map(name=>({name,total:""})),{name:"",total:""},{name:"",total:""}].slice(0,10);const take=()=>{A.order=rows.filter(x=>x.name&&String(x.total)!=="")};
+  return el("div",{},rows.map((x,n)=>{const w=el("input",{value:x.name,placeholder:"name"}),i=el("input",{value:x.total,inputMode:"numeric",placeholder:"number"});w.setAttribute("aria-label","Name "+(n+1));i.setAttribute("aria-label","Initiative of "+(x.name||n+1));w.oninput=()=>{x.name=w.value;take()};i.oninput=()=>{x.total=i.value;take()};return two(w,i)}))}
+ function drawLines(){const lab=labels();lines.replaceChildren(btn("Earlier lines",()=>{lo+=60;loadLines()}),el("p",{}),...near.map(l=>{const part=partOf(l.id),shown=part&&lab[part],e=lineItem(l,async()=>{
+   const v=await choose("What is this line?",[...Object.entries(lab).map(([k,t])=>[t,k,partOf(l.id)===k?"main":""]),...(partOf(l.id)?[["Not part of this roll","-"]]:[])],(l.who?l.who+": ":"")+"“"+l.text+"”");if(v){give(l.id,v==="-"?"":v);drawLines()}},false);
+   if(shown){e.classList.add("role");e.querySelector(".open").prepend(el("div",{cls:"note"},shown))}return e}),btn("Later lines",()=>{hi+=60;loadLines()}))}
+ const loadLines=()=>act(async()=>{near=(await call("around",{run:S.run,at:d.at,before:lo,after:hi})).rows;drawLines()});
+ const save=how=>act(async()=>{const args=Object.assign({run:S.run,a:Object.assign({},A,{lines:L}),how:how||""},target);let r;try{r=await call("save",args)}catch(e){if(!e.data||!e.data.ask)throw e;setTimeout(async()=>{const v=await choose("Already found",e.data.ask,e.message);if(v)save(v)});return}
+  take(r);if(o.then)await o.then();else if(r.at&&S.by.get(r.at)){S.tab="rolls";rollCard(r.at,true)}else list();toast("Saved.")});
+ for(const[k,v]of Object.entries(L))if(k!=="damage"&&!v)delete L[k];
+ screen("add",o.title||(d.editing?"Edit roll":"Add a roll"),{back:1,foot:[player(a,b),[...(o.buttons||[]),btn(d.editing?"Save":"Add this roll",()=>save(),"main wide")]]});leave=()=>act(home);
+ drawFields();show(el("div",{cls:"card"},el("p",{cls:"said"},"“"+d.said+"”"),o.why?el("div",{cls:"dim"},o.why):null,fields),el("h2",{},"The lines of this roll"),el("p",{cls:"dim"},"Tap a line to say what it is: the damage, the result, who asked…"),lines);
+ if(S.auto&&d.sound&&!going())play(a,b);
+ near=(await call("around",{run:S.run,at:d.at,before:lo,after:hi})).rows;if(S.screen==="add")drawLines()}
+
+/* text */
+async function getLines(more){const d=await call("lines",Object.assign({run:S.run,which:S.which,find:S.find},more));S.lines=d.rows;S.start=d.start;S.of=d.of;S.speakers=d.speakers;S.lists=d.lists;S.meta.sound=d.sound}
+function lineItem(l,open,now){const e=el("div",{cls:"item"+(l.reviewed?" done":"")+(now?" now":"")},el("button",{cls:"open",type:"button",on:open},el("div",{cls:"top"},el("b",{},l.who||"Nobody"),l.time+(l.reviewed?" ✓":"")),el("div",{},l.text)),el("button",{cls:"side",type:"button","aria-label":"Play this line",on:()=>play(l.a-.2,l.b+.3)},"▶"));e.dataset.a=l.a;e.dataset.b=l.b;return e}
+function textList(){const move=n=>act(async()=>{await getLines({start:Math.max(0,n)});S.scroll.text=0;textList();$("main").scrollTop=0});
+ screen("list",S.title,{back:1,undo:1,tabs:1,foot:[[playButton(()=>{const l=S.lines.find(x=>x.id===S.line)||S.lines[0];if(!l)return;const at=P.run===S.run&&now()>=S.lines[0].a&&now()<S.lines.at(-1).b?now():l.a;play(at,0,true)}),btn("−10 s",()=>back(10,(S.lines[0]||{a:0}).a)),speedButton(),btn("‹",()=>move(S.start-60)),btn("›",()=>S.start+60<S.of?move(S.start+60):toast("This is the last page."))]]});
+ const which=el("select",{id:"which"},S.lists.map(([v,t])=>el("option",{value:v,selected:v===S.which},t)));which.setAttribute("aria-label","Which lines");which.onchange=()=>{S.which=which.value;move(0)};
+ const find=el("input",{type:"search",value:S.find,placeholder:"Find words, or a time like 1:02:30"});find.setAttribute("aria-label","Find");
+ find.onchange=()=>{const t=/^\d+(:\d\d){1,2}$/.test(find.value.trim())?find.value.trim().split(":").reduce((s,x)=>s*60+ +x,0):null;S.find=t===null?find.value:"";t===null?move(0):act(async()=>{await getLines({at:t});textList();$("main").scrollTop=0})};
+ show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>lineCard(l,"list"))))}
+function lineCard(l,from){S.line=l.id;const text=el("textarea",{id:"words",value:l.text,autocapitalize:"sentences"}),who=el("select",{id:"who"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v,selected:v===l.speaker},t)));
+ const home=()=>from==="card"?rollCard(S.key,true):list();
+ const back=async()=>{if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});list()}};
+ const next=async()=>{if(from==="card"){await back();return}const i=S.lines.findIndex(x=>x.id===l.id);let n=S.lines[i+1];await getLines({start:S.start});n=n&&S.lines.find(x=>x.id===n.id);if(!n&&S.start+60<S.of){await getLines({start:S.start+60});n=S.lines[0]}
+  if(n)lineCard(n,from);else{list();toast("That was the last line of this list.")}};
+ const same={run:S.run,id:l.id,before:l.text,was:l.speaker};
+ const tryit=async fn=>{const e=await act(fn);if(e&&e.data&&e.data.line)lineCard(e.data.line,from)};
+ const changed=()=>text.value.trim()!==l.text||who.value!==l.speaker;
+ const save=(reviewed,then)=>tryit(async()=>{if(!changed()&&reviewed)await call("line_right",same);else await call("line",Object.assign({},same,{text:text.value,speaker:who.value===l.speaker?null:who.value,reviewed:reviewed?true:null}));await then()});
+ screen("line",l.time+(l.reviewed?" · Reviewed":""),{back:1,foot:[player(l.a-.3,l.b+.5),[btn("Skip",()=>act(next)),btn("Save",()=>save(false,back)),btn("✓ Right, next",()=>save(true,next),"main wide")]]});
+ leave=()=>{if(changed())choose("Not saved",[["Leave without saving",1]],"You changed this line.").then(v=>v&&home());else home()};
+ show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"words"},"Words"),text),el("div",{cls:"field"},el("label",{for:"who"},"Who said it"),who),
+  el("p",{cls:"dim"},"Two people in one line: put | between them, with {name} for who. {Sam} Okay! | {Alex} Yay!"),
+  el("div",{cls:"row"},btn("Split here |",()=>{const at=text.selectionStart;text.value=text.value.slice(0,at).trimEnd()+" | "+text.value.slice(at).trimStart();text.focus()}),btn("Add a roll here",()=>act(()=>rollForm({edit_id:l.id})))),
+  el("div",{cls:"row"},btn("Add a line that is missing…",()=>newLine(l,from))),
+  el("div",{cls:"row"},l.reviewed?btn("Not Reviewed",()=>tryit(async()=>{await call("line",Object.assign({},same,{reviewed:false}));await back()})):null,btn("Join to the line above",async()=>{if(await choose("Join these lines?",[["Join",1,"main"]],"This line's words go to the end of the line above, with that line's speaker. Undo brings it back."))tryit(async()=>{await call("merge",same);await back()})}),
+   btn("Delete…",async()=>{if(await choose("Delete this line?",[["Delete",1]],"“"+l.text+"” Undo brings it back while the session is open."))tryit(async()=>{await call("delete",same);await back()})}))));
+ if(S.auto&&S.meta.sound&&!going())play(l.a-.3,l.b+.5)}
+function newLine(l,from){const words=el("textarea",{id:"nw",autocapitalize:"sentences"}),who=el("select",{id:"nwho"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v},t))),here=P.run===S.run&&P.want===null&&Math.abs(now()-l.a)<120?now():null,
+  clock=s=>[s/3600,s/60%60,s%60].map(x=>String(Math.floor(x)).padStart(2,"0")).join(":"),where=el("select",{id:"nat"},[["before","Before “"+l.text.slice(0,40)+"”"],["after","After “"+l.text.slice(0,40)+"”"],...(here!==null?[["at","Where the sound was paused, "+clock(here)]]:[])].map(([v,t])=>el("option",{value:v},t)));
+ screen("newline","Add a line",{back:1,foot:[[playButton(()=>play(l.a-4,l.b+3)),speedButton()],[btn("Add the line",()=>act(async()=>{if(!words.value.trim()){toast("Type what was said.");return}const r=await call("new_line",{run:S.run,id:l.id,before:l.text,was:l.speaker,text:words.value,speaker:who.value,where:where.value,at:here});
+   if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});S.line=r.line.id;list()}toast("Added at "+r.line.time+".")}),"main wide")]]});leave=()=>lineCard(l,from);
+ show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"nw"},"What was said"),words),el("div",{cls:"field"},el("label",{for:"nwho"},"Who said it"),who),el("div",{cls:"field"},el("label",{for:"nat"},"Where"),where)));words.focus()}
+
+/* the bar at the top */
+let leave=null;
+$("back").onclick=()=>{if(busy)return;const s=S.screen;if(["line","add","newline"].includes(s)&&leave)leave();else if(s==="card")list();else act(async()=>{audio.pause();await call("leave");await sessions()})};
+$("undo").onclick=()=>act(async()=>{if(S.tab==="text"&&S.screen==="list"){await call("undo_text",{run:S.run});await refresh()}else{take(await call("undo_roll",{run:S.run}));if(S.screen==="card")rollCard(S.key,true);else await refresh()}toast("Undone.")});
+for(const b of $("tabs").children)b.onclick=()=>act(()=>tab(b.dataset.t));
+act(sessions);
+</script></body></html>
+"""

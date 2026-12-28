@@ -16,7 +16,7 @@ import re
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.120"
+RESULTS_SINCE = "2.121"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -1602,8 +1602,12 @@ def check_choices():
     return out
 
 
+# v2.121: what makes a found row the DM's: its number is then the DM's attack on Who, or the damage Who takes
+DM_CHOICES = [("DM attack", ("dm_attack", None)), ("Damage taken", ("dm_attack", "damage"))]
+
+
 def check_from_label(label):
-    return next((c for l, c in check_choices() if l == label), None)
+    return next((c for l, c in check_choices() + DM_CHOICES if l == label), None)
 
 
 # ---------- what the sheet says ----------------------------------------------------------------
@@ -2188,10 +2192,10 @@ def ac_outcome(total, ac):
 
 
 def _roll_heard(r):
-    """v2.115: a roll that happened as far as anybody can tell: a number was heard, you ticked the row or set its Pass / fail, or an attack whose hit
-    or miss was said. The rest is somebody asking for a roll, or talking about one."""
-    return (r.get("total") is not None or bool(r.get("nat")) or r.get("die") is not None or bool(r.get("checked"))
-            or bool(r.get("outcome")) and (r.get("outcome_source") == "you" or r.get("check_kind") in ("attack", "spell_attack")))
+    """v2.115: a roll that happened as far as anybody can tell: a number was heard, you set its Pass / fail (or ticked a guessed one), or an attack whose
+    hit or miss was said. The rest is somebody asking for a roll, or talking about one; a tick alone makes it no roll (v2.121)."""
+    return (r.get("total") is not None or bool(r.get("nat")) or r.get("die") is not None
+            or bool(r.get("outcome")) and (r.get("outcome_source") == "you" or bool(r.get("checked")) or r.get("check_kind") in ("attack", "spell_attack")))
 
 
 def contributions(r):

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.120
+# Local SessionKeeper — v2.123
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,7 +14,41 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.120 (current)
+## v2.123 (current)
+
+- **The phone page for one device, without a code:** File → Work from your phone… → Who may use it. That device is known by its Tailscale key; every other one is refused.
+- **Its icon** on the Home Screen is the program's d20 (add the page to the Home Screen again to get it).
+- **Edit, with its lines… (phone):** the whole Add / Edit roll window: damage, target, weapon, result, DC and more, and each line can be given its part (to hit, damage, more damage, target, what came of it). Remove a roll you added; Undo brings it back.
+- **Keep listening (phone):** Go on ▶ keeps the session playing, from any roll or line, and the lines follow the sound. Go on from here in Text.
+- **Add a line that is missing (phone):** before or after a line, or where the sound was paused.
+- **Not a roll… (phone)** asks why (a joke, said again, never rolled…) and picks No roll or Ignore itself; the reason is kept and shown.
+- **Initiative (phone):** Folder… → Put the initiative rolls said around it in here.
+- **Roll finder:** damage you give a roll stays in that roll's folder when the finder had a row on the same line (it went under the finder's row). What counts is the same: 11 sessions compared, no figure changed. Ctrl+Z brings back a roll you removed.
+
+## v2.122.1
+
+- **v2.122.1, the page could not be opened on the phone (“404 page not found”):** Tailscale's own web mode answered every request with that and never asked the program. The connection is now passed on as it is, with the caller's address, and Tailscale is asked whose
+  device it is: still only your account gets in. Switch on now loads the page through Tailscale first and says so when that fails.
+- **File → Work from your phone…:** mark rolls and correct lines in the phone's browser. Off until you switch it on. All rolls with folders in folders, possible rolls, a roll of your own on any line, the text (words, speaker,
+  Reviewed, split, join, delete), undo, and the sound of any stretch at 0.75 to 2 times the speed.
+- **The phone has no rules of its own:** each tap is done by the roll finder and the editor on the PC, so what counts, what a tick ticks and what is saved are the same. A line changed on the PC meanwhile is shown, never overwritten.
+- **Private:** the program listens on this PC only; Tailscale passes the page to devices on your own account in your own network, and each phone is paired once with a code. Nothing is put on the internet.
+- **Needs** Tailscale on the PC and the phone, the program open and the PC on (a switch keeps it awake). No new package, no INSTALL.
+
+## v2.121
+
+- **Roll finder, a tick only ticks:** it kept the guessed Who as your choice, and that changed what counts (damage taken became damage dealt, and stayed so when the tick was taken off); ticks from before are read right
+  too. A tick on a row where no number, pass or fail was said makes it no roll. Initiative has no guessed pass or fail. A tick takes less than 0.1 s (it was 0.8 s).
+- **Keys go where you mean them:** after a choice in Selected roll or in the list, the list keeps its place and the next key is a key, not a letter in a Who box. A key on a line of the lines panel no longer
+  replaces its words (double-click or F2 to edit). The keys work as soon as the window opens.
+- **New keys:** 1 to 9 set who (names and numbers under Selected roll, the DM last), W sets what kind of roll: type a few letters, Enter.
+- **Asked for** has DM attack and Damage taken, also on a single row, and a DM attack can be made a player's roll.
+- **Play rows by themselves:** a key that brings you to a row plays it from its ask; rows less than two minutes apart are heard in one go. A switch turns it off.
+- **Folders in folders:** each person's rolls are ticked by themselves, and an entry counts as checked only when all in it is ticked. “% of the session checked” leaves out what lies between rows more than two minutes apart.
+- **Possible rolls:** in time order if you like, and with the rolls of a second reading of the session (a file on this PC) that no row stands for.
+- **Score of the roll finder** (`app.roll_eval`): the finder alone, without your corrections, which made every corrected row look right. Wrong Who 11 → 14, wrong kind 6 → 4; found 79 of 88 as before.
+
+## v2.120
 
 - **Roll finder:** a bare number that is called damage just after (“Nine.” … “Nine points of cold damage.”) is that damage, not a roll of nine; “minus two to hit” is a modifier; “you need to get 16”, “if you don't
   beat 16” and “15 or higher” are the number to reach.

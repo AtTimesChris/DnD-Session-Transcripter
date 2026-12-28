@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.120)
+# CLAUDE.md (current: v2.123)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Local SessionKeeper: an offline Windows desktop app (Python 3.11, PySide6, SQLite) that turns D&D session recordings into
 reviewed transcripts and campaign notes. Pipeline: FFmpeg (16 kHz mono WAV in `recordings/processed_audio/`) →
 faster-whisper large-v3 (CUDA) → pyannote speaker identification → transcript editor (review, names, rolls) → Obsidian
-Markdown export. Network use: D&D Beyond (characters, book list, the game log on a click), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
+Markdown export. Network use: D&D Beyond (characters, book list, the game log on a click), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); the phone page (off until switched on) listens on 127.0.0.1 only and is passed on by `tailscale serve --tcp --proxy-protocol=1` (its `--http` mode gave 404s), never Funnel; What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
 
 ## Commands
 
@@ -37,6 +37,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   thread-bound: read on the GUI thread before `background.run_blocking_in_thread`.
 - Transcript versions are rows in `transcript_runs`. Segments carry `speaker_confirmed` ("Reviewed"): **reviewed
   segments are never changed by any automatic pass.**
+- The phone page (v2.122, docs/PHONE_PAGE_PLAN.md): `phone_server` (HTTP, checks who asks) → `phone_desk` (on the GUI thread, one request at a time) drives the real editor and a roll finder that is not shown (`for_phone`).
+  No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`_roll_form(fill=)`), never shown.
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the
   main window's `processing_tasks` queue starts them one at a time.
 - `transcript_editor.TranscriptEditor` rows are lazy and recycled: always use `_row_text`, `_set_row_text`,
@@ -50,7 +52,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
   `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
   `manual_roll`, `coverage`, `roll_eval`, `dedupe`, `transcript_search`, `death_saves`, `talk_time`, `doubt`, `talk_kind`,
-  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`, `recap`, `local_model`, `packed`, `backup_folder`, `ddb_log`, `people`, `other_readings`, `session_check`, `show_list`, `roll_refresh`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
+  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`, `recap`, `local_model`, `packed`, `backup_folder`, `ddb_log`, `people`, `other_readings`, `session_check`, `show_list`, `roll_refresh`, `roll_walk`, `second_reading`, `phone_rules`, `phone_link`, `phone_server`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
   Windows AppUserModelID shared with `make_shortcut.ps1`. Put new logic in these. Review windows (duplicates, Unknown speakers) are in
   `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
 - Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);
@@ -59,6 +61,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Roll finder: rows are of three types (`roll`, `taken`, `line`); only `roll` / `taken` reach the roll log and stats.
   Choices live in `roll_overrides` by line key; detection changes are re-scored with `roll_eval.py` before keeping.
   Details: docs/DESIGN_NOTES "Roll finder: how it is built".
+- A tick must never change a figure: a kept Who that equals the finder's (`who_auto`) is not a choice (`_yours`), and a plain tick does not rebuild (`_show_ticks`); set `_behind` when a choice needs it.
 - `roll_finder.RESULTS_SINCE`: raise it to the new version with every change of what is found or counted, so the Campaign summary offers to work old figures out again.
 - Whisper settings (prompt = campaign names only, hotwords off, punctuation hint, faster-whisper 1.2.1) and book-name
   levels: docs/DESIGN_NOTES "Whisper settings in force". Re-test before changing them.

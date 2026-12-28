@@ -80,6 +80,16 @@ def _draw(size, colours=RED, sign="20"):
     return img
 
 
+def phone_icon(size=180):
+    """v2.123: the program's d20 as a PNG for the phone's Home Screen (which shows a see-through picture on black)."""
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage, QPainter
+    img = QImage(size, size, QImage.Format_RGB32); img.fill(QColor("#f4f5f7"))
+    d20 = int(size * 0.88); p = QPainter(img); p.drawImage((size - d20) // 2, (size - d20) // 2, _draw(d20)); p.end()
+    buf = QBuffer(); buf.open(QIODevice.WriteOnly); img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
 def write_icon(path):
     """Write a multi-size .ico (16-256 px) to path. -> path."""
     from io import BytesIO

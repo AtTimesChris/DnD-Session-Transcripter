@@ -287,7 +287,7 @@ def test_progress_says_how_far_through_the_session(app):
     ov = {}
     d = _dialog(segs, ov)
     second = [x for x in d.all_rows if x.get("role") == "check"][-1]
-    ov[(second["key"], "checked")] = "1"
+    ov[(second["key"], "checked")] = ov[(second["main_key"], "checked")] = "1"   # v2.121: a folder is done with the roll in it
     d._rebuild()
     text = d.progress.text()
     assert "1 of 2 checked" in text and "of 00:03:22" in text and "1 unticked before that" in text

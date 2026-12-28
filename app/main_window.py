@@ -116,6 +116,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "Backup folder…", self.open_backup_folder,
             tip="Backups of the database, your settings and readable transcripts in a folder of your choice, for instance on a NAS: now, or once a day by itself.")
+        add(m, "Work from your phone…", self.work_from_phone,
+            tip="Mark rolls and correct lines in your phone's browser, through your own Tailscale network. Off until you switch it on.")
         m.addSeparator(); add(m, "Exit", self.close, shortcut="Ctrl+Q")
 
         m = bar.addMenu("&Campaign")
@@ -337,9 +339,9 @@ class MainWindow(QMainWindow):
 
     def _keep_awake_while_busy(self):
         """v2.82 (N155): looked at every 20 seconds; between two queued tasks the PC stays awake too."""
-        busy = self._audio_worker_running() or (self._queue_running and not getattr(self, "_queue_paused", False))
+        busy = self._audio_worker_running() or (self._queue_running and not getattr(self, "_queue_paused", False)) or getattr(self, "phone_awake", False)   # v2.122
         if self._awake.update(busy):
-            self.logger.info("Windows kept awake while processing" if self._awake.on else "Windows may sleep again")
+            self.logger.info("Windows kept awake while processing or for the phone page" if self._awake.on else "Windows may sleep again")
         if not busy:
             self._awake_timer.stop()   # an idle window has no timer running (one ticking on every window crashed Python at exit)
 
@@ -2166,6 +2168,20 @@ class MainWindow(QMainWindow):
         from .config import app_root
         BackupWindow(self.config, self.db.path, app_root() / "config.json", self).exec()
 
+    def work_from_phone(self):
+        """v2.122: File → Work from your phone… The page belongs to this window: closing that one leaves it on."""
+        from .phone_window import PhonePage, PhoneWindow
+        if getattr(self, "_phone", None) is None:
+            self._phone = PhonePage(self)
+        win = getattr(self, "_phone_win", None)
+        try:
+            if win is not None and win.isVisible():
+                win.raise_(); win.activateWindow(); return
+        except RuntimeError:
+            pass   # closed before
+        win = self._phone_win = PhoneWindow(self._phone, self); win.setAttribute(Qt.WA_DeleteOnClose, True)
+        win.show()   # not modal: the phone is told to wait while a question is open here
+
     def _daily_backup(self):
         """v2.88: once a day, a minute after the start, in a plain thread (a window closed meanwhile cannot crash it)."""
         folder, path = self.config.get("backup_folder"), getattr(self.db, "path", None)
@@ -2670,7 +2686,8 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()
 
-    def _build_editor(self, run, rid):
+    def _build_editor(self, run, rid, minimised=False):
+        """minimised (v2.122): opened from the phone page, so it does not come up over what is on the screen."""
         rec = self.db.get_recording(rid)
         run = dict(run)
         run["recording_name"] = rec["filename"] if rec else ""
@@ -2701,7 +2718,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         dlg.finished.connect(lambda result, editor=dlg, run_id=run["id"]: self._transcript_editor_finished(editor, run_id, result))
-        dlg.show()
+        dlg.showMinimized() if minimised else dlg.show()
         # v2.65: open on the line you were on when you closed this transcript last (a line asked for, e.g. from the roll
         # finder's summary, is gone to after this and wins)
         from .window_state import get_value
@@ -3687,6 +3704,8 @@ class MainWindow(QMainWindow):
                 "A transcription or speaker-identification task is still running. Wait for it to finish before closing Local SessionKeeper so the database and transcript are not interrupted.")
             event.ignore()
             return
+        if getattr(self, "_phone", None) is not None:
+            self._phone.off()   # v2.122: before the editors it works in
         for editor in list(getattr(self,"_open_editors",[])):
             try: editor.close()  # Editor close/finished handlers perform the final autosave and export.
             except Exception: self.logger.exception("Could not close open transcript editor during application shutdown")

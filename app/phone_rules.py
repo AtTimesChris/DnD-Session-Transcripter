@@ -1,0 +1,138 @@
+"""v2.122: the phone page's pairing codes and pieces of sound (Qt-free).
+
+A phone is paired once with a code shown on the PC and then has a long random key, kept in a cookie. Only the key's fingerprint is kept here."""
+import hashlib
+import hmac
+import json
+import secrets
+import struct
+import threading
+import time
+import wave
+
+PHONES_KEY = "phone_page|phones"   # app_metadata: [{"hash", "name", "added", "seen"}]
+CODE_LASTS = 600        # seconds a code can be used
+TRIES, WAIT = 5, 60     # wrong codes before there is a new one, and the seconds nobody can pair then
+UNUSED = 90 * 86400     # a phone not seen for this long has to be paired again
+LONGEST = 1800.0        # seconds of sound in one piece
+DEVICE_KEY = "phone_page|device"   # app_metadata: {"id", "name"}, the one device that may use the page, without a code
+
+
+def fingerprint(key):
+    return hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+
+
+class Pairing:
+    """Which phones may use the page. changed(json text): called when the list has to be saved (from any thread)."""
+
+    def __init__(self, saved="", changed=None, clock=time.time):
+        self._lock, self._clock, self._changed = threading.Lock(), clock, changed
+        try:
+            phones = json.loads(saved or "[]")
+            self.phones = [p for p in phones if isinstance(p, dict) and p.get("hash")]
+        except (ValueError, TypeError):
+            self.phones = []
+        self.code, self.until, self._wrong, self._closed_until = "", 0.0, 0, 0.0
+
+    def new_code(self):
+        with self._lock:
+            return self._new_code()
+
+    def _new_code(self):
+        self.code, self.until, self._wrong = f"{secrets.randbelow(10 ** 8):08d}", self._clock() + CODE_LASTS, 0
+        return self.code
+
+    def pair(self, typed, name=""):
+        """-> (key or None, why not)."""
+        with self._lock:
+            now = self._clock()
+            if now < self._closed_until:
+                return None, "Too many wrong codes. Wait a minute, then use the new code on the PC."
+            if not self.code or now > self.until:
+                return None, "That code is no longer valid. On the PC: File, Work from your phone, New code."
+            digits = "".join(c for c in str(typed or "") if c in "0123456789")
+            if not hmac.compare_digest(digits, self.code):
+                self._wrong += 1
+                if self._wrong >= TRIES:
+                    self._new_code(); self._closed_until = now + WAIT
+                    return None, "Too many wrong codes. Wait a minute, then use the new code on the PC."
+                return None, "That is not the code shown on the PC."
+            key = secrets.token_urlsafe(32)
+            self.phones.append({"hash": fingerprint(key), "name": str(name or "Phone")[:60], "added": now, "seen": now})
+            self.code = ""   # a code works once
+            text = json.dumps(self.phones)
+        self._save(text)
+        return key, ""
+
+    def knows(self, key):
+        if not key:
+            return False
+        mark, text = fingerprint(key), None
+        with self._lock:
+            now = self._clock()
+            found = next((p for p in self.phones if hmac.compare_digest(p["hash"], mark)), None)
+            if found is None or now - float(found.get("seen") or 0) > UNUSED:
+                return False
+            if now - float(found.get("seen") or 0) > 3600:
+                found["seen"] = now; text = json.dumps(self.phones)
+        if text:
+            self._save(text)
+        return True
+
+    def forget_all(self):
+        with self._lock:
+            self.phones = []
+        self._save("[]")
+
+    def _save(self, text):
+        if self._changed:
+            self._changed(text)
+
+
+class Sound:
+    """A stretch of a prepared recording as one WAV file, read from the disk as it is asked for. ValueError when there is nothing there."""
+
+    def __init__(self, path, start, end):
+        self._file = open(path, "rb")
+        try:
+            with wave.open(self._file) as w:
+                rate, self._frame = w.getframerate(), w.getnchannels() * w.getsampwidth()
+                first, last = int(max(0.0, float(start)) * rate), min(int(float(end) * rate), w.getnframes())
+                last = min(last, first + int(LONGEST * rate))
+                if last <= first:
+                    raise ValueError("nothing to play there")
+                w.readframes(1); self._from = self._file.tell() - self._frame + first * self._frame   # where the sound begins in the file
+                data = (last - first) * self._frame
+                self.head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data, b"WAVE", b"fmt ", 16, 1, w.getnchannels(), rate, rate * self._frame, self._frame, w.getsampwidth() * 8, b"data", data)
+            self.size = len(self.head) + data
+        except BaseException:
+            self.close(); raise
+
+    def parts(self, first, last, block=65536):
+        """The bytes from first to last, in blocks."""
+        if first < len(self.head):
+            yield self.head[first:last + 1]
+            first = len(self.head)
+        self._file.seek(self._from + first - len(self.head)); left = last + 1 - first
+        while left > 0:
+            some = self._file.read(min(block, left))
+            if not some:
+                return
+            left -= len(some); yield some
+
+    def close(self):
+        self._file.close()
+
+
+def part(header, size):
+    """(first, last) byte asked for by a Range header, None for all of it. iPhones ask for sound in parts. ValueError: outside it."""
+    text = str(header or "").strip()
+    if not text.startswith("bytes=") or "," in text:
+        return None
+    a, dash, b = text[6:].partition("-")
+    if not dash or not (a or b) or not (a + b).isdigit():
+        return None
+    first, last = (int(a), min(int(b), size - 1) if b else size - 1) if a else (max(0, size - int(b)), size - 1)
+    if first > last or first >= size:
+        raise ValueError("outside the file")
+    return first, last

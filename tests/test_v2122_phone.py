@@ -1,0 +1,399 @@
+"""v2.122: working from the phone: who may use the page, pieces of sound, and every tap done by the program's own roll finder and editor, asked over
+real requests. Made-up names and lines."""
+import copy
+import http.client
+import json
+import logging
+import threading
+import time
+import wave
+
+import pytest
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from app import phone_link as L
+from app import phone_rules as R
+from app.phone_window import PhonePage, PhoneWindow
+
+LINES = [(0, "S0", "Pat, roll me a Stealth check."), (3, "S1", "12 plus 5, 17."), (20, "S0", "The goblin attacks you, Pat. Does a 19 hit?"), (23, "S1", "Yes."), (25, "S0", "That's 7 damage."),
+         (60, "S2", "I attack the wolf. 12 plus 5 to hit."), (63, "S0", "That hits."), (66, "S2", "Seven damage."), (100, "S0", "Everyone, make a Dexterity save."), (103, "S1", "Eight."), (105, "S2", "Seventeen."),
+         (300, "S1", "We walk on to the old mill.")]
+MAP = {"S0": {"role": "DM", "player": "Robin"}, "S1": {"role": "Player", "player": "Pat", "character": "Mira"}, "S2": {"role": "Player", "player": "Sam", "character": "Tov"}}
+SOUND = b"".join(i.to_bytes(2, "little") * 1000 for i in range(310))   # each second its own number
+MINE = "100.64.0.2"
+HOME = {"name": "pc.example.ts.net", "login": "me@example.com", "ips": ["100.64.0.1"]}
+
+
+class Link:
+    """Tailscale, made up."""
+    def __init__(self): self.did, self.wrong = [], ""
+    def status(self):
+        if self.wrong: raise ValueError(self.wrong)
+        return HOME
+    def switch_on(self, port): self.did.append(("on", port))
+    def switch_off(self, port): self.did.append(("off", port)); return True
+    def check(self, address): self.did.append("checked")
+    def who(self, address): return {MINE: ("Me@example.com", "dev1", "my-phone"), "100.64.0.3": ("me@example.com", "dev2", "my-tablet"), "100.64.0.9": ("other@example.com", "dev9", "x")}.get(address, ("", "", ""))
+    def devices(self): return [{"id": "dev1", "name": "my-phone"}, {"id": "dev2", "name": "my-tablet"}]
+
+
+def pump(until, seconds=20):
+    end = time.time() + seconds
+    while not until() and time.time() < end:
+        QApplication.processEvents(); time.sleep(0.002)
+    assert until(), "no answer in time"
+
+
+class Phone:
+    def __init__(self, page): self.page, self.cookie, self.run = page, "", ""
+
+    def ask(self, method, path, body=None, headers=None, first=f"PROXY TCP4 {MINE} 100.64.0.1 50000 8765\r\n"):
+        got = []
+
+        def work():
+            c = http.client.HTTPConnection("127.0.0.1", self.page.server.port, timeout=20)
+            h = {"Host": f"pc.example.ts.net:{self.page.server.port}", "Cookie": self.cookie, "X-SessionKeeper": "1", **(headers or {})}
+            c.connect(); c.sock.sendall(first.encode())
+            c.request(method, path, body, {k: v for k, v in h.items() if v is not None}); r = c.getresponse(); got.append((r.status, dict(r.getheaders()), r.read())); c.close()
+        threading.Thread(target=work, daemon=True).start(); pump(lambda: got)
+        return got[0]
+
+    def call(self, name, want=200, headers=None, **args):
+        if self.run and name not in ("sessions", "leave", "pair"): args.setdefault("run", self.run)
+        status, h, body = self.ask("POST", "/api/" + name, json.dumps(args), headers)
+        data = json.loads(body); assert status == want, (name, status, data)
+        if h.get("Set-Cookie"): self.cookie = h["Set-Cookie"].split(";")[0]
+        return data
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module")
+def window(app, tmp_path_factory):
+    """One main window for all of these tests: each has a session of its own in it."""
+    from app import theme
+    from app.config import load_config
+    from app.database import Database
+    from app.main_window import MainWindow
+    cfg = copy.deepcopy(load_config()); theme.configure(cfg); tmp = tmp_path_factory.mktemp("phone")
+    db = Database(str(tmp / "probe.sqlite3")); db.create_campaign("Probe")
+    w = MainWindow(db, cfg, logging.getLogger("probe")); w.show(); app.processEvents()
+    w.campaign_list.setCurrentRow(-1); w.campaign_list.setCurrentRow(0); app.processEvents()
+    yield w, db
+    w._queue_running = False; w.hide(); db.close()
+
+
+@pytest.fixture
+def phone(window, app, monkeypatch, tmp_path):
+    w, db = window; tmp = tmp_path
+    for ask in ("question", "warning", "information"):
+        monkeypatch.setattr(QMessageBox, ask, lambda *a, **k: pytest.fail("a question on the PC"))
+    w.config.update(backups_dir=str(tmp / "backups"), recordings_dir=str(tmp / "rec"))
+    p = tmp / "Night 1.wav"; p.write_bytes(b"RIFF"); db.add_recording(w.current_campaign_id, str(p)); rec = db.recordings(w.current_campaign_id)[-1]["id"]
+    segs = [{"_edit_id": f"e{n}", "start": float(t), "end": t + 1.5, "speaker_id": who, "text": text, "speaker_confirmed": n < 6} for n, (t, who, text) in enumerate(LINES)]
+    run = db.save_transcript(rec, "en", "probe", "x", json.dumps(segs)); db.update_transcript_run(run, "x", json.dumps(segs), json.dumps(MAP))
+    (tmp / "rec" / "processed_audio").mkdir(parents=True)
+    with wave.open(str(tmp / "rec" / "processed_audio" / f"{rec}.wav"), "wb") as f:
+        f.setnchannels(1); f.setsampwidth(2); f.setframerate(1000); f.writeframes(SOUND)
+    page = PhonePage(w, Link()); told = []; page.on(told.append, port=0); pump(lambda: told); assert told == [""]
+    ph = Phone(page); ph.call("pair", code=page.pairing.new_code()); ph.w, ph.db, ph.tmp = w, db, tmp; ph.run = run
+    yield ph
+    page.off()
+    for e in list(w._open_editors): e._discard_unsaved = True; e.reject(); e.deleteLater()
+    app.processEvents()
+
+
+def roll(d, test): return next(r for r in d["rows"] if test(r))
+def saved(ph): ph.w._open_editors[0].flush_autosave(); return {s["_edit_id"]: s for s in json.loads(ph.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (ph.run,)).fetchone()[0])}
+
+
+# ---- who may use it ----
+def test_a_code_works_once_for_a_while_and_not_by_guessing():
+    now, kept = [1000.0], []
+    p = R.Pairing("", kept.append, lambda: now[0])
+    assert p.pair("12345678")[0] is None
+    code = p.new_code(); key, _ = p.pair(code[:4] + " " + code[4:], "iPhone"); assert p.knows(key) and p.pair(code)[0] is None
+    assert key not in kept[-1] and R.Pairing(kept[-1], clock=lambda: now[0]).knows(key)         # only its fingerprint is saved
+    code = p.new_code(); now[0] += R.CODE_LASTS + 1; assert p.pair(code)[0] is None
+    code = p.new_code(); wrong = "0" * 8 if code != "0" * 8 else "1" * 8
+    for _ in range(R.TRIES): assert p.pair(wrong)[0] is None
+    assert p.code != code and p.pair(p.code)[0] is None                                       # everybody waits a minute
+    now[0] += R.WAIT + 1; assert p.pair(p.code)[0]
+    now[0] += R.UNUSED + 1; assert not p.knows(key)
+    p.forget_all(); assert p.phones == [] and kept[-1] == "[]" and R.Pairing("not json").phones == []
+
+
+def test_only_you_from_this_page(phone):
+    body, api = "{}", "/api/sessions"
+    assert phone.ask("POST", api, body)[0] == 200
+    for wrong in ({"Host": "evil.example"}, {"X-SessionKeeper": None}, {"Origin": "http://evil.example"}):
+        assert phone.ask("POST", api, body, wrong)[0] == 403, wrong
+    for first in ("PROXY TCP4 100.64.0.9 100.64.0.1 1 2\r\n", "PROXY TCP4 100.64.0.77 100.64.0.1 1 2\r\n", "PROXY UNKNOWN\r\n", ""):   # somebody else in the network, nobody known, no address
+        assert phone.ask("POST", api, body, None, first)[0] == 403 and phone.ask("GET", "/", None, None, first)[0] == 403, first
+    for cookie in ("", "lsk_phone=guess", "=;;"):
+        assert phone.ask("POST", api, body, {"Cookie": cookie})[0] == 401 and phone.ask("GET", f"/clip?run={phone.run}&a=0&b=1", None, {"Cookie": cookie})[0] == 401
+    assert phone.ask("POST", api, "[1]")[0] == 400 and phone.ask("GET", "/config.json")[0] == 404
+    status, h, page = phone.ask("GET", "/", None, {"Cookie": ""}); rule = h["Content-Security-Policy"]
+    assert status == 200 and "NONCE" not in page.decode() and "unsafe" not in rule and "default-src 'none'" in rule
+    phone.page.pairing.forget_all(); phone.call("sessions", want=401)
+
+
+def test_one_device_alone_and_without_a_code(phone):
+    body, api, tablet = "{}", "/api/sessions", "PROXY TCP4 100.64.0.3 100.64.0.1 1 2\r\n"; phone.page.only({"id": "dev1", "name": "my-phone"}); none = {"Cookie": ""}
+    try:
+        assert phone.ask("POST", api, body, none)[0] == 200                                       # no code, no cookie
+        status, _h, said = phone.ask("POST", api, body, None, tablet); assert status == 403 and b"my-phone only" in said   # your other device, though it has a paired phone's cookie
+        assert phone.ask("GET", "/", None, none, tablet)[0] == 200 and phone.ask("GET", f"/clip?run={phone.run}&a=0&b=1", None, None, tablet)[0] == 403
+        assert PhonePage(phone.w, Link()).device == {"id": "dev1", "name": "my-phone"}               # kept for the next start
+    finally:
+        phone.page.only({})
+    assert phone.ask("POST", api, body, none)[0] == 401
+
+
+def test_the_icon_is_the_programs(phone):
+    status, h, png = phone.ask("GET", "/apple-touch-icon.png"); assert status == 200 and h["Content-Type"] == "image/png" and png[:4] == b"\x89PNG" and b"/apple-touch-icon.png" in phone.ask("GET", "/")[2]
+
+
+def test_nothing_else_can_be_asked(phone):
+    for name in ("finish", "_rolls", "deleteLater", "do_rolls", "rolls.x", ""):
+        phone.call(name, want=404, headers={}) if name else None
+    phone.call("rolls", want=400, surprise=1); phone.call("rolls", want=404, run="nothing")
+
+
+def test_it_listens_on_this_pc_only(phone):
+    assert phone.page.server._http.server_address[0] == "127.0.0.1"
+    page = phone.page; port = page.server.port; page.off(); assert page.link.did == [("on", port), "checked", ("off", port)] and page.server is None and page.address == ""
+
+
+def test_tailscale_is_asked_and_other_things_you_share_are_left():
+    status = json.dumps({"BackendState": "Running", "Self": {"UserID": 7, "DNSName": "pc.example.ts.net.", "TailscaleIPs": ["100.64.0.1"]}, "User": {"7": {"LoginName": "me@example.com"}}})
+    assert L.read_status(status) == HOME
+    with pytest.raises(ValueError): L.read_status('{"BackendState": "Stopped"}')
+    mine = json.dumps({"TCP": {"8765": {"TCPForward": "127.0.0.1:8765", "ProxyProtocol": 1}}})
+    assert not L.taken("{}", 8765) and not L.taken(mine, 8765) and L.taken(mine.replace("127.0.0.1:8765", "127.0.0.1:3000"), 8765) and L.taken('{"TCP": {"8765": {"HTTP": true}}}', 8765)
+    said = lambda text: (lambda args: (True, text)); person = {"UserProfile": {"LoginName": "me@example.com"}, "Node": {"StableID": "dev1", "ComputedName": "my-phone"}}
+    assert L.who(MINE, said(json.dumps(person))) == ("me@example.com", "dev1", "my-phone") and L.who(MINE, said(json.dumps(dict(person, Node={"Tags": ["tag:x"]}))))[0] == "" and L.who(MINE, lambda a: (False, "peer not found")) == ("", "", "")
+    peers = {"a": {"ID": "n1", "UserID": 7, "OS": "linux", "DNSName": "box.t.ts.net."}, "b": {"ID": "n2", "UserID": 7, "OS": "iOS", "DNSName": "my-phone.t.ts.net."}, "c": {"ID": "n3", "UserID": 8, "OS": "iOS", "DNSName": "theirs.t.ts.net."}}
+    assert L.read_devices(json.dumps({"Self": {"UserID": 7}, "Peer": peers})) == [{"id": "n2", "name": "my-phone"}, {"id": "n1", "name": "box"}]
+    with pytest.raises(ValueError): L.who("--help", said("{}"))
+    with pytest.raises(ValueError): L.check("http://127.0.0.1:9/", 2)
+    did = []
+    def call(args): did.append(args); return True, "{}" if "status" in args else ""
+    L.switch_on(8765, call); L.switch_off(8765, call)
+    assert did[1:] == [["serve", "--bg", "--tcp=8765", "--proxy-protocol=1", "tcp://127.0.0.1:8765"], ["serve", "--tcp=8765", "off"]] and not any("funnel" in a for a in sum(did, []))
+    with pytest.raises(ValueError): L.switch_on(8765, lambda a: (True, mine.replace("127.0.0.1:8765", "127.0.0.1:3000")))
+
+
+# ---- sound ----
+def test_sound_in_parts(phone):
+    phone.call("rolls"); at = f"/clip?run={phone.run}&a=20&b=22"
+    status, h, sound = phone.ask("GET", at); assert status == 200 and h["Accept-Ranges"] == "bytes"
+    import io
+    long = phone.ask("GET", f"/clip?run={phone.run}&a=20&b=9999")[2]; assert wave.open(io.BytesIO(long)).getnframes() == 290000 and phone.ask("GET", f"/clip?run={phone.run}&a=20&b=9999", None, {"Range": "bytes=100000-100003"})[2] == long[100000:100004]
+    with wave.open(io.BytesIO(sound)) as f: assert f.getnframes() == 2000 and f.readframes(1) == (20).to_bytes(2, "little")
+    status, h, some = phone.ask("GET", at, None, {"Range": "bytes=0-1"}); assert (status, some, h["Content-Range"]) == (206, sound[:2], f"bytes 0-1/{len(sound)}")
+    assert phone.ask("GET", at, None, {"Range": f"bytes={len(sound)}-"})[0] == 416 and phone.ask("GET", f"/clip?run={phone.run}&a=999&b=1000")[0] == 404 and phone.ask("GET", "/clip?run=../x&a=0&b=1")[0] == 404
+    assert R.part("bytes=-4", 10) == (6, 9) and R.part("bytes=2-", 10) == (2, 9) and R.part("", 10) is None and R.part("bytes=x-1", 10) is None
+
+
+# ---- rolls ----
+def test_rolls_as_in_the_window_folders_too(phone):
+    d = phone.call("rolls"); ed = phone.w._open_editors[0]; mine = phone.page.desk._finder
+    assert ed.isMinimized() and not mine.isVisible()
+    ordered, parent, _c = mine._grouped(mine.all_rows)
+    assert [r["key"] for r in d["rows"]] == [x["key"] for x in ordered] and {r["key"]: r["parent"] for r in d["rows"]} == {x["key"]: parent.get(x["key"], "") for x in ordered}
+    assert max(r["depth"] for r in d["rows"]) >= 1 and d["people"] == ["Mira", "Tov", "Robin"] and d["sound"]
+
+
+def test_a_tick_is_the_windows_tick(phone):
+    d = phone.call("rolls"); head = roll(d, lambda r: r["kids"] and r["title"].startswith("Stealth"))
+    mine = phone.page.desk._finder; x = next(y for y in mine.all_rows if y["key"] == head["key"])
+    _o, mine._parent, mine._children = mine._grouped(mine.all_rows); mine._expanded = set(); want = {y["key"] for y in mine._with_rows_under(x)}
+    d = phone.call("tick", key=head["key"]); assert {r["key"] for r in d["rows"] if r["checked"]} == want and roll(d, lambda r: r["key"] == head["key"])["left"] == 0
+    assert {k for (k, f), _v in phone.db.roll_overrides(phone.run).items() if f == "checked"} == want and d["progress"]["done"] == 1
+    d = phone.call("undo_roll"); assert not any(r["checked"] for r in d["rows"]) and phone.db.roll_overrides(phone.run) == {}
+
+
+def test_every_box(phone):
+    d = phone.call("rolls"); key = roll(d, lambda r: r["type"] == "roll" and r["title"].startswith("Stealth"))["key"]; now = lambda d: roll(d, lambda r: r["key"] == key)["can"]
+    assert now(phone.call("set", key=key, field="outcome", value="fail"))["outcome"]["now"] == "fail"
+    assert now(phone.call("set", key=key, field="adv", value="dis"))["adv"]["now"] == "dis"
+    assert now(phone.call("set", key=key, field="kind", value="Perception check"))["kind"] == "Perception check"
+    phone.call("set", want=409, key=key, field="kind", value="Juggling"); phone.call("set", want=409, key=key, field="outcome", value="won"); phone.call("set", want=409, key=key, field="checked", value="1")
+    phone.call("set", want=409, key="gone", field="who", value="Tov")
+    hit = roll(d, lambda r: r["type"] == "roll" and r["who"] == "Tov" and (r["can"].get("target") is not None))["key"]
+    d = phone.call("set", key=hit, field="target", value="Old wolf"); assert roll(d, lambda r: r["key"] == hit)["can"]["target"]["now"] == "Old wolf" and "Old wolf" in d["targets"]
+
+
+def test_who_offers_the_lines_speaker_and_changes_it_only_when_told(phone):
+    d = phone.call("rolls"); key = roll(d, lambda r: r["type"] == "roll" and r["title"].startswith("Stealth"))["key"]
+    d = phone.call("set", key=key, field="who", value="Tov"); o = d["offer"]
+    assert roll(d, lambda r: r["key"] == key)["who"] == "Tov" and (o["id"], o["was"], o["speaker"]) == ("e1", "S1", "S2") and saved(phone)["e1"]["speaker_id"] == "S1"
+    assert phone.page.desk._finder._speaker_edits == {} and not phone.page.desk._finder.apply_btn.isEnabled()
+    phone.call("line", id="e1", before=o["text"], was=o["was"], speaker="S2"); assert saved(phone)["e1"]["speaker_id"] == "S2"
+
+
+def test_no_roll_in_one_step_without_a_question(phone):
+    d = phone.call("rolls"); key = roll(d, lambda r: r["type"] == "roll" and r["title"].startswith("Stealth"))["key"]
+    r = roll(phone.call("mark", key=key, value="none", reason="a joke"), lambda r: r["key"] == key); assert r["checked"] and r["can"]["outcome"]["now"] == "none"
+    assert phone.db.roll_overrides(phone.run)[(key, "reason")] == "a joke"
+    phone.call("undo_roll"); assert phone.db.roll_overrides(phone.run) == {}
+    r = roll(phone.call("mark", key=key, value="ignore", reason="a joke or talk, not a real roll"), lambda r: r["key"] == key); assert r["reason"].startswith("a joke") and r["checked"] and r["number"]
+    r = roll(phone.call("set", key=key, field="outcome", value=""), lambda r: r["key"] == key); assert r["reason"] == ""
+
+
+def test_folders_by_hand(phone):
+    d = phone.call("rolls"); kid = roll(d, lambda r: r["parent"] and r["type"] == "roll"); other = roll(d, lambda r: not r["parent"] and r["kids"] and r["key"] != kid["parent"])
+    d = phone.call("folder", key=kid["key"]); assert roll(d, lambda r: r["key"] == kid["key"])["parent"] == ""
+    d = phone.call("folder", key=kid["key"], under=other["key"]); assert roll(d, lambda r: r["key"] == kid["key"])["parent"] == other["key"]
+
+
+def test_a_roll_of_your_own_and_one_beside_a_found_row(phone):
+    n = len(phone.call("rolls")["rows"]); f = phone.call("form", edit_id="e11"); assert not f["editing"] and f["families"]["Initiative"] == "initiative" and "damage" in f["labels"]["attack"] and "damage" not in f["labels"]["check"]
+    d = phone.call("save", edit_id="e11", a={"check": "Perception check", "who": "Mira", "total": "14", "outcome": "pass"}); new = roll(d, lambda r: r["key"] == d["at"])
+    assert new["who"] == "Mira" and new["added"] and "14" in new["read"] and new["checked"] and len(d["rows"]) > n
+    a = {"check": "Stealth check", "who": "Mira", "total": 17}
+    q = phone.call("save", want=409, edit_id="e1", a=a); assert ["Fill in that row", "fill"] in q["ask"] and "already" in q["error"]
+    q = phone.call("save", want=409, edit_id="e1", a=dict(a, total=9)); assert [x[1] for x in q["ask"]] == ["replace", "add"]
+    phone.call("save", edit_id="e1", a=dict(a, total=9), how="add")
+    for wrong in (dict(a, total="nine"), dict(a, total=99999), {"check": ""}): phone.call("save", want=409, edit_id="e11", a=wrong)
+    phone.call("save", want=400, edit_id="e11", a=dict(a, outcome="won")); phone.call("save", want=400, edit_id="e11", a=[1])
+    assert not phone.page.desk._finder.isVisible() and not [w for w in QApplication.topLevelWidgets() if type(w).__name__ == "AddRollDialog" and w.isVisible()]
+
+
+def test_lines_are_given_their_part_in_a_roll_and_it_can_be_edited_and_removed(phone):
+    a = {"check": "Attack roll", "who": "Mira", "total": 21, "target": "Old troll", "outcome": "pass", "lines": {"roll": "e11", "damage": ["e4", "e7"], "result": "e10", "ask": "gone"}}
+    d = phone.call("save", edit_id="e11", a=a); own = roll(d, lambda r: r["key"] == d["at"])["own"]; kept = json.loads(phone.db.roll_overrides(phone.run)[(own, "added")])
+    assert kept["lines"] == {"roll": "e11", "result": "e10", "damage": ["e4", "e7"]} and kept["target"] == "Old troll"
+    f = phone.call("form", key=d["at"]); assert f["editing"] and f["own"] == own and f["a"]["lines"]["damage"] == ["e4", "e7"] and f["a"]["total"] == 21
+    d = phone.call("save", key=d["at"], a={"damage": 12, "target": "", "lines": {"roll": "e11", "damage": ["e4"]}}); kept = json.loads(phone.db.roll_overrides(phone.run)[(own, "added")])
+    assert kept["damage"] == 12 and "target" not in kept and kept["lines"] == {"roll": "e11", "damage": ["e4"]} and kept["who"] == "Mira"
+    phone.call("remove", own=own); assert (own, "added") not in phone.db.roll_overrides(phone.run); phone.call("undo_roll"); assert (own, "added") in phone.db.roll_overrides(phone.run)
+    phone.call("remove", want=409, own="added|99")
+
+
+def test_damage_you_give_a_roll_stays_in_its_folder_beside_a_row_that_was_found_there(phone):
+    a = line(phone, "e11"); phone.call("line", id="e11", before=a["text"], was="S1", text="That's 4d8 damage on it.", speaker="S2")
+    d = phone.call("save", edit_id="e10", a={"check": "Spell attack", "who": "Tov", "outcome": "pass", "damage": 17, "lines": {"roll": "e10", "damage": ["e11"]}}, how="add")
+    top = roll(d, lambda r: r["key"] == d["at"]); assert not top["parent"] and "17" in top["read"]
+    mine = roll(d, lambda r: r["own"] and r["type"] == "roll" and r["read"].startswith("damage 17")); assert mine["parent"] == top["key"]
+    assert not [r for r in d["rows"] if r["edit_id"] == "e11" and r["type"] == "roll" and not r["parent"]]   # what was found there is in it too
+
+
+def test_a_found_roll_is_edited_as_its_choices(phone):
+    d = phone.call("rolls"); key = roll(d, lambda r: r["type"] == "roll" and r["title"].startswith("Stealth"))["key"]; f = phone.call("form", key=key)
+    assert f["editing"] and not f["own"] and f["a"]["total"] == 17
+    d = phone.call("save", key=key, a={"who": "Tov", "note": "with the cloak"}); assert not any(r["added"] for r in d["rows"]) and roll(d, lambda r: r["key"] == key)["who"] == "Tov" and phone.db.roll_overrides(phone.run)[(key, "note")] == "with the cloak"
+
+
+def test_initiatives_are_put_together(phone):
+    for eid, who, n in (("e9", "Mira", 8), ("e10", "Tov", 17), ("e11", "Tov", 3)): d = phone.call("save", edit_id=eid, a={"check": "Initiative", "who": who, "total": n}, how="add" if eid != "e11" else "")
+    tops = [r for r in d["rows"] if r["initiative"] and not r["parent"]]; assert len(tops) == 3 and all(r["added"] for r in tops)
+    d = phone.call("together", key=tops[0]["key"]); assert [r["parent"] for r in d["rows"] if r["key"] in [x["key"] for x in tops]] == ["", tops[0]["key"], ""]   # the last is minutes later
+    phone.call("together", want=409, key=tops[2]["key"])
+
+
+def test_possible_rolls(phone):
+    ed_lines = phone.call("lines"); assert ed_lines["of"] == len(LINES)
+    d = phone.call("possible"); assert "Attack roll" in d["kinds"] and d["people"] and d["sound"]
+    for row in list(d["rows"]):
+        d = phone.call("dismiss", key=row["key"]); assert row["key"] not in {r["key"] for r in d["rows"]}
+    phone.call("dismiss", want=409, key="gone")
+
+
+def test_the_window_on_the_pc_and_the_phone_work_on_one_list(phone, app):
+    phone.call("rolls"); ed = phone.w._open_editors[0]; ed.roll_finder(); app.processEvents(); shown = ed._roll_finder; assert shown.isVisible()
+    shown.show_filter.setCurrentIndex(shown.show_filter.findData("nat"))                        # a filter there hides nothing here
+    d = phone.call("rolls"); assert phone.page.desk._finder is None and len(d["rows"]) == len(shown.all_rows)
+    head = roll(d, lambda r: r["kids"]); d = phone.call("tick", key=head["key"]); assert next(x for x in shown.all_rows if x["key"] == head["key"])["checked"]
+    kids = [r for r in d["rows"] if r["parent"] == head["key"] and r["type"] == "roll"]; assert any(k["checked"] for k in kids)
+    ed._ask_answers_use = lambda: False   # what follows is done at the PC, where the first tick may ask
+    shown.show_filter.setCurrentIndex(0); shown._set_choice(head["key"], "checked", ""); shown._rebuild(); shown.close(); app.processEvents()
+    assert not roll(phone.call("rolls"), lambda r: r["key"] == head["key"])["checked"]
+
+
+def test_a_choice_made_on_the_pc_between_two_taps_is_seen(phone):
+    d = phone.call("rolls"); key = roll(d, lambda r: r["type"] == "roll" and r["title"].startswith("Stealth"))["key"]
+    phone.db.set_roll_override(phone.run, key, "outcome", "fail"); assert roll(phone.call("rolls"), lambda r: r["key"] == key)["can"]["outcome"]["now"] == "fail"
+
+
+# ---- the text ----
+def line(ph, id): return next(r for r in ph.call("lines")["rows"] if r["id"] == id)
+
+
+def test_words_speaker_and_reviewed(phone):
+    a = line(phone, "e11"); d = phone.call("line", id="e11", before=a["text"], was="S1", text=" We walk on\nto the old mine. ", speaker="S2", reviewed=True)
+    assert (d["line"]["text"], d["line"]["speaker"], d["line"]["reviewed"]) == ("We walk on to the old mine.", "S2", True) and saved(phone)["e11"]["text"] == "We walk on to the old mine."
+    phone.call("undo_text"); assert (line(phone, "e11")["text"], line(phone, "e11")["speaker"]) == (a["text"], "S1")
+    phone.call("line", want=409, id="e11", before=line(phone, "e11")["text"], was=line(phone, "e11")["speaker"], text="  ")
+    b = line(phone, "e10"); phone.call("line_right", id="e10", before=b["text"], was="S2"); assert line(phone, "e10")["reviewed"]
+    phone.call("line", id="e10", before=b["text"], was="S2", reviewed=False); assert not line(phone, "e10")["reviewed"]
+
+
+def test_a_line_changed_on_the_pc_meanwhile_is_never_overwritten(phone):
+    a = line(phone, "e11"); ed = phone.w._open_editors[0]; ed._set_row_text(ed._row_for_edit_id("e11"), "Typed on the PC."); ed._schedule_draft_save()
+    for name, more in (("line", {"text": "Typed on the phone."}), ("merge", {}), ("delete", {}), ("line_right", {})):
+        d = phone.call(name, want=409, id="e11", before=a["text"], was="S1", **more); assert d["line"]["text"] == "Typed on the PC."
+    assert saved(phone)["e11"]["text"] == "Typed on the PC."
+
+
+def test_a_line_that_was_missing(phone):
+    a = line(phone, "e10"); d = phone.call("new_line", id="e10", before=a["text"], was="S2", where="before", text="Did you say Dexterity?", speaker="S0")["line"]
+    rows = phone.call("lines")["rows"]; i = next(n for n, r in enumerate(rows) if r["id"] == d["id"]); assert rows[i + 1]["id"] == "e10" and rows[i - 1]["id"] == "e9" and d["reviewed"] and d["b"] <= a["a"]
+    e = phone.call("new_line", id="e11", before=LINES[11][2], was="S1", where="after", text="And in.")["line"]; assert phone.call("lines")["rows"][-1]["id"] == e["id"] and not e["reviewed"]
+    f = phone.call("new_line", id="e11", before=LINES[11][2], was="S1", where="at", at=200.5, text="A crow.", speaker="S0")["line"]; assert f["a"] == 200.5 and [r["id"] for r in phone.call("lines")["rows"]][-3:-1] == [f["id"], "e11"]
+    assert len(saved(phone)) == len(LINES) + 3; phone.call("undo_text"); assert phone.call("lines")["of"] == len(LINES) + 2
+    for wrong in ({"text": " "}, {"text": "a | b"}, {"speaker": "S9", "text": "x"}): phone.call("new_line", want=409, id="e11", before=LINES[11][2], was="S1", **wrong)
+
+
+def test_split_join_delete_and_undo(phone):
+    a = line(phone, "e11"); assert phone.call("line", id="e11", before=a["text"], was="S1", text="{Pat} We walk on | {Sam} to the old mill.")["split"]
+    rows = phone.call("lines")["rows"]; assert [(r["speaker"], r["text"]) for r in rows[-2:]] == [("S1", "We walk on"), ("S2", "to the old mill.")]
+    phone.call("merge", id=rows[-1]["id"], before=rows[-1]["text"], was="S2"); assert phone.call("lines")["rows"][-1]["text"] == "We walk on to the old mill."
+    last = phone.call("lines")["rows"][-1]; phone.call("delete", id=last["id"], before=last["text"], was=last["speaker"]); assert phone.call("lines")["of"] == len(LINES) - 1
+    phone.call("undo_text"); assert phone.call("lines")["of"] == len(LINES)
+    phone.call("line", want=409, id="e0", before=LINES[0][2], was="S0", text="{Nobody} Hello | there")
+
+
+def test_new_words_change_the_rolls(phone):
+    phone.call("rolls"); a = line(phone, "e1"); phone.call("line", id="e1", before=a["text"], was="S1", text="10 plus 5, 15.")
+    assert any("15" in r["read"] for r in phone.call("rolls")["rows"] if r["type"] == "roll" and r["edit_id"] == "e1")
+
+
+def test_lists_and_finding(phone):
+    assert phone.call("lines", which="open")["of"] == 6 and phone.call("lines", find="OLD mill")["rows"][0]["id"] == "e11" and phone.call("lines", at=100)["rows"][0]["id"] == "e8"
+    for which, _t in phone.call("lines")["lists"]: phone.call("lines", which=which)
+    assert [r["id"] for r in phone.call("around", at=60)["rows"]] == ["e5", "e6", "e7"]
+
+
+# ---- beside the PC ----
+def test_it_waits_while_the_pc_asks_something(phone):
+    box = QMessageBox(phone.w); box.setWindowTitle("A question"); box.setModal(True); box.show(); QApplication.processEvents()
+    assert "A question" in phone.call("sessions", want=423)["error"]
+    box.close(); QApplication.processEvents(); phone.call("sessions")
+
+
+def test_edits_not_saved_are_asked_about_on_the_pc_first(phone):
+    f = phone.tmp / "backups" / "transcript_drafts" / f"{phone.run}.json"; f.parent.mkdir(parents=True); f.write_text("{}"); assert "Open it once on the PC" in phone.call("rolls", want=409)["error"]
+    assert phone.w._open_editors == []
+
+
+def test_leaving_saves_and_closes_what_the_phone_opened(phone, app):
+    a = line(phone, "e11"); phone.call("rolls"); phone.call("line", id="e11", before=a["text"], was="S1", text="Changed."); phone.call("leave"); app.processEvents()
+    assert phone.w._open_editors == [] and "Changed." in phone.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (phone.run,)).fetchone()[0]
+    s = next(s for s in phone.call("sessions")["campaigns"][0]["sessions"] if s["run"] == phone.run); assert s["rolls"]["rows"] and not s["open"]
+    phone.call("rolls"); ed = phone.w._open_editors[0]; ed.showNormal(); phone.call("leave"); assert phone.w._open_editors == [ed]   # taken up on the PC: it stays
+
+
+def test_the_window_that_switches_it_on(window, app):
+    w, _db = window; page = PhonePage(w, Link()); real = page.on; page.on = lambda told: real(told, port=0)
+    win = PhoneWindow(page, w); win.show(); assert not win.isModal() and win.switch.text() == "Switch on"
+    pump(lambda: win._found or win.who.count() > 1); win._show(); assert [win.who.itemText(i) for i in range(3)] == ["Any device of mine, paired with a code", "Only my-phone, no code", "Only my-tablet, no code"]
+    page.link.wrong = "Tailscale is not connected on this PC."; win.switch.click(); pump(lambda: not win._waiting); assert "not connected" in win.state.text() and page.server is None
+    page.link.wrong = ""; win.switch.click(); pump(lambda: not win._waiting)
+    assert "http://pc.example.ts.net:" in win.state.text() and len(win.code.text()) == 9 and w.phone_awake
+    win.who.setCurrentIndex(1); win.who.activated.emit(1); assert page.server.device["id"] == "dev1" and not win.code.text() and "Only my-phone" in win.state.text(); page.only({})
+    win.close(); assert page.server is not None; page.off(); assert not w.phone_awake

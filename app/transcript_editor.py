@@ -2564,6 +2564,30 @@ class TranscriptEditor(QDialog):
         self.history.addItem("Added empty segment below selected segment"+(f" filling the gap {fmt_time(start)} to {fmt_time(end)}" if end>start else ""))
         self._schedule_draft_save()
 
+    def insert_line(self,anchor_id,where,text,speaker="",at=None):
+        """v2.123: a line with words that has no line yet: before or after the anchor's line, or at a second. Its length is guessed from its
+        words, in the gap when there is one. Reviewed when you say who it was. One undo step. -> its id, None when the anchor is gone."""
+        rows=self._read_rows(); i=next((n for n,s in enumerate(rows) if s['_edit_id']==anchor_id),-1)
+        if i<0: return None
+        a=rows[i]; long=max(0.5,min(6.0,0.35*len(text.split())))
+        if where=="at" and at is not None: start=max(0.0,float(at)); end=start+long
+        elif where=="before":
+            end=float(a['start']); start=max(0.0,end-long)
+            if i:
+                last=rows[i-1]
+                if start<last['end']<=end-0.3: start=float(last['end'])
+                start=min(end,max(start,float(last['start'])+0.01))   # it stays below the line above it
+        else:
+            start=float(a['end']); end=start+long; following=rows[i+1] if i+1<len(rows) else None
+            if following is not None and following['start']-start>=0.3: end=min(end,float(following['start']))
+        seg={"_edit_id":str(uuid.uuid4()),"start":start,"end":end,"speaker_id":speaker or "","text":text,"words":[],"speaker_confirmed":bool(speaker),"confirmed_voice_sample":False}
+        self._undo_capture()
+        row=self._row_for_edit_id(anchor_id)+(where!="before") if where!="at" else next((r for r in range(self.table.rowCount()) if self._row_segment(r)['start']>start),self.table.rowCount())
+        self.table.insertRow(row); self._make_row_widgets(row,seg); self._reindex_text_editors(row)
+        self.segments=rows+[seg]; self._rebuild_playback_index()
+        self.history.addItem("Added a line at "+fmt_time(start)); self._schedule_draft_save(); self._undo_capture()
+        return seg["_edit_id"]
+
     def split_at_cursor(self):
         row=self._selected_row()
         if row<0: return
@@ -2696,7 +2720,7 @@ class TranscriptEditor(QDialog):
         if player and character: return f"{player} ({character})"
         return player or character or self._speaker_label(sid)
 
-    def _markup_plan(self,items):
+    def _markup_plan(self,items,ask=True):
         """items: [(edit_id, text)] -> ([(edit_id, parts, sids)], [unknown names]) for the lines that have markup.
         v2.51: initials work too ({S}, {DM}); one that fits several people is asked once (a short list). Returns
         (None, []) when that question is cancelled."""
@@ -2715,6 +2739,8 @@ class TranscriptEditor(QDialog):
             sids,bad,amb=resolve_with_codes(parts,lookup,codes); unknown+=bad; ambiguous.update(amb)
             plan.append((edit_id,parts,sids))
         unknown=sorted(set(unknown),key=str.casefold)
+        if ambiguous and not unknown and not ask:
+            raise ValueError("{"+sorted(ambiguous)[0].upper()+"} could be more than one person: write the whole name. Nothing was changed.")
         if ambiguous and not unknown:
             chosen={}
             for code,choices in sorted(ambiguous.items()):
@@ -3549,6 +3575,11 @@ class TranscriptEditor(QDialog):
         self._again=(max(0,int(start*1000)-250),self.segment_stop_ms) if again else None   # v2.84 (#36): over and over until paused
         self.player.setPosition(max(0,int(start*1000)-250)); self.player.play()
 
+    def _play_on_to(self,end):
+        """v2.121: the sound goes on from where it is, now up to end (the roll finder's next row, close after this one)."""
+        self._filtered_playback_queue=[]; self._ear_forget(); self._again=None
+        self.segment_stop_ms=int(end*1000)+250; self.player.play()
+
     def _range_result(self,payload):
         from .range_dialogs import RangeMergeDialog
         from .range_merge import apply_choices
@@ -3946,6 +3977,41 @@ class TranscriptEditor(QDialog):
             rf.add_roll_at(edit_id,selected=ids if len(ids)>1 else None)
         else: rf.select_line(edit_id)
 
+    def apply_line_changes(self,changes,speakers=None,where="Roll finder",ask=True):
+        """{edit id: words}, {edit id: speaker} changed in the lines, | and {name} split as when typed here; one undo step. -> how many.
+        v2.122: a method (it was inside roll_finder), used by the phone page too; ask=False: nothing is asked, ValueError instead."""
+        plan,unknown=self._markup_plan(list(changes.items()),ask=ask)
+        if plan is None:
+            raise ValueError("No one was chosen for an initial in {…}. Nothing was changed.")
+        if unknown:
+            raise ValueError("These names are not a player, nickname, character or speaker in this transcript: "+", ".join(unknown)
+                             +". Correct them (or add the nickname in the Speaker-to-player mapping). Nothing was changed.")
+        marked={e for e,_p,_s in plan}
+        self._undo_capture(); n=0; ns=0
+        for edit_id,text in changes.items():
+            if edit_id in marked: continue   # split below
+            row=self._row_for_edit_id(edit_id)
+            if row>=0 and self._row_text(row).strip()!=text.strip():
+                self._set_row_text(row,text); n+=1
+        for edit_id,sid in (speakers or {}).items():
+            row=self._row_for_edit_id(edit_id)
+            if row<0: continue
+            self._ensure_row(row); combo=self._cw(row,2)
+            if (combo.currentData() or "")==(sid or ""): continue
+            if combo.findData(sid)<0: combo.addItem(self._speaker_label(sid) if sid else "Unassigned",sid)
+            combo.setCurrentIndex(combo.findData(sid)); ns+=1   # marks the line Reviewed, as a change in the editor does
+        if ns: n+=ns
+        added=0
+        if plan:
+            added=self._apply_markup_rows(plan); self.apply_speaker_filter(); n+=len(plan)
+        if n:
+            nt=n-ns-len(plan)
+            parts=([f"corrected {nt} line(s)"] if nt else [])+([f"changed {ns} speaker(s)"] if ns else [])
+            parts+=([f"split {len(plan)} line(s) into {len(plan)+added}"] if plan else [])
+            self.history.addItem(where+" · "+", ".join(parts))
+            self._schedule_draft_save(); self._undo_capture()
+        return n
+
     def roll_finder(self,quiet=False):
         """quiet (v2.111): the window is built and its rows saved, but it is not shown (main_window.work_out_rolls). -> the window, or None."""
         # v2.45: the roll finder stays open beside the editor; pressing the button again brings it to the front
@@ -4049,38 +4115,7 @@ class TranscriptEditor(QDialog):
                     if before: guess=character_of(before[-1]["speaker"]) or self._who(before[-1]["speaker"])
                 t["target_guess"]=guess
             return {"events":events,"segments":rows,"taken":taken}
-        def apply_texts(changes,speakers=None):
-            plan,unknown=self._markup_plan(list(changes.items()))
-            if plan is None:
-                raise ValueError("No one was chosen for an initial in {…}. Nothing was changed.")
-            if unknown:
-                raise ValueError("These names are not a player, nickname, character or speaker in this transcript: "+", ".join(unknown)
-                                 +". Correct them (or add the nickname in the Speaker-to-player mapping). Nothing was changed.")
-            marked={e for e,_p,_s in plan}
-            self._undo_capture(); n=0; ns=0
-            for edit_id,text in changes.items():
-                if edit_id in marked: continue   # split below
-                row=self._row_for_edit_id(edit_id)
-                if row>=0 and self._row_text(row).strip()!=text.strip():
-                    self._set_row_text(row,text); n+=1
-            for edit_id,sid in (speakers or {}).items():
-                row=self._row_for_edit_id(edit_id)
-                if row<0: continue
-                self._ensure_row(row); combo=self._cw(row,2)
-                if (combo.currentData() or "")==(sid or ""): continue
-                if combo.findData(sid)<0: combo.addItem(self._speaker_label(sid) if sid else "Unassigned",sid)
-                combo.setCurrentIndex(combo.findData(sid)); ns+=1   # marks the line Reviewed, as a change in the editor does
-            if ns: n+=ns
-            added=0
-            if plan:
-                added=self._apply_markup_rows(plan); self.apply_speaker_filter(); n+=len(plan)
-            if n:
-                nt=n-ns-len(plan)
-                parts=([f"corrected {nt} line(s)"] if nt else [])+([f"changed {ns} speaker(s)"] if ns else [])
-                parts+=([f"split {len(plan)} line(s) into {len(plan)+added}"] if plan else [])
-                self.history.addItem("Roll finder · "+", ".join(parts))
-                self._schedule_draft_save(); self._undo_capture()
-            return n
+        apply_texts=self.apply_line_changes
         def go_to(edit_id):
             row=self._row_for_edit_id(edit_id)
             if row<0: return
@@ -4115,6 +4150,7 @@ class TranscriptEditor(QDialog):
             if not self.database_path: return
             path=Path(self.database_path).parent/"roll_answers"/"checked"/f"{run_id}.json"
             if not (answers.get("rolls") or answers.get("not_rolls")) and not path.exists(): return
+            if getattr(self,"from_phone",False) and not path.exists(): return   # v2.122: it would ask a question here with nobody at the PC; asked at the next tick here
             try: answers["name"]=Path(str(rec["original_path"])).stem if rec else ""
             except Exception: answers["name"]=""
             # v2.77 (N52): asked once per session, at the first tick: are this session's ticked rows answers for the score?
@@ -4136,6 +4172,11 @@ class TranscriptEditor(QDialog):
                 try: return json.loads(kept)
                 except ValueError: pass
             return self.name_db.roll_log(run_id)
+        def second_reading():   # v2.121: a list of this session's rolls made from the words, when there is one
+            if not self.database_path: return None
+            path=Path(self.database_path).parent/"roll_answers"/"second_reading"/f"{run_id}.json"
+            try: return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+            except (OSError,ValueError): return None
         if quiet: save_answers=None   # it may ask a question; the answers file is written when you open the window
         ctx=RollContext(data=data,session_level=session_level,who=self._who,save_answers=save_answers,role=role,lookup=lookup,sheet_for=sheet_for,people=people,targets=targets,
                         speakers=lambda: [(sid,self._who(sid)) for sid in self._speaker_ids()],
@@ -4158,6 +4199,7 @@ class TranscriptEditor(QDialog):
                         apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
                         follow=follow,speed=speed,play_again=lambda a,b: self._play_range(a,b,again=True),
+                        play_on=self._play_on_to,position=lambda: self.player.position()/1000,second_reading=second_reading,   # v2.121
                         last_log=last_log if hasattr(self.name_db,"roll_log") else None,
                         stat_blocks=stat_blocks if hasattr(self.name_db,"reference_source_list") else None,
                         version=lambda: getattr(self,"_edit_version",0),
@@ -4192,14 +4234,16 @@ class TranscriptEditor(QDialog):
                 self.table.selectRow(r); self._cw(r,3).setFocus(); return
 
     def merge_previous(self):
-        row=self._selected_row()
+        self._merge_row(self._selected_row())
+
+    def _merge_row(self,row,ask=True):
         if row<=0: return
         try:
             a=self._row_segment(row-1); b=self._row_segment(row)
             if a['start']<0 or a['end']<a['start'] or b['start']<0 or b['end']<b['start']:
                 raise ValueError("One of the selected segments has an invalid timestamp.")
         except Exception as e: self._timestamp_problem(e); return
-        if a['speaker_id']!=b['speaker_id'] and QMessageBox.question(self,"Different speakers","These segments have different speakers. Merge and keep the previous segment's speaker?",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
+        if ask and a['speaker_id']!=b['speaker_id'] and QMessageBox.question(self,"Different speakers","These segments have different speakers. Merge and keep the previous segment's speaker?",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         merged_text=(a['text']+" "+b['text']).strip(); merged_end=max(a['end'],b['end'])
         self._cw(row-1,1).setText(fmt_time(merged_end))
         self._cw(row-1,3).setPlainText(merged_text)
@@ -4218,6 +4262,9 @@ class TranscriptEditor(QDialog):
         row=self._selected_row()
         if row<0:return
         if QMessageBox.question(self,"Remove segment","Remove this segment from the edited transcript? The original Whisper transcript remains available.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes:return
+        self._remove_row(row)
+
+    def _remove_row(self,row):
         # Identify the segment by the edit id stored on its row. _read_rows() is sorted by
         # time, so indexing it with the table row could delete a different segment.
         target_id=self._row_edit_id(row)
@@ -4454,6 +4501,16 @@ class TranscriptEditor(QDialog):
         self._undo_capture()
         self._notify(f"Reviewed ticked on {done} line(s) by {self._speaker_label(self._row_speaker(row))}, to {fmt_time(float(self._row_segment(last).get('start',0)))[:8]}. Ctrl+Z undoes it."
                      if done else "These lines were already Reviewed.")
+
+    def set_line_reviewed(self,edit_id,on):
+        """v2.122: Reviewed on one line, wherever it is in the list; its own undo step. -> False when the line is gone."""
+        row=self._row_for_edit_id(edit_id)
+        if row<0: return False
+        if self._row_reviewed(row)==bool(on): return True
+        self._undo_capture(); staged=self._staged_segment(row)
+        if staged is not None: staged['speaker_confirmed']=bool(on)
+        else: self._cw(row,4).setChecked(bool(on))
+        self._schedule_draft_save(); self._undo_capture(); return True
 
     def _reviewed_clicked(self,box):
         """v2.83: a click on a Reviewed box. Shift+click gives the shown lines from the box clicked before to this one that

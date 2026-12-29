@@ -58,6 +58,8 @@ def corrections(rows, overrides, added=None, label=lambda check: str(check)):
                 out["missed"].append(dict(base, what=a.get("check") or base["what"], said=" ".join(str(a.get("text") or "").split()),
                                           note=str(a.get("note") or "")))
             continue   # its other choices were made in the Add roll window, not corrections of a guess
+        if x.get("replaced_by"):
+            continue   # v2.130: your own roll in its place is listed already
         if x.get("outcome") == "ignore" and (key, "outcome") in overrides:
             out["not_a_roll"].append(dict(base, note=str(x.get("reason") or "")))
             continue

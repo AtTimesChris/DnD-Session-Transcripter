@@ -14,9 +14,11 @@ listen to, not a verdict.
 """
 import re
 
+from .initiative import is_talk
+
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.125"
+RESULTS_SINCE = "2.132"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -1160,7 +1162,8 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
     extra = initiative_countdown(ordered, dm, people, events)   # v2.55
     if extra:
         events = sorted(events + extra, key=lambda e: e["start"])
-    return events
+    # v2.128: "are we still in initiative?" is not an ask for a roll
+    return [e for e in events if e["results"] or e["check"][0] != "initiative" or not is_talk(e.get("ask_text"))]
 
 
 # v2.109: a number whose kind nobody said is an attack when a hit or a miss is said in its line or just after, or its roller then names a damage die

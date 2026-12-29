@@ -166,13 +166,16 @@ def event_from_manual(a, key, segments):
     fam = family(check)
     total, nat = a.get("total"), a.get("nat")
     results = []
-    if fam == "healing":
+    if fam == "healing" and a.get("temp"):   # v2.129: temporary hit points are no healing: shown, not counted as it
+        if total is not None:
+            results.append(_result("other", total, roll, a, extra={"temporary": True}))
+    elif fam == "healing":
         if total is not None:
             # v2.73: an estimate (the amount was not said aloud) is marked, and counted apart from said healing
             results.append(_result("healing", total, roll, a, extra={"estimated": True} if a.get("estimated") else None))
     elif fam == "damage":
         if total is not None:
-            results.append(_result("damage", total, dmg[-1] if dmg else roll, a))
+            results.append(_result("damage", damage_taken(a), dmg[-1] if dmg else roll, a))
     elif fam == "passive":   # v2.63.1: the passive score itself, no die
         if total is not None:
             results.append(_result("passive", total, roll, a))
@@ -188,7 +191,7 @@ def event_from_manual(a, key, segments):
             results.append(_result("d20", total, roll, a, nat=nat))
         if a.get("damage") is not None and fam in ("attack", "dm_attack"):
             where = dmg[-1] if dmg else (res_line or roll)
-            r = _result("damage", a["damage"], where, a)
+            r = _result("damage", damage_taken(a), where, a)
             if where is roll or (results and r["start"] <= results[-1]["start"]):
                 r["start"] = r["end"] = max(r["start"], results[-1]["start"] if results else r["start"]) + 0.05
             results.append(r)
@@ -219,6 +222,12 @@ def event_from_manual(a, key, segments):
          "target": a.get("who", "") if fam == "dm_attack" else "", "target_sid": "",
          "ac_said": a.get("ac") or None, "unasked": ask is None, "added_key": key, "added_note": _note(a),
          "manual": True, "who_named": "" if fam == "dm_attack" else a.get("who", "")}
+    if a.get("while_down") and fam == "dm_attack" and results and outcome_from_numbers(dict(a, outcome="")) != "fail" and a.get("outcome") != "fail":
+        results[-1]["while_down"] = True   # v2.132: two failed death saves (death_saves)
+    if a.get("goes_first"):
+        e["goes_first"] = True
+    if a.get("npc") and a.get("who"):   # v2.128: a creature's number, rolled by the DM
+        e["npc"] = a["who"]
     if a.get("shield"):
         e["shield"] = {"speaker": "", "text": "set by you"}
     if against:
@@ -246,6 +255,10 @@ def _note(a):
         parts.append(f"healed {a['target']}")
     if a.get("cause"):
         parts.append(f"caused by {a['cause']}")
+    if a.get("why"):
+        parts.append(a["why"])
+    if a.get("note_auto"):   # the sentence says the rest already
+        return "; ".join(p for p in ([a.get("note") or ""] + ([a["why"]] if a.get("why") else [])) if p)
     if a.get("extra_from"):
         parts.append(f"extra damage: {a['extra_from']}" + (f" {a['extra_damage']}" if a.get("extra_damage") is not None else ""))
     if a.get("order"):
@@ -263,6 +276,12 @@ def outcome_from_numbers(a):
         if a.get("nat") == 1:
             return "fail"
         return "" if total is None else ("pass" if total >= 10 else "fail")
+    if manual_check(a.get("check"))[0] in ("attack", "spell_attack", "dm_attack"):   # v2.129: a natural 20 always hits, a natural 1 never does
+        if a.get("nat") in (1, 20):
+            return "pass" if a["nat"] == 20 else "fail"
+        if total is not None and a.get("ac"):
+            return "pass" if total >= int(a["ac"]) + (5 if a.get("shield") else 0) + COVER.get(a.get("cover") or "", 0) else "fail"
+        return ""
     if total is None:
         return ""
     if a.get("check") == CONCENTRATION and not a.get("dc") and a.get("damage") is not None:
@@ -306,40 +325,61 @@ def _n(v):
     return "" if v is None else str(v)
 
 
+TAKEN_AS = {"half": "halved by resistance", "double": "doubled by vulnerability", "none": "none of it taken: immune"}
+
+
+def damage_taken(a):
+    """v2.132: the damage that counts: the number said, or worked out from it when you say it was said before resistance, vulnerability or immunity."""
+    n = a.get("damage") if family(manual_check(a.get("check"))) != "damage" else a.get("total")
+    how = a.get("taken_as")
+    return n if n is None or how not in TAKEN_AS else n // 2 if how == "half" else n * 2 if how == "double" else 0
+
+
 def compose_note(a):
     """v2.63.1: the roll's details in one sentence for the Note ("Mira attacks Grik the Goblin with a Rapier: 19 to hit,
     hits, 7 damage; Grik the Goblin is killed")."""
     fam = family(manual_check(a.get("check")))
     who, tgt, tot = a.get("who") or "someone", a.get("target") or "", a.get("total")
-    hit = {"pass": "hits", "fail": "misses"}.get(a.get("outcome") or "", "")
+    hit = {"pass": "hits", "fail": "misses"}.get(a.get("outcome") or outcome_from_numbers(a), "")
     eff = {"killed": "is killed", "down": "goes down", "died": "dies"}.get(a.get("effect") or "", "")
     parts = []
     nat = {20: "a natural 20", 1: "a natural 1"}.get(a.get("nat"), "")
-    adv = {"adv": "with advantage", "dis": "with disadvantage"}.get(a.get("adv") or "", "")
+    if hit == "hits" and fam in ("attack", "dm_attack") and (a.get("crit") or a.get("nat") == 20):
+        hit = "a critical hit"
+    adv = {"adv": "with advantage", "dis": "with disadvantage", "both": "with advantage and disadvantage, so straight"}.get(a.get("adv") or "", "")
+    if adv and a.get("other_die") is not None:
+        adv += f" (the other die {a['other_die']})"
+    dmg_type = f"{a['damage_type'].lower()} " if a.get("damage_type") else ""
+    taken = f", {TAKEN_AS[a['taken_as']]}" + (f" to {damage_taken(a)}" if a["taken_as"] != "none" else "") if a.get("taken_as") in TAKEN_AS and damage_taken(a) is not None else ""
+    after = str(a.get("after") or "").strip()
     extra = (f" (with {a['extra_from']}" + (f" {a['extra_damage']}" if a.get("extra_damage") is not None else "") + ")"
              if a.get("extra_from") else "")
     if fam == "attack":
         parts.append(f"{who} attacks" + (f" {tgt}" if tgt else "") + (f" with {a['used']}" if a.get("used") else "")
                      + (f" {adv}" if adv else ""))
         detail = ", ".join(p for p in ((f"{tot} to hit" if tot is not None else nat), hit,
-                                       (f"{a['damage']} damage{extra}" if a.get("damage") is not None else "")) if p)
+                                       (f"{a['damage']} {dmg_type}damage{extra}{taken}" if a.get("damage") is not None else "")) if p)
         if detail:
             parts[-1] += ": " + detail
         if eff:
             parts.append(f"{tgt or 'the target'} {eff}")
     elif fam == "dm_attack":
         ac = f" vs AC {a['ac']}" + (" + Shield" if a.get("shield") else "") if a.get("ac") else (" vs Shield" if a.get("shield") else "")
-        parts.append((tgt or "the DM's creature") + f" attacks {who}")
+        ac += f" + {a['cover'].lower()} cover" if a.get("cover") else ""
+        parts.append((tgt or "the DM's creature") + f" attacks {who}" + (f" with {a['used']}" if a.get("used") else "") + (f" {adv}" if adv else ""))
         detail = ", ".join(p for p in ((f"{tot}{ac}" if tot is not None else ""), hit,
-                                       (f"{a['damage']} damage taken" if a.get("damage") is not None else "")) if p)
+                                       (f"{a['damage']} {dmg_type}damage taken{taken}" if a.get("damage") is not None else "")) if p)
         if detail:
             parts[-1] += ": " + detail
         if eff:
             parts.append(f"{who} {eff}")
+        if a.get("while_down") and hit != "misses":
+            parts.append(f"{who} was at 0 hit points: two failed death saves")
     elif fam == "damage":
-        parts.append(f"{who} deals {_n(tot) or 'some'} damage" + (f" to {tgt}" if tgt else ""))
+        parts.append(f"{who} deals {_n(tot) or 'some'} {dmg_type}damage" + (f" to {tgt}" if tgt else "") + taken + (f" with {a['used']}" if a.get("used") else ""))
     elif fam == "healing":
-        parts.append(f"{who} heals {tgt or 'someone'}" + (f" for {tot}" if tot is not None else ""))
+        parts.append((f"{who} gives {tgt or 'someone'} {_n(tot) or 'some'} temporary hit points" if a.get("temp") else
+                      f"{who} heals {tgt or 'someone'}" + (f" for {tot}" if tot is not None else "")) + (f" with {a['used']}" if a.get("used") else ""))
     elif fam == "loot":
         dice = f"{a.get('dice') or 1}d{a.get('die') or 100}"
         parts.append(f"{who} rolls for loot" + (f": {tot} on {dice}" if tot is not None else ""))
@@ -360,7 +400,7 @@ def compose_note(a):
         dc = a.get("dc") or (concentration_dc(a.get("damage")) if a.get("check") == CONCENTRATION else None)
         res = {"pass": "passes", "fail": "fails"}.get(a.get("outcome") or outcome_from_numbers(dict(a, dc=dc)), "")
         what = "a concentration save" if a.get("check") == CONCENTRATION else f"a {a.get('check') or 'saving throw'}".replace("a Saving throw", "a saving throw")
-        parts.append(f"{who} makes {what}" + (f" {adv}" if adv else "") + (f" against {a['cause']}" if a.get("cause") else "")
+        parts.append(f"{who} makes {what}" + (f" {adv}" if adv else "") + ((" for " if a.get("check") == CONCENTRATION else " against ") + a["cause"] if a.get("cause") else "")
                      + (f": {tot}" if tot is not None else (f": {nat}" if nat else "")) + (f" vs DC {dc}" if dc else "")
                      + (f", {res}" if res else ""))
         if a.get("damage") is not None:
@@ -368,23 +408,91 @@ def compose_note(a):
                          + (" (halved on a pass)" if a.get("half") else ""))
     else:
         what = a.get("check") or "a roll"
+        doing = TRIES.get(what) if tgt else None
         vs = [f"DC {a['dc']}"] if a.get("dc") else []
         vs += [f"{x.get('by') or 'them'} {x['total']}" + (f" ({x['adv']})" if x.get("adv") else "")
                for x in a.get("against") or [] if x.get("total") is not None]
         res = {"pass": "passes", "fail": "fails"}.get(a.get("outcome") or outcome_from_numbers(a), "")
-        parts.append(f"{who}: {what}" + (f" {adv}" if adv else "") + (f" {tot}" if tot is not None else (f" {nat}" if nat else ""))
+        head = f"{who} {doing} {tgt}: {what}" if doing else f"{who}: {what}" + (f" against {tgt}" if tgt else "")
+        parts.append(head + (f" {adv}" if adv else "") + (f" {tot}" if tot is not None else (f" {nat}" if nat else ""))
                      + (f" vs {', '.join(vs)}" if vs else "") + (f", {res}" if res else ""))
         if a.get("found"):
             parts.append(f"found {a['found']}")
-    rr = [str(x.get("total") or f"natural {x.get('nat')}") for x in a.get("rerolls") or []]
-    if rr:
-        parts.append("re-rolled " + ", ".join(rr))
+    if after:
+        parts.append(f"{tgt if fam == 'attack' and tgt else who}: {after}")
+    more = a.get("added_to") or {}
+    if more.get("what") or more.get("amount") is not None:
+        parts.append("with " + " ".join(p for p in (more.get("what") or "an extra die", f"{more['amount']:+d}" if more.get("amount") is not None else "") if p) + " in it")
+    first = [first_roll(x) for x in a.get("rerolls") or []]
+    how = str((a.get("again") or {}).get("how") or "").strip()
+    again = "rolled again" + (", as the DM asked" if how == "The DM asked for it again" else f" with {how}" if how else "")
+    if first:
+        parts.append(f"the first roll was {', then '.join(first)}: {again}")
+    elif how:
+        parts.append(again)
     return "; ".join(parts)
+
+
+def first_roll(x):
+    """The number of a roll that was made again, in words: "3", "a natural 1", "not heard, but bad"."""
+    n = str(x["total"]) if x.get("total") is not None else f"a natural {x['nat']}" if x.get("nat") else "not heard"
+    return n + {"bad": ", a bad one" if x.get("total") is not None or x.get("nat") else ", but bad", "good": ", a good one" if x.get("total") is not None or x.get("nat") else ", but good"}.get(x.get("was") or "", "")
+
+
+# v2.129: from the 2024 rules (Player's Handbook, chapter 1 and the glossary); each kind of roll offers its own
+TRIES = {"Deception check": "tries to deceive", "Persuasion check": "tries to persuade", "Intimidation check": "tries to intimidate", "Insight check": "tries to read",
+         "Performance check": "performs for", "Animal Handling check": "tries to calm", "Sleight of Hand check": "tries it on"}
+COVER = {"": 0, "Half": 2, "Three-quarters": 5}
+DAMAGE_TYPES = ("Acid", "Bludgeoning", "Cold", "Fire", "Force", "Lightning", "Necrotic", "Piercing", "Poison", "Psychic", "Radiant", "Slashing", "Thunder")
+CONDITIONS = ("Blinded", "Charmed", "Deafened", "Frightened", "Grappled", "Incapacitated", "Invisible", "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious")
+_AGAIN = {"save": ("Lucky", "Heroic Inspiration", "Halfling luck", "Indomitable", "Disciplined Survivor", "Countercharm"),
+          "attack": ("Lucky", "Heroic Inspiration", "Halfling luck", "Seeking Spell")}
+_ADDS = {"save": ("Bless", "Bardic Inspiration", "Aura of Protection", "Bane"), "attack": ("Bless", "Bardic Inspiration", "Bane"), "check": ("Guidance", "Bardic Inspiration", "Tactical Mind")}
+
+
+def again_ways(fam):
+    """What lets this kind of roll be made again, the likeliest first."""
+    return list(_AGAIN.get("save" if fam in ("save", "death") else "attack" if fam in ("attack", "dm_attack") else "", ("Lucky", "Heroic Inspiration", "Halfling luck"))) + ["The DM asked for it again"]
+
+
+def added_ways(fam):
+    """What is rolled or added on top of the d20 of this kind of roll."""
+    return list(_ADDS.get("save" if fam in ("save", "death") else "attack" if fam in ("attack", "dm_attack") else "check"))
+
+
+_SAID_AGAIN = (("Lucky", re.compile(r"\b(?:i have|i'?ve got|use|using|used|got|getting|oh,?)\s+(?:my |a |the )?luck(?:y|\s+points?)\b|\bluck points?\b|^\W*lucky\W*$", re.I)),
+               ("Heroic Inspiration", re.compile(r"\b(?:use|using|have|spend|my|heroic)\b[^.?!]{0,14}\binspiration\b", re.I)),
+               ("Indomitable", re.compile(r"\bindomitable\b", re.I)),
+               ("The DM asked for it again", re.compile(r"\b(?:re-?roll|roll (?:it |that )?again)\b", re.I)))
+
+
+def said_again(lines, t, before=45.0, after=6.0):
+    """(way, line) when something near a roll at t says it was made again ("Oh, I have lucky"), the nearest one; else None. "Bardic
+    inspiration" is a die added, not a new roll."""
+    out = None
+    for s in lines or ():
+        d = t - float(s.get("start") or 0)
+        text = str(s.get("text") or "")
+        if not -after <= d <= before or re.search(r"\bbardic\b", text, re.I):
+            continue
+        for way, rx in _SAID_AGAIN:
+            if rx.search(text) and (out is None or way != out[0] and abs(d) <= out[2]):   # of one way, the line it was said on first
+                out = (way, s, abs(d)); break
+    return out[:2] if out else None
+
+
+# v2.129: what each kind shows only under More (or once it is filled in)
+UNDER_MORE = {
+    "attack": {"nat", "adv", "extra", "crit", "damage_type", "after", "added", "ask", "intent", "damage2", "target_line"},
+    "dm_attack": {"nat", "adv", "ac", "cover", "crit", "damage_type", "while_down", "after", "added", "damage2", "target_line"},
+    "check": {"nat", "adv", "dc", "theirs", "added", "after"}, "other": {"nat", "adv", "dc", "theirs", "added", "after", "found"},
+    "save": {"nat", "adv", "dc", "added", "intent", "damage_type", "half"}, "death": {"adv", "added"}, "damage": {"used", "damage_type", "crit"},
+    "initiative": {"nat", "added"}, "healing": set(), "loot": set(), "passive": {"dc"}}
 
 
 __all__ = ["BASE_TYPES", "DICE", "type_names", "manual_check", "family", "assign_selected", "lines_near",
            "event_from_manual", "presets", "outcome_from_numbers", "compose_note", "PASSIVE", "damage_said", "LABELS",
-           "CONCENTRATION", "EXTRA_DAMAGE", "concentration_dc", "found_from_line", "initiative_order"]
+           "again_ways", "added_ways", "said_again", "first_roll", "UNDER_MORE", "COVER", "DAMAGE_TYPES", "CONCENTRATION", "EXTRA_DAMAGE", "concentration_dc", "found_from_line", "initiative_order"]
 
 
 def damage_said(text):
@@ -404,12 +512,12 @@ def damage_said(text):
 # v2.63.1: the window's line names for each kind of roll (None: not shown for it)
 LABELS = {
     "attack": {"ask": "Asked for on", "intent": "What they try (said on)", "roll": "To-hit said on", "damage": "Damage said on",
-               "damage2": "More damage on", "target": "Target named on", "leap": "Set off another attack (the orb leaps, a cleave)", "result": "What came of it"},
+               "damage2": "More damage on", "target": "Target named on", "leap": "Set off another attack", "result": "What came of it"},
     "dm_attack": {"ask": "Attack said on", "intent": None, "roll": "Number said on", "damage": "Damage said on",
                   "damage2": "More damage on", "target": "Attacker named on", "leap": None, "result": "What came of it"},
     "damage": {"ask": None, "intent": None, "roll": "Damage said on", "damage": None, "damage2": None, "target": None,
                "leap": None, "result": "What came of it"},
-    "healing": {"ask": "Asked for on", "intent": None, "roll": "Healing said on", "damage": None, "damage2": None,
+    "healing": {"ask": "Asked for on", "intent": "Cast or used on", "roll": "Healing said on", "damage": None, "damage2": None,
                 "target": None, "leap": None, "result": "What came of it"},
     "loot": {"ask": "Asked for on", "intent": None, "roll": "Roll said on", "damage": None, "damage2": None, "target": None,
              "leap": None, "result": "What was found (said on)"},
@@ -436,10 +544,11 @@ FILL_LINES = ("intent", "ask", "result", "target", "leap")
 _PLAIN = {"nat": "Natural", "dc": "DC", "damage": "Damage", "rerolls": "Re-rolled", "against": "Against", "cause": "Cause",
           "half": "Half damage", "order": "Initiative order", "extra_from": "Extra damage from", "extra_damage": "Extra damage",
           "ac": "AC", "shield": "Shield", "link_to": "Belongs to", "die": "Die", "dice": "Dice", "found": "Found",
-          "roll": "Roll said on", "damage_line": "Damage said on"}
+          "roll": "Roll said on", "damage_line": "Damage said on", "again": "What let it be rolled again", "added_to": "Added to it", "other_die": "The other die",
+          "crit": "Critical hit", "cover": "Cover", "damage_type": "Damage type", "after": "Condition or effect", "temp": "Temporary hit points", "taken_as": "Resistance", "while_down": "At 0 hit points"}
 
 
-def unkept_fields(a, before):
+def unkept_fields(a, before, editing=False):
     """a: what the window gives now; before: what it was opened with. -> the plain names of the things you set or
     changed that a finder-found row cannot hold, in a steady order ([] when everything fits)."""
     a, before = a or {}, before or {}
@@ -456,6 +565,8 @@ def unkept_fields(a, before):
     lines, was = a.get("lines") or {}, before.get("lines") or {}
     if lines.get("roll") and was.get("roll") and lines["roll"] != was["roll"]:
         out.append(_PLAIN["roll"])
+    if editing and lines.get("ask") and lines["ask"] != was.get("ask"):   # v2.127: another ask was dropped without a word
+        out.append("Asked for on")
     if lines.get("damage") and list(lines["damage"]) != list(was.get("damage") or []):
         out.append(_PLAIN["damage_line"])
     return out
@@ -471,7 +582,7 @@ def read_back(a, row):
     same = lambda x, y: str(x).strip().casefold() == str(y if y is not None else "").strip().casefold()
     missing = []
     for k, name in names.items():
-        want = a.get(k)
+        want = damage_taken(a) if k == "total" and a.get("taken_as") else a.get(k)
         if want in (None, "") or same(want, row.get(k)) or (k == "adv" and want == "-"):
             continue
         if k == "effect" or (k == "check" and check_from_label(want) == check_from_label(row.get(k) or "") is not None):

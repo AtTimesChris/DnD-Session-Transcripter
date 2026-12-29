@@ -291,9 +291,8 @@ def test_a_found_roll_is_edited_as_its_choices(phone):
 
 def test_initiatives_are_put_together(phone):
     for eid, who, n in (("e9", "Mira", 8), ("e10", "Tov", 17), ("e11", "Tov", 3)): d = phone.call("save", edit_id=eid, a={"check": "Initiative", "who": who, "total": n}, how="add" if eid != "e11" else "")
-    tops = [r for r in d["rows"] if r["initiative"] and not r["parent"]]; assert len(tops) == 3 and all(r["added"] for r in tops)
-    d = phone.call("together", key=tops[0]["key"]); assert [r["parent"] for r in d["rows"] if r["key"] in [x["key"] for x in tops]] == ["", tops[0]["key"], ""]   # the last is minutes later
-    phone.call("together", want=409, key=tops[2]["key"])
+    mine = [r for r in d["rows"] if r["turn"] and r["type"] == "roll" and r["added"]]; assert len(mine) == 3
+    a, b, c = [r["parent"] for r in mine]; assert a == b != c and a.startswith("initiative|")   # v2.128: by itself; the last is minutes later
 
 
 def test_possible_rolls(phone):
@@ -364,9 +363,9 @@ def test_one_roll_said_twice_is_merged(phone):
     rows = {r["key"]: r for r in d["rows"]}; late = rows[d["at"]]["main"]; first = roll(d, lambda r: r["own"] and r["type"] == "roll" and r["at"] < 200)["key"]
     had = phone.db.roll_overrides(phone.run); d = phone.call("merge_rolls", key=late, other=first, keep=late); by = {r["key"]: r for r in d["rows"]}
     assert d["at"] == late and not [r for r in phone.call("table")["rows"] if r["key"] == first and r["counts"]] and by[first]["reason"].startswith("the same roll as 00:05") and by[first]["checked"]
-    up = by[first]
-    while up["parent"]: up = by[up["parent"]]
-    assert up["main"] == late                                                                    # in the folder of the one that counts
+    up = by[first]; over = [up["main"]]
+    while up["parent"]: up = by[up["parent"]]; over.append(up["main"])
+    assert late in over[1:]                                                                    # in the folder of the one that counts
     phone.call("undo_roll"); assert phone.db.roll_overrides(phone.run) == had
     phone.call("merge_rolls", want=409, key=late, other=late)
 

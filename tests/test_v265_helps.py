@@ -101,9 +101,8 @@ def test_add_roll_window_new_boxes(app):
     d.number.setText("12"); d.save_damage.setText("30")
     v = d.values()
     assert v["dc"] == 15 and v["damage"] == 30 and not d.save_box.isHidden()
-    d.kind.setCurrentText("Initiative"); d._show_fields(); d._fill_party(["Robin", "Sam"])
-    d.order[0][1].setText("8"); d.order[1][1].setText("17")
-    assert d.values()["order"] == [{"name": "Sam", "total": 17}, {"name": "Robin", "total": 8}]
+    d.kind.setCurrentText("Initiative"); d._show_fields()
+    assert "order" not in d.values() and d.init_box.isHidden()   # v2.128: a table of its own (test_v2128_initiative)
     d._update_preview()
     assert d.preview.text().startswith("Will save:")
     d.resize(500, 600); d.show(); app.processEvents()

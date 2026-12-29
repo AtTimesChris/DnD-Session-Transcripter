@@ -103,7 +103,7 @@ def test_a_letter_in_the_who_box_is_not_kept_and_capitals_are_put_right(make):
 
 
 def test_who_and_what_kind_by_key(make, monkeypatch):
-    d = make(); go(d, lambda x: x["start"] > 890 and x["type"] == "roll" or x["start"] > 890 and x.get("main_key"))
+    d = make(); d._expand_all(True); go(d, lambda x: x["start"] > 890 and x["type"] == "roll" and x.get("result"))
     row = lambda: next(y for y in d.all_rows if y["type"] == "roll" and y["start"] > 895 and y.get("result"))
     key(Qt.Key_2); assert row()["character"] == "Tov" and "4 Dana" in d.details.text()
     import app.pick_dialog as P

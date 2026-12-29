@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.126
+# Local SessionKeeper — v2.133
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,16 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.126 (current)
+## v2.133 (current)
 
-- **Phone, words that are missing:** Text → the list at the top has two new entries. *Missing: heard, but no line* is Missed speech: the PC listens to every stretch with speech and no line, and you add, correct or drop what it heard. *Missing: gaps and doubtful parts*
-  is Suggested ranges. On any line or roll, **Let the PC listen again** has Whisper listen to that place in four ways: words with no line yet, and other words for the lines there. Nothing is put in by itself, and you can leave it running.
-- **Only attacks that can set off another one offer it.** Read from the imported books, what the attack was made with, the character's sheet and the words around it: Chromatic Orb (2024) and weapons with Cleave. With no spell filled in, matching dice and that spell's own damage dice
-  (4d8 of a 3d8 spell: level 2, up to two leaps) are enough to suggest it.
-- **The next attack is looked for:** matching dice show a question with the next attack of the same person: Yes puts it in the same folder with the same spell. When it has no row yet, Add it opens filled in: kind, who, spell, number, target and damage line. On the PC: right-click the attack.
-- **Table and Stats on the phone:** the headings stay in view while you scroll, as the first column did.
-- **Killed is suggested** from “describe how you …” and “how do you want to do this”. Only a suggestion, counted when you choose it. Eleven sessions compared: no figure changed.
-- Fixed: two attacks with the same number, one put in the other's folder, lost its own folder. A refused request from a phone could look as if the PC could not be reached.
+- **Go through the rolls ▶** (roll finder): one roll at a time in the order of the session. It plays, says in one sentence what was understood and what to look at, and you press ✓ Right (Enter), Fix… (E), Not a roll (N) or Skip (S). Rolls that may be missing come in between, so the list, Possible rolls and Asks with no answer are one pass. Back and Ctrl+Z work throughout; what you fix is ticked.
+- **Enemies in the initiative order:** after everybody's number the DM calls who goes when, often with no number for the enemies. Their places are read from that and stand in the folder and the table: first, or after whom. A kind called together (“the snipers”) is one place, as a group.
+- **The single ones of a group** are found when they are told apart later (a number, a shape on the token, “H4”) and offered under Target / by.
+- **Edit initiative…:** a creature with no number has a place to choose instead. Yours always wins, and is not read again. On the phone too.
+- A line read both as damage taken and as damage dealt is asked about once.
 
 ## v2.124
 

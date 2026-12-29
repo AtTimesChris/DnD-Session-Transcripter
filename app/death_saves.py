@@ -75,6 +75,14 @@ def death_saves(rows):
                 still_down(f, died=True)
                 end(f, "died", t)
             continue
+        if r.get("while_down") and who and effect not in ("down", "died"):   # v2.132: you said so on the roll: no later save has to show it
+            f = open_fall.get((session, who.casefold())) or start(who, r, False)
+            if not f["ended"]:
+                f["_waiting"] = [w for w in f["_waiting"] if t - w > _SAME_HIT]
+                f["failures"] += HIT_WHILE_DOWN; f["hits"].append(t); f["_last_hit"] = (r.get("amount") if kind == "taken" else r.get("damage"), t)
+                if f["failures"] >= 3:
+                    f["ended"], f["ended_at"] = "died", t
+            continue
         if kind in ("taken", "dm_damage"):
             f = open_fall.get((session, who.casefold())) if who else None
             n = r.get("amount") if kind == "taken" else r.get("damage")

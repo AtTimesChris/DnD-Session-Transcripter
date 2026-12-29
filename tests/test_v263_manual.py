@@ -177,7 +177,7 @@ def test_the_add_roll_window_shows_the_fields_of_the_type(app):
     dlg = AddRollDialog(["Mira"], "73", "00:00:14", None, lines=lines, anchor_id="e14", targets=["Grik the Goblin"],
                         custom_types=["Wild magic"])
     dlg.kind.setCurrentText("Loot")   # v2.63.1: loot needs none of the d20, attack or check fields
-    for w in (dlg.combat, dlg.check_box, dlg.adv, dlg.nat, dlg.reroll_box, dlg._slot_rows["intent"]):
+    for w in (dlg.combat, dlg.check_box, dlg._rows["adv"], dlg.nat, dlg.reroll_box, dlg._slot_rows["intent"]):
         assert w.isHidden()
     assert not dlg.loot_box.isHidden() and not dlg._rows["die"].isHidden() and dlg.die.currentData() == 100   # any dice
     assert dlg.lines_form.labelForField(dlg._slot_rows["result"]).text() == "What was found (said on)"

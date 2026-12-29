@@ -37,6 +37,49 @@ def _block(text, name):
     return None
 
 
+_TYPES = ("Acid", "Bludgeoning", "Cold", "Fire", "Force", "Lightning", "Necrotic", "Piercing", "Poison", "Psychic", "Radiant", "Slashing", "Thunder")
+_LINE = {"resists": re.compile(r"\*\*(?:Damage )?Resistances\*\*\s*([^\n]+)", re.I), "vulnerable": re.compile(r"\*\*(?:Damage )?Vulnerabilities\*\*\s*([^\n]+)", re.I),
+         "immune": re.compile(r"\*\*(?:Damage )?Immunities\*\*\s*([^\n]+)", re.I)}
+_ABILITIES = re.compile(r"\|\s*STR\s*\|\s*DEX\s*\|[^\n]*\n[^\n]*\n>?\s*\|[^|\n]*\|\s*\d+\s*\(([+\-\u2212]?\d+)\)", re.I)
+
+
+def creature(books, name):
+    """v2.132: {"dex", "resists", "vulnerable", "immune", "book"} of a creature from the first book that has its stat block, or None.
+    Weapon damage it only resists from nonmagical attacks (2014) is left out: whether a weapon is magical is not known here."""
+    plain = plain_name(name)
+    if len(plain) < 3:
+        return None
+    for book, text in books:
+        for spelling in _spellings(plain):
+            for m in re.finditer(r"(?m)^>?\s*#+ " + re.escape(spelling) + r"[ *\r]*$", text or ""):
+                part = text[m.end():m.end() + 2500]
+                nxt = re.search(r"(?m)^>?\s*#+ ", part)
+                part = part[:nxt.start()] if nxt else part
+                if not _AC.search(part):
+                    continue
+                dex, out = _ABILITIES.search(part), {"book": book}
+                out["dex"] = int(dex.group(1).replace("\u2212", "-")) if dex else None
+                for k, rx in _LINE.items():
+                    said = " ".join(x for m2 in rx.finditer(part) for x in m2.group(1).split(";") if "nonmagical" not in x.casefold())
+                    out[k] = [t for t in _TYPES if re.search(rf"\b{t}\b", said, re.I)]
+                return out
+    return None
+
+
+_KEPT = {}
+
+
+def creature_names(books):
+    """v2.133: the names of every creature with a stat block, in the order of the books given ([(book, text)])."""
+    out = []
+    for book, text in books:
+        key = (book, len(text or ""))
+        if key not in _KEPT:
+            _KEPT[key] = [m.group(1).strip(" *") for m in re.finditer(r"(?m)^>?\s*#+ ([A-Z][^\n#|]{2,48}?)[ *\r]*$(?=[\s\S]{0,260}?\*\*Armou?r Class\*\*)", text or "")]
+        out += _KEPT[key]
+    return list(dict.fromkeys(out))
+
+
 def find_blocks(books, names):
     """books: [(book's name, text)] in the order they are trusted. -> {name as given: [(ac, hp, book)]}, one entry per
     different pair of figures."""

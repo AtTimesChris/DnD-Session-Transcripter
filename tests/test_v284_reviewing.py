@@ -212,7 +212,8 @@ def test_add_roll_opens_only_what_is_used(app):
     def box(existing):
         return AddRollDialog(["Mira", "Tov"], "x", "00:00:10", lines=SEGS, anchor_id="e14", existing=existing)
     d = box({"check": "Perception check", "who": "Mira", "total": 17})
-    assert d._against_rows[0].isHidden() and d._reroll_rows[0].isHidden() and not d.dc.isHidden()
+    assert d._against_rows[0].isHidden() and d._reroll_rows[0].isHidden() and d.dc.isHidden()
+    d.more_btn.setChecked(True); assert not d.dc.isHidden() and not d.their_rolls.isHidden(); d.more_btn.setChecked(False)   # v2.129
     d.their_rolls.setChecked(True); d.reroll_box.setChecked(True)
     assert not d._against_rows[0].isHidden() and not d._reroll_rows[0].isHidden()
     d.against[0][0].setText("12"); d.their_rolls.setChecked(False)

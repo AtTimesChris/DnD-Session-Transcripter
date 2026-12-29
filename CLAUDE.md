@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.126)
+# CLAUDE.md (current: v2.133)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -22,7 +22,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_le
 .venv/Scripts/python.exe tools/screen_test.py [--setup] [--only ID ...] [--record]   # Claude's own tests in real windows off screen, on a copy
 ```
 
-Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; steps in `autotest_project.py`; never two at once) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder
+Whole suite in about 1.5 minutes, on a copy, also while you edit: `bash tools/fast_tests.sh` (`bash tools/fast_tests.sh -k word` for a part). Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; steps in `autotest_project.py`; never two at once) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder
 on `PYTHONPATH`; do not change the venv. No linter or build step. New tests go in `tests/test_vNNN_*.py`.
 Patch scripts written through a Bash heredoc lose backslashes (`\\` becomes `\`, a backslash at a line end joins lines):
 use the Edit tool for lines with backslashes, and re-check with grep. Score detection changes with `app.roll_eval`
@@ -38,7 +38,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Transcript versions are rows in `transcript_runs`. Segments carry `speaker_confirmed` ("Reviewed"): **reviewed
   segments are never changed by any automatic pass.**
 - The phone page (v2.122, docs/PHONE_PAGE_PLAN.md): `phone_server` (HTTP, checks who asks) → `phone_desk` (on the GUI thread, one request at a time) drives the real editor and a roll finder that is not shown (`for_phone`).
-  No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`_roll_form(fill=)`), never shown.
+  No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`app/roll_form.py`) (`_roll_form(fill=)`), never shown.
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the
   main window's `processing_tasks` queue starts them one at a time.
 - `transcript_editor.TranscriptEditor` rows are lazy and recycled: always use `_row_text`, `_set_row_text`,
@@ -49,11 +49,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   buttons (beside the speakers when shown); rarer commands are in the Lines / Speakers / Transcript menus. What happened is
   `points_window` (its model on this PC: `points_ai`), and the voice workers are `voice_match_worker` and
   `talk_over_worker` (`dicow`).
-- Qt-free logic lives in its own modules and is tested there (`roll_finder`, `name_review`, `book_names`,
-  `rules_edition`, `spell_book`, `range_merge`, `compare_logic`, `speaker_recheck`, `ddb_character`, `context_clues`,
-  `manual_roll`, `coverage`, `roll_eval`, `dedupe`, `transcript_search`, `death_saves`, `talk_time`, `doubt`, `talk_kind`,
-  `stats_more`, `json_parts`, `session_level`, `campaign_settings`, `carry_over`, `run_checks`, `name_index`, `events`, `reviewed_carry`, `hp_said`, `possible_rolls`, `roll_hints`, `dnd_track`, `transcript_eval`, `number_check`, `line_voice`, `crosstalk`, `choice_memory`, `recording_health`, `review_by_ear`, `quest_news`, `fight_log`, `session_points`, `points_text`, `missed_speech`, `dicow_rules`, `transcription_resume`, `session_note`, `session_list`, `quotes`, `achievements`, `luck`, `unsaid_healing`, `markup_split`, `quality`, `range_suggest`, `edit_learning`, `run_import`, `cleanup`, `column_order`, `diarization_progress`, `speaker_eval`, `choice_steps`, `stat_blocks`, `conditions_said`, `trends`, `recap`, `local_model`, `packed`, `backup_folder`, `ddb_log`, `people`, `other_readings`, `session_check`, `show_list`, `roll_refresh`, `roll_walk`, `second_reading`, `phone_rules`, `phone_link`, `phone_server`, `roll_table`, `follow_on`, `listen_again`). `one_copy` (used by `main.py` only) keeps the app to one copy per data folder. `icon` holds the d20 icon and the
-  Windows AppUserModelID shared with `make_shortcut.ps1`. Put new logic in these. Review windows (duplicates, Unknown speakers) are in
+- Qt-free logic lives in its own modules in `app/` (`ls app`; each starts with what it does) and is tested there: put new logic in one of these, not in a window. `one_copy` (used by `main.py` only) keeps the app to one
+  copy per data folder. `icon` holds the d20 icon and the Windows AppUserModelID shared with `make_shortcut.ps1`. Review windows (duplicates, Unknown speakers) are in
   `review_windows` and return choices; the editor applies them by line id with `_undo_capture` before and after.
 - Rolls added by hand are roll finder choices `added|n` → JSON (`manual_roll.event_from_manual` builds their event);
   their choices are set in memory with setdefault, so a choice made later in the roll finder wins. They are answers
@@ -76,7 +73,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   at the top, passed versions under "Done"). What changed per version: `CHANGELOG.md` (project root, beside README and CLAUDE.md) (a "Versions at a glance" list,
   then one section per version). Old developer notes: `docs/HISTORY_ARCHIVE.md` (not normally read).
 - Large files here: CHANGELOG, Implementations, TESTING_CHECKLIST, HISTORY_ARCHIVE (read by section).
-- Every document's first lines name the current version; when `APP_VERSION` changes, update it in all of them.
+- One request = one version. `tools/release.py OLD NEW words.json` writes the version, CHANGELOG, README, the user's tests and the handoff entry in one go (see the `release` skill); do not do these by hand.
 - `/check-testing` ticks off finished screen tests from the app's log (`tools/check_testing.py`, steps in `docs/testing_checks.json`, results in
   `docs/TEST_RESULTS.json`). A new feature adds its line to that list as well as to TESTING_CHECKLIST, and logs its result with
   `activity_log.result(...)` (never typed text); windows, buttons and menus are logged by themselves (`activity_watch`).

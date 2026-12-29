@@ -128,14 +128,16 @@ def damage_to(rows, party):
 
 
 def initiative(rows, start, end, party):
-    """([(name, number)] highest first, [party members with no number]) of the fight. A name's last number counts."""
-    said = {}
+    """([(name, number)] highest first, [party members with no number]) of the fight. A name's last number counts. Equal numbers stand as in
+    the roll finder's folder (the row's "place", v2.132)."""
+    said, place = {}, {}
     for r in rows:
         if r.get("check_kind") != "initiative" or r.get("kind") != "roll" or r.get("total") is None or not start - 180 <= float(r["start"]) <= end:
             continue
         name = r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or "someone (name not set)"
-        said[name if "not set" not in name else (name, r.get("key") or r["start"])] = int(r["total"])
-    order = sorted(((k if isinstance(k, str) else k[0], n) for k, n in said.items()), key=lambda x: -x[1])
+        k = name if "not set" not in name else (name, r.get("key") or r["start"])
+        said[k], place[k] = int(r["total"]), r.get("place") if r.get("place") is not None else 99
+    order = [(k if isinstance(k, str) else k[0], n) for k, n in sorted(said.items(), key=lambda x: (-x[1], place[x[0]]))]
     names = {n.casefold() for n, _x in order}
     return order, ([p for p in party if p.casefold() not in names] if order else [])
 

@@ -4280,6 +4280,21 @@ class TranscriptEditor(QDialog):
             from .stat_blocks import find_blocks
             books=[s for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]
             return find_blocks(((str(s["source_name"]).rsplit(".",1)[0].replace("_",":"),self.name_db.reference_content(s["id"])) for s in books),names)
+        def creature_names():   # v2.133: this campaign's adventure and the newest monster book, for the enemies named in the initiative order
+            from .stat_blocks import creature_names as names_in
+            from .rules_edition import is_campaign_book
+            books=[s for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]
+            name=(self.name_db.conn.execute("SELECT name FROM campaigns WHERE id=?",(self.campaign_id,)).fetchone() or [""])[0]
+            own=[s for s in books if is_campaign_book(s["source_name"],name)]; monsters=[s for s in books if "monster manual" in str(s["source_name"]).casefold()]
+            return names_in([(s["source_name"],self.name_db.reference_content(s["id"])) for s in own+sorted(monsters,key=lambda s: "2014" in str(s["source_name"]))[:1]])
+        known_creatures={}
+        def creature(name):   # v2.132: its DEX and what it resists, from the same books; each looked up once
+            from .stat_blocks import creature as look_up
+            key=" ".join(str(name or "").split()).casefold()
+            if key and key not in known_creatures:
+                books=[s for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]
+                known_creatures[key]=look_up(((str(s["source_name"]).rsplit(".",1)[0].replace("_",":"),self.name_db.reference_content(s["id"])) for s in books),name)
+            return known_creatures.get(key)
         run_id=self.run["id"]
         def targets():   # v2.53: Target / by: the campaign's NPCs, creatures and groups (not spells, items or places)
             keep=("npc","monster","creature","group","character / campaign name")
@@ -4346,7 +4361,7 @@ class TranscriptEditor(QDialog):
                         follow=follow,speed=speed,play_again=lambda a,b: self._play_range(a,b,again=True),
                         play_on=self._play_on_to,position=lambda: self.player.position()/1000,second_reading=second_reading,   # v2.121
                         last_log=last_log if hasattr(self.name_db,"roll_log") else None,
-                        stat_blocks=stat_blocks if hasattr(self.name_db,"reference_source_list") else None,
+                        stat_blocks=stat_blocks if hasattr(self.name_db,"reference_source_list") else None,creature=creature if hasattr(self.name_db,"reference_source_list") else None,creature_names=creature_names if hasattr(self.name_db,"reference_source_list") else None,
                         version=lambda: getattr(self,"_edit_version",0),
                         edit_players=self._edit_player_characters,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)

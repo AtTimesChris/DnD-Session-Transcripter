@@ -202,7 +202,8 @@ class PhoneDesk(QObject):
         from .roll_finder_dialog import DAMAGE_OUTCOMES, DM_OUTCOMES, OUTCOMES
         if x["type"] != "roll" or x["kind"] not in ("roll", "damage"):
             return []
-        return DAMAGE_OUTCOMES if x["kind"] == "damage" else DM_OUTCOMES if x["dm_attack"] else OUTCOMES
+        hits = {"pass": "Hit", "fail": "Miss"} if x["check"][0] in ("attack", "spell_attack") else {}   # v2.131
+        return DAMAGE_OUTCOMES if x["kind"] == "damage" else DM_OUTCOMES if x["dm_attack"] else [(hits.get(v, t), v) for t, v in OUTCOMES]
 
     # ---- sessions ----
     def do_sessions(self):
@@ -237,7 +238,7 @@ class PhoneDesk(QObject):
         main = self._main(d, x)
         a, b = span(x, below)
         own = (main.get("event") or {}).get("added_key") or ""
-        out = {"own": own, "initiative": main["type"] == "roll" and main["check"][0] == "initiative", "key": x["key"], "main": main["key"], "type": x["type"], "depth": depth, "kids": len(kids), "time": d.fmt_time(min([x["start"]] + [k["start"] for k in below]))[:8], "at": float(x["start"]),
+        out = {"own": own, "turn": (d._initiative_of(x) or {}).get("key") or "", "key": x["key"], "main": main["key"], "type": x["type"], "depth": depth, "kids": len(kids), "time": d.fmt_time(min([x["start"]] + [k["start"] for k in below]))[:8], "at": float(x["start"]),
                "a": a, "b": b, "edit_id": x.get("edit_id"), "checked": bool(x.get("checked")), "reason": self._main(d, x).get("reason") or "", "number": bool(self._main(d, x).get("result")) or x["type"] == "taken", "left": sum(1 for k in below if k["type"] in ("roll", "taken") and not k.get("checked")),
                "note": x.get("odd") or "", "odd": bool(x["type"] == "roll" and _mix_up(x)), "flags": list(x.get("flags") or []), "added": bool((x.get("event") or {}).get("added_key"))}
         if x["type"] == "line":
@@ -491,15 +492,15 @@ class PhoneDesk(QObject):
         return self.do_possible(run)
 
     # The Add / Edit roll window itself, filled in from the phone and never shown: what each kind of roll keeps, and how, is its own rule.
-    TEXTS = ("check", "who", "note", "adv", "outcome", "target", "used", "effect", "cause", "extra_from", "found")
-    NUMBERS = ("total", "damage", "ac", "dc", "extra_damage", "nat", "die", "dice")
+    TEXTS = ("check", "who", "note", "why", "adv", "outcome", "target", "used", "effect", "cause", "extra_from", "found", "damage_type", "after", "cover", "taken_as")
+    NUMBERS = ("total", "damage", "ac", "dc", "extra_damage", "nat", "die", "dice", "other_die")
     SLOTS = ("ask", "intent", "roll", "leap", "target", "result")
 
     def _form(self, d, key, edit_id, candidate, fill=None, after=""):
         """The window for a row (edit), a possible roll or a line (add), as the PC opens it. after: the attack that set this one off."""
         by_id = {s.get("_edit_id"): s for s in d.segments}
         if key:
-            x = self._row(d, key); main, _head = d._folder_main(x); own = (main.get("event") or {}).get("added_key")
+            x = self._row(d, key); main, _head = d._folder_main(x); own = d._own_key(main)
             if main["type"] != "roll":
                 raise Refused("Damage taken that was found has no such window. Set its boxes here, or add a roll on its line.")
             seg = by_id.get(d._added.get(own, {}).get("edit_id") if own else main.get("edit_id")) or by_id.get(x.get("edit_id"))
@@ -524,7 +525,7 @@ class PhoneDesk(QObject):
         """What the window opens with, and what each kind of roll has fields and lines for."""
         from .manual_roll import LABELS, family, manual_check, type_names
         d = self._rolls(run); f = self._form(d, key, edit_id, candidate, after=after); dlg = f["dlg"]
-        a = dict(f["opened"] or f["existing"]); editing = bool(f["own"] or f["editing_found"])
+        a = dict(f["opened"] or f["existing"], note_auto=dlg.auto_note.isChecked()); editing = bool(f["own"] or f["editing_found"])
         if not editing and len(a.get("lines") or {}) < 2:
             a["lines"] = dict(d._guess_lines(f["seg"], a.get("check"), None, a.get("used") or "", a.get("who") or ""), **(a.get("lines") or {}))
         kinds = type_names(f["custom"])
@@ -534,7 +535,23 @@ class PhoneDesk(QObject):
         self._keep(d)
         return dict(self._names(d), a=a, goes_on=self._goes_on(d, f["seg"]), kinds=kinds, families=families, labels={fam: {k: v for k, v in LABELS.get(fam, LABELS["check"]).items() if v} for fam in set(families.values())},
                     said=f["seg"].get("text") or "", at=float(f["seg"]["start"]), end=float(f["seg"]["end"]), edit_id=f["seg"]["_edit_id"], editing=editing, own=f["own"] or "", used=self._used_lines(d, f),
-                    attacks=[[dlg.link.itemText(i), dlg.link.itemData(i)] for i in range(1, dlg.link.count())], more=[n for n, k in (("re-rolls", "rerolls"), ("the other side's rolls", "against")) if a.get(k)])
+                    attacks=[[dlg.link.itemText(i), dlg.link.itemData(i)] for i in range(1, dlg.link.count())], less=self._less(set(families.values())), again=self._again(d, dlg, a), down=dlg._down(str(a.get("who") or "")))
+
+    @staticmethod
+    def _less(families):
+        """What each kind of roll keeps under More, and its lists, so the phone shows what the window shows."""
+        from .manual_roll import CONDITIONS, COVER, DAMAGE_TYPES, UNDER_MORE, added_ways, again_ways
+        from .roll_hints import HEAL_SOURCES
+        return {"more": {f: sorted(UNDER_MORE.get(f, ())) for f in families}, "again": {f: again_ways(f) for f in families}, "adds": {f: added_ways(f) for f in families}, "types": list(DAMAGE_TYPES),
+                "after": list(CONDITIONS), "cover": [[f"{k} (+{v} AC)" if k else "None", k] for k, v in COVER.items()], "heals": [n for n, _rx in HEAL_SOURCES]}
+
+    @staticmethod
+    def _again(d, dlg, a):
+        """“Oh, I have lucky” near the number: {"how", "line", "text"}, or None."""
+        if a.get("rerolls") or a.get("again") or not getattr(dlg, "_hint", None):
+            return None
+        how, s = dlg._hint
+        return {"how": how, "line": s.get("_edit_id"), "text": f"{d.fmt_time(float(s['start']))[:8]} “{str(s.get('text') or '').strip()[:80]}”"}
 
     @staticmethod
     def _goes_on(d, seg):
@@ -587,23 +604,91 @@ class PhoneDesk(QObject):
                     raise Refused("A number was expected.") from None
                 if out[k] is not None and not -99 <= out[k] <= 999:
                     raise Refused("That number is too large.")
-        for k in ("shield", "half", "estimated"):
+        for k in ("shield", "half", "estimated", "crit", "temp", "note_auto", "while_down"):
             if k in a:
                 out[k] = bool(a[k])
+        self._filled_parts(d, a, out)
         if "link_to" in a:
             out["link_to"] = None if a["link_to"] in (None, "") else float(a["link_to"])
-        if isinstance(a.get("order"), list):
-            out["order"] = [{"name": str(x.get("name") or "").strip()[:100], "total": int(x["total"])} for x in a["order"][:10] if str(x.get("total") or "").lstrip("-").isdigit() and str(x.get("name") or "").strip()]
         if isinstance(a.get("lines"), dict):
             here = {s.get("_edit_id") for s in d.segments}
             lines = {k: v for k, v in a["lines"].items() if k in self.SLOTS and v in here}
             damage = [v for v in a["lines"].get("damage") or [] if v in here][:2]
             out["lines"] = dict(lines, **({"damage": damage} if damage else {}))
-        if out.get("adv") not in ("", None, "adv", "dis") or out.get("outcome") not in ("", None, "pass", "fail") or out.get("nat") not in (None, 1, 20) or out.get("effect") not in ("", None, "killed", "down", "died"):
+        if out.get("adv") not in ("", None, "adv", "dis", "both") or out.get("outcome") not in ("", None, "pass", "fail") or out.get("nat") not in (None, 1, 20) or out.get("effect") not in ("", None, "killed", "down", "died") or out.get("taken_as") not in ("", None, "half", "double", "none"):
             raise Refused("That could not be read.", 400)
         if not out.get("check"):
             raise Refused("Choose what kind of roll it was.")
         return {k: v for k, v in out.items() if v not in (None, "")}
+
+    def _filled_parts(self, d, a, out):
+        """v2.131: rolled again, what was added and the other side's rolls: small tables, checked box by box."""
+        here = {s.get("_edit_id") for s in d.segments}
+        def number(v):
+            if v in (None, ""):
+                return None
+            if not str(v).strip().lstrip("-").isdigit() or not -99 <= int(v) <= 999:
+                raise Refused("A number was expected.")
+            return int(v)
+        words, line = lambda v: str(v or "").strip()[:100], lambda v: v if v in here else ""
+        try:
+            if "rerolls" in a:
+                out["rerolls"] = [{"total": number(x.get("total")), "nat": number(x.get("nat")), "was": x.get("was") if x.get("was") in ("bad", "good") else "", "line": line(x.get("line"))} for x in (a["rerolls"] or [])[:3]]
+            if "again" in a:
+                out["again"] = {"how": words((a["again"] or {}).get("how")), "line": line((a["again"] or {}).get("line"))}
+            if "added_to" in a:
+                out["added_to"] = {"what": words((a["added_to"] or {}).get("what")), "amount": number((a["added_to"] or {}).get("amount"))}
+            if "against" in a:
+                out["against"] = [{"total": number(x.get("total")), "adv": x.get("adv") if x.get("adv") in ("adv", "dis", "both") else "", "by": words(x.get("by")), "line": line(x.get("line"))} for x in (a["against"] or [])[:3]]
+        except (AttributeError, TypeError, ValueError):
+            raise Refused("That could not be read.", 400) from None
+        for k in ("rerolls", "against"):
+            if k in a:
+                out[k] = [x for x in out[k] if any(v not in (None, "") for v in x.values())]
+        for k in ("again", "added_to"):
+            if k in a:
+                out[k] = {n: v for n, v in out[k].items() if v not in (None, "")}
+
+    def do_resists(self, run, name, kind=""):
+        """What your books say of a creature and a type of damage, as the window on the PC shows it."""
+        d = self._rolls(run); self._keep(d)
+        from .roll_form import resists
+        return {"said": resists(d._creature(str(name or "")[:100]), str(name or "")[:100], str(kind or "")[:40])}
+
+    def do_say(self, run, a):
+        """The note as it would be written from these boxes."""
+        from .manual_roll import compose_note
+        d = self._rolls(run); self._keep(d)
+        return {"note": compose_note(self._filled(d, {}, dict(a if isinstance(a, dict) else {}, lines={})))}
+
+    # ---- everybody's initiative (v2.131): the table of the PC ----
+    def do_initiative(self, run, key="", edit_id=""):
+        d = self._rolls(run); seg = next((s for s in d.segments if s.get("_edit_id") == edit_id), None)
+        if not key and seg is None:
+            raise Refused("That line is no longer in the transcript.", reload=True)
+        t = d.initiative_table(self._row(d, key) if key else None, seg); self._keep(d)
+        by = {s["_edit_id"]: s for s in t["lines"]}
+        told = lambda s: {"id": s["_edit_id"], "time": d.fmt_time(float(s["start"]))[:8], "a": float(s["start"]), "b": float(s["end"]), "who": d.ctx.who(s.get("speaker_id", "")) if s.get("speaker_id") else "", "text": str(s.get("text") or "").strip()}
+        return dict(self._names(d), dex={n: d._dex_of(n) for n in dict.fromkeys([r["name"] for r in t["rows"] if r["name"]])}, title=t["title"], ask=told(by[t["ask"]]) if t["ask"] in by else None, rows=[dict(r, said=told(by[r["line"]]) if r.get("line") in by else None) for r in t["rows"]],
+                    heard=[dict(told(s), number=n, nat=nat) for s, n, nat in t["heard"]])
+
+    def do_save_initiative(self, run, rows, key="", edit_id=""):
+        """rows: [{key, name, total, nat, adv, line, npc}] as the table of the PC saves them."""
+        d = self._rolls(run); seg = next((s for s in d.segments if s.get("_edit_id") == edit_id), None)
+        if not key and seg is None or not isinstance(rows, list) or len(rows) > 40:
+            raise Refused("That could not be read.", 400)
+        t = d.initiative_table(self._row(d, key) if key else None, seg); known, here, out = {r.get("key") for r in t["rows"]} - {None}, {s.get("_edit_id") for s in d.segments}, []
+        for r in rows:
+            total = r.get("total") if isinstance(r, dict) else "?"
+            if total not in (None, "") and not (str(total).lstrip("-").isdigit() and -9 <= int(total) <= 60):
+                raise Refused("A number from -9 to 60 was expected.")
+            out.append({"key": r.get("key") if r.get("key") in known else "", "name": str(r.get("name") or "").strip()[:100], "total": None if total in (None, "") else int(total), "nat": r.get("nat") if r.get("nat") in (1, 20) else None,
+                        "adv": r.get("adv") if r.get("adv") in ("adv", "dis", "both") else "", "line": r.get("line") if r.get("line") in here else "", "npc": bool(r.get("npc"))})
+        for r, given in zip(out, rows):
+            r["first"], r["group"] = bool(given.get("first")), bool(given.get("group"))
+            r["after"] = str(given["after"])[:100] if r["npc"] and given.get("after") is not None else None
+        d.save_initiative(t, {"ask": t["ask"], "rows": out})
+        return self._all(d)
 
     def do_save(self, run, a, key="", edit_id="", candidate="", how="", under=""):
         """Saves a roll as the window does. When there is a row on the line already, that is asked on the phone (how)."""
@@ -634,23 +719,6 @@ class PhoneDesk(QObject):
         if own not in d._added:
             raise Refused("That roll is no longer there.", reload=True)
         d._drop_added(own)
-        return self._all(d)
-
-    def do_together(self, run, key):
-        """The initiative rolls said around this one, in its folder. Only how they are shown."""
-        d = self._rolls(run); x = self._row(d, key)
-        rows = self._rows(d); tops = [r for r in rows if not r["parent"] and r["initiative"]]
-        if key not in [r["key"] for r in tops]:
-            raise Refused("Start from an initiative roll that is not in a folder yet.")
-        i = next(n for n, r in enumerate(tops) if r["key"] == key); lo = hi = i
-        while lo and tops[lo]["at"] - tops[lo - 1]["at"] <= 45:
-            lo -= 1
-        while hi + 1 < len(tops) and tops[hi + 1]["at"] - tops[hi]["at"] <= 45:
-            hi += 1
-        others = [self._row(d, r["key"]) for n, r in enumerate(tops) if lo <= n <= hi and n != i]
-        if not others:
-            raise Refused("There is no other initiative roll within 45 seconds.")
-        d._bulk([x, *others], "group")
         return self._all(d)
 
     # ---- the whole session at a glance ----

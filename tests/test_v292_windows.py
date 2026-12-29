@@ -82,5 +82,5 @@ def test_player_assignment_tells_about_the_selected_player(db, app):
     w = PeopleWindow(db, "c", "Test"); assert w.windowTitle() == "Player Assignment · Test"
     row = lambda name: next(r for r in range(w.table.rowCount()) if w.table.item(r, PLAYER).text() == name)
     w.table.selectRow(row("Samuel")); text = w.about.text()
-    assert "Plays Thorn" in text and "no D&amp;D Beyond sheet is linked yet" in text and "learned from 1 transcript(s), 2 minutes" in text
-    w.table.selectRow(row("Pat")); assert "not learned yet" in w.about.text() and "3 of 3 session(s)" in w.about.text()
+    assert "Plays Thorn" in text and "no D&amp;D Beyond sheet is linked yet" in text and "1 voice sample(s) of Samuel" in text
+    w._read_voices(); w.table.selectRow(row("Pat")); assert "not learned yet" in w.about.text() and "3 of 3 session(s)" in w.about.text()

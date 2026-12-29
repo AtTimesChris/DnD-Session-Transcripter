@@ -86,6 +86,11 @@ class CampaignDictionaryDialog(QDialog):
             keys = e.keys() if hasattr(e, "keys") else []
             self._append(e["canonical_name"],e["aliases"],e["category"],e["source"],bool(e["approved_for_whisper"]),e["source_url"],
                          e["last_refreshed"],e["import_status"],aka=e["also_known_as"] if "also_known_as" in keys else "")
+        # v2.137: who plays whom, and that character's link, are kept in one place
+        played={str(c or "").casefold() for c in (db.player_characters(campaign_id) if hasattr(db,"player_characters") else {}).values()}-{""}
+        for r in range(self.table.rowCount()):
+            if self._text(r,C_NAME).casefold() in played:
+                item=self.table.item(r,C_URL); item.setFlags(item.flags() & ~Qt.ItemIsEditable); item.setToolTip("A player's character: its link is set in Campaign → Player Assignment….")
         from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
         from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
 

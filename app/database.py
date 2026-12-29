@@ -1696,6 +1696,46 @@ class Database:
                 out.append((rec, mapping))
         return out
 
+    def run_speaker_maps(self, campaign_id):
+        """v2.137: [(run id, recording id, speaker map)] of every transcript version in the campaign."""
+        out = []
+        for run, rec, raw in self.conn.execute("SELECT t.id, t.recording_id, t.speaker_map_json FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id WHERE r.campaign_id=? "
+                                               "ORDER BY t.created_at", (campaign_id,)):
+            try:
+                mapping = json.loads(raw or "{}")
+            except ValueError:
+                continue
+            if isinstance(mapping, dict):
+                out.append((run, rec, mapping))
+        return out
+
+    def bring_in_line(self, found, leave=()):
+        """v2.137: people.differences put right: only the role and the character of those speakers, in the audit history as any change of a mapping. leave: runs open in an
+        editor. No line and no Reviewed tick is touched. -> how many speakers."""
+        n = 0
+        with self.conn:
+            for run in dict.fromkeys(d["run"] for d in found if d["run"] not in leave):
+                row = self.conn.execute("SELECT speaker_map_json FROM transcript_runs WHERE id=?", (run,)).fetchone()
+                mapping = json.loads(row[0] or "{}") if row else {}
+                for d in (x for x in found if x["run"] == run and isinstance(mapping.get(x["sid"]), dict)):
+                    before = json.dumps(mapping[d["sid"]], ensure_ascii=False); m = mapping[d["sid"]]
+                    if str(m.get("player") or "").strip().casefold() != d["player"].casefold():
+                        continue   # another player by now
+                    if d["role"]:
+                        m["role"] = d["role"][1]
+                    if d["character"]:
+                        m["character"] = d["character"][1]
+                    n += 1
+                    self.conn.execute("INSERT INTO transcript_edit_events(id,run_id,event_type,segment_id,before_value,after_value,edited_at) VALUES(?,?,?,?,?,?,?)",
+                                      (str(uuid.uuid4()), run, "Speaker mapping changed", d["sid"], before, json.dumps(m, ensure_ascii=False), now_iso()))
+                self.conn.execute("UPDATE transcript_runs SET speaker_map_json=? WHERE id=?", (json.dumps(mapping, ensure_ascii=False), run))
+        return n
+
+    def sheet_read(self, campaign_id, url, stamp):
+        """v2.137: the Last refresh of a character whose sheet was read from Player Assignment."""
+        with self.conn:
+            self.conn.execute("UPDATE campaign_dictionary SET last_refreshed=? WHERE campaign_id=? AND source_url=?", (stamp, campaign_id, url))
+
     def sessions_played(self, campaign_id):
         """[{"id", "title", "day", "maps"}] of every session in the order played (v2.92); maps: the speaker maps of its transcripts, newest first."""
         from .session_list import parse_day, shown_title

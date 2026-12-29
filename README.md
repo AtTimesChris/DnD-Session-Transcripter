@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.136
+# Local SessionKeeper — v2.137
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,12 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.136 (current)
+## v2.137 (current)
 
-- The editor's Show list opens with the nine choices of most use, and the speakers. More choices… in the list (or ⋯ More, Show list: every choice) brings the others back; it is remembered. Nothing was removed.
-- Small windows: in the editor the tools and the volume fold behind one button, Tools, and the commands under the lines move into their three menus, so about three more lines fit. The roll finder and the main window use shorter buttons and fewer lines. All of it goes back by itself in a larger window. Windows that opened larger than the screen now fit it.
-- Correct names also offers words that only sound like a name, spell or item (“rare frost” for Ray of Frost). They come after the other suggestions, are never ticked for you, and Tick all shown leaves them alone. A check box switches them off.
-- The score of the roll finder: a list of rolls made from the transcript text no longer counts where you ticked the rolls yourself, so no roll counts twice. The finder itself did not change.
+- **Whole sentence** (beside ▶ Segment, on at first): a line you play goes on until the voice stops, also when its sentence goes on in the next line. No times change, and the review keys stay on the line you played. Off: exactly from start to end.
+- **Transcript → Tidy times…**: Whisper looks for the words of every line in the sound and lists the lines whose start or end is wrong, mostly lines whose text was corrected, split or typed in. Listen, then take, leave or set each by hand; or take all clear ones at once. Times you set by hand are not listed, and a Reviewed line only changes when you take that line.
+- **Player Assignment is the one place**: the D&D Beyond link of a player's character is set there (↗ opens it, ↻ Read the sheets reads them), and Campaign names only shows it.
+- Transcripts that give a player another role or character are counted there; Show… lists them and brings them in line after asking.
+- **Voice learned** shows the Reviewed lines and sessions a voice is learned from. It showed only the samples of whole voice groups, which few sessions give. The text below says where more ticked lines would help.
+- The table fits its window, and Earlier characters is only shown when somebody has one.
 
 ## v2.124
 

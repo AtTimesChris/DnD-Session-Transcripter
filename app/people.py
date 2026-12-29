@@ -174,6 +174,56 @@ def attendance(db, campaign_id, people=None):
     return sessions, cells
 
 
+def voice_lines(db, campaign_id):
+    """v2.137: {player casefolded: [(session title, Reviewed lines, seconds)]}: what Match voices learns each voice from. Of each session the version with the most
+    Reviewed lines. (Identify speakers compares whole voice groups, which count only when they are nearly all one person: db.voice_counts.)"""
+    from .line_voice import reviewed_lines
+    titles, out = {s["id"]: s["title"] for s in db.sessions_played(campaign_id)}, {}
+    for rec, segments, mapping in db.reviewed_versions(campaign_id):
+        here = {}
+        for (a, b), who in reviewed_lines(segments, mapping):
+            n, sec = here.get(who.casefold(), (0, 0.0)); here[who.casefold()] = (n + 1, sec + (b - a) / 1000)
+        for who, (n, sec) in here.items():
+            out.setdefault(who, []).append((titles.get(rec, ""), n, sec))
+    order = {t: i for i, t in enumerate(titles.values())}
+    return {who: sorted(x, key=lambda t: order.get(t[0], 0)) for who, x in out.items()}
+
+
+def differences(db, campaign_id, people):
+    """v2.137: where a transcript says something else about a player than Player Assignment: [{"run", "recording", "title", "sid", "player", "role", "character"}], role and
+    character being (as it is, as it should be) or None. An earlier character is right where it is, and so is what you set in Who was in which session."""
+    known = {p["player"].strip().casefold(): p for p in people if not p.get("hidden")}
+    chosen, titles, out = db.session_cast(campaign_id), {s["id"]: s["title"] for s in db.sessions_played(campaign_id)}, []
+    for run, rec, mapping in db.run_speaker_maps(campaign_id):
+        for sid, m in mapping.items():
+            if str(sid).startswith("_") or not isinstance(m, dict):
+                continue
+            who = str(m.get("player") or "").strip().casefold(); p = known.get(who)
+            if not p or m.get("role") == "Background":
+                continue
+            was_role, was = str(m.get("role") or "Unknown"), str(m.get("character") or "").strip()
+            role = (was_role, p["role"]) if was_role != p["role"] and (was_role == "Unknown" or p["role"] in ("Player", "DM")) else None
+            should = (chosen.get((rec, who)) or (True, ""))[1] or str(p.get("character") or "")
+            earlier = {c.casefold() for c in _parts(p.get("other_characters"))}
+            character = (was, should) if p["role"] in PLAYS and should and was != should and (was.casefold() not in earlier or (rec, who) in chosen) else None
+            if role or character:
+                out.append({"run": run, "recording": rec, "title": titles.get(rec, ""), "sid": sid, "player": p["player"], "role": role, "character": character})
+    return out
+
+
+def difference_lines(found):
+    """One line for each session and player: "Session 5 · Sam: no character (should be Thorn), role not chosen (should be Player)"."""
+    out = {}
+    for d in found:
+        parts = []
+        if d["character"]:
+            parts.append((f"plays {d['character'][0]}" if d["character"][0] else "no character") + f" (should be {d['character'][1]})")
+        if d["role"]:
+            parts.append(("role not chosen" if d["role"][0] == "Unknown" else f"is {d['role'][0]}") + f" (should be {d['role'][1]})")
+        line = f"{d['title']} · {d['player']}: {', '.join(parts)}"; out[line] = out.get(line, 0) + 1
+    return [k + (f", in {n} versions" if n > 1 else "") for k, n in out.items()]
+
+
 def played(sessions, cells, player):
     """Which character this player had in which sessions: [{"character", "sessions": [(title, day)]}] in the order they were first played.
     A character written two ways ("Thal", "Thalia Reed") counts as one when one begins like the other."""

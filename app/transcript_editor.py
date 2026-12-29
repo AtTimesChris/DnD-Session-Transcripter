@@ -659,7 +659,11 @@ class TranscriptEditor(QDialog):
         # v2.68: three groups with a gap between them: play, times, more
         from .button_group import tag, segment   # v2.89: every group of buttons has its title
         for b,wide in ((self.stop_btn,44),(self.rewind_btn,56),(self.speed_label,56)): b.setMaximumWidth(wide)
-        for title,group in (("Play",(self.play_previous_btn,self.play_segment_btn,self.right_next_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn)),
+        self.sentence_box=QCheckBox("Whole sentence"); self.sentence_box.setFocusPolicy(Qt.NoFocus); self.sentence_box.setChecked(self._meta_flag("whole_sentence",True))   # v2.137
+        self.sentence_box.setToolTip("On: a line you play goes on to the end of what is said, also when the sentence goes on in the next line. Off: exactly from its start to its end, "
+                                     "to hear whether its times are right. No times are changed.")
+        self.sentence_box.toggled.connect(self._sentence_switched); self._sentence=None
+        for title,group in (("Play",(self.play_previous_btn,self.play_segment_btn,self.sentence_box,self.right_next_btn,self.play_from_btn,self.pause_btn,self.stop_btn,self.rewind_btn)),
                             ("Times",(self.set_end_btn,self.set_start_here_btn,self.set_end_here_btn)),("",(self.more_btn,))):
             if title: self.transport.addWidget(tag(title))
             for w in group: self.transport.addWidget(w)
@@ -950,7 +954,8 @@ class TranscriptEditor(QDialog):
             ("Forget remembered initials",self.forget_initials,"","When an initial in {…} fits two people you are asked once and the answer is remembered for the campaign. This forgets those answers."),
             None,("Reset…",self.reset_speaker_assignments)])
         self.transcript_btn=menu_button("Transcript","More for the transcript: a stretch three ways, audit history, Whisper's own transcript.",[
-            ("Alternatives…",self.alternatives),None,
+            ("Alternatives…",self.alternatives),
+            ("Tidy times…",self.tidy_times,"","Finds the lines whose start or end is not where their words are heard, mostly lines whose text was corrected, split or typed in. You listen and take or leave each one."),None,
             ("Show audit history",self.history_toggle.click,"","Every change made to this transcript, in a window of its own."),("Restore raw",self.restore_raw_transcript)])
         self._history_action=next(a for a in self.transcript_btn.menu().actions() if a.text()=="Show audit history")
         self.players_box=QWidget()
@@ -1654,7 +1659,7 @@ class TranscriptEditor(QDialog):
     def done(self, result):
         # Every way of closing (Save & close, Close, the window's X, Esc) ends here.
         # If the edits cannot be saved, keep the editor open instead of losing them.
-        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win","_check_win"):
+        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win","_check_win","_times_win"):
             w=getattr(self,attr,None)
             if w is not None:
                 try: w.close()   # v2.45/v2.46: the windows beside the editor close with it (the roll finder saves its log)
@@ -2571,6 +2576,13 @@ class TranscriptEditor(QDialog):
 
     def _ear_moved(self,pos):
         """The player is at pos (ms)."""
+        if self._sentence:   # v2.137: played to the end of the sentence: the keys stay on the line that was played
+            eid,a,b=self._sentence; row=self._row_for_edit_id(eid) if self._ear_id!=eid else self._ear.row
+            if row is not None and row>=0 and a<=pos<=b:
+                if self._ear_id!=eid or self._key_row()!=self._key_mark:
+                    self._ear.row,self._ear_id=row,eid; self._refresh_key_mark()
+                return
+            self._sentence=None
         if not self._ear.moved(self._playback_intervals,self._playback_starts,pos/1000.0,time.monotonic(),self._speed(),self._ear_playing()):
             if self._key_row()!=self._key_mark: self._refresh_key_mark()   # typing began
             return
@@ -2580,7 +2592,7 @@ class TranscriptEditor(QDialog):
 
     def _ear_forget(self):
         """Another line is played on purpose, or playing stopped: what was heard before does not count."""
-        self._ear.forget(); self._ear_id=None
+        self._ear.forget(); self._ear_id=None; self._sentence=None
         if self._ear_on(): self._refresh_key_mark()
 
     def _refresh_key_mark(self):
@@ -4618,7 +4630,138 @@ class TranscriptEditor(QDialog):
         if row<0:return
         try: seg=self._row_segment(row)
         except Exception as e: QMessageBox.warning(self,"Invalid timestamp",str(e)); return
-        self._ear_forget(); self.segment_stop_ms=int(seg['end']*1000); self.player.setPosition(int(seg['start']*1000)); self.player.play()
+        self._ear_forget(); a,b=self._sentence_span(row,seg)
+        self.segment_stop_ms=int(b*1000); self.player.setPosition(int(a*1000)); self.player.play()
+
+    # ---- v2.137: a line is played to the end of its sentence, and Tidy times (line_times) ----
+    def _sentence_switched(self,on):
+        from .activity_log import result
+        if self.name_db is not None and hasattr(self.name_db,"meta_set"): self.name_db.meta_set("editor/whole_sentence","1" if on else "0")
+        result("Whole sentence","on" if on else "off")
+
+    def _sentence_span(self,row,seg):
+        """(from, to) to play for this line. The review keys stay on it while the sound runs on into the next (_ear_moved)."""
+        a,b=float(seg["start"]),float(seg["end"])
+        if not self.sentence_box.isChecked() or b<=a: return a,b
+        from . import line_times as lt
+        near=[]
+        for r in range(max(0,row-6),min(self.table.rowCount(),row+7)):
+            try: near.append((r,seg if r==row else self._row_segment(r)))
+            except Exception: pass   # a time half typed
+        at=next(n for n,(r,_s) in enumerate(near) if r==row)
+        a,b=lt.play_span([x for _r,x in near],at,self._sound_near())
+        self._sentence=(seg["_edit_id"],int(a*1000)-300,int(b*1000)+400)
+        return a,b
+
+    def _sound_near(self):
+        """line_times' way to the sound: the prepared audio beside the recording, or None."""
+        try: wav=self._processed_wav()
+        except Exception: return None
+        if not wav.is_file(): return None
+        from .range_transcribe import read_clip
+        return lambda a,b: read_clip(wav,a,b)
+
+    def tidy_times(self,again=False):
+        """Transcript → Tidy times…: what was found last time when some of it is left, or (again) a new listen."""
+        from . import line_times as lt
+        win=getattr(self,"_times_win",None)
+        if win is not None and not again: win.raise_(); win.activateWindow(); return
+        if self.name_db is None or not hasattr(self.name_db,"meta_get"): return
+        if not again:
+            try: self._times_found=json.loads(self.name_db.meta_get(f"line_times|{self.run['id']}") or "{}")
+            except ValueError: self._times_found={}
+            if self._times_found and self._times_rows(): self._times_window(); return
+        why=self._voices_busy()
+        if why:
+            why=why.replace("so its voices cannot be compared","so it cannot be listened to"); QMessageBox.information(self,"Tidy times",why[0].upper()+why[1:]+"."); return
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        if not again and QMessageBox.question(self,"Tidy times","Whisper listens for the words of every line, to find the lines whose start or end is wrong. That takes a few minutes for a whole "
+                                              "session, and you can go on working here meanwhile. Nothing is changed by it.\n\nStart?",QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)!=QMessageBox.Yes: return
+        from PySide6.QtWidgets import QProgressDialog
+        from .campaign_settings import settings_for
+        from .config import load_config
+        from .line_times_worker import LineTimesWorker
+        cfg=settings_for(load_config(),self.name_db,self.campaign_id)
+        worker=LineTimesWorker(cfg.get("recordings_dir","recordings"),self.run["recording_id"],self.audio_path,[dict(s,words=[]) for s in current],
+                               cfg.get("whisper_model","large-v3"),cfg.get("whisper_device","cpu"),cfg.get("whisper_compute_type","int8"),cfg.get("whisper_language","en"))
+        thread=QThread(self); worker.moveToThread(thread)
+        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle("Tidy times"); progress.setWindowModality(Qt.NonModal); progress.setMinimumDuration(0)
+        progress.canceled.connect(lambda w=worker: self._range_cancel(w)); worker.progress.connect(progress.setLabelText)
+        worker.finished.connect(self._times_heard); worker.failed.connect(self._times_failed); self._range_progress=progress
+        thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
+        self._range_thread,self._range_worker=thread,worker
+        if self.logger: self.logger.info("Tidy times | run=%s | lines=%d",self.run["id"],len(current))
+        thread.start(); progress.show()
+
+    def _times_failed(self,message):
+        self._range_stop_ui()
+        if "Stopped." in str(message): self._notify("Stopped. Nothing was changed."); return
+        if self.logger: self.logger.error("Tidy times failed | %s",message)
+        QMessageBox.warning(self,"Tidy times",f"The recording could not be listened to: {message}\n\nNothing was changed.")
+
+    def _times_heard(self,data):
+        from .activity_log import result
+        self._range_stop_ui(); self._times_found=data["found"]
+        self.name_db.meta_set(f"line_times|{self.run['id']}",json.dumps(data["found"]))
+        rows=self._times_rows()
+        result("Tidy times",f"{len(data['found'])} lines placed",f"{len(rows)} listed",f"{sum(r['clear'] for r in rows)} clear",f"{sum(r['reviewed'] for r in rows)} Reviewed",f"{data['seconds']} s")
+        if not rows: self._notify("Every line starts and ends where its words are heard."); return
+        self._times_window()
+
+    def _times_rows(self):
+        from . import line_times as lt
+        try: current=self._read_rows()
+        except Exception: return []
+        events=self.name_db.transcript_edit_events(self.run["id"]) if hasattr(self.name_db,"transcript_edit_events") else []
+        return lt.rows(current,self._times_found,lt.hand_times(events),self._times_kept())
+
+    def _times_kept(self):
+        try: return set(json.loads(self.name_db.meta_get(f"line_times_kept|{self.run['id']}") or "[]"))
+        except ValueError: return set()
+
+    def _times_keep(self,row):
+        from .line_times import key
+        self.name_db.meta_set(f"line_times_kept|{self.run['id']}",json.dumps(sorted(self._times_kept()|{key(row["start"],row["end"])})))
+
+    def _times_window(self):
+        from .line_times_window import TidyTimesWindow
+        win=getattr(self,"_times_win",None)
+        if win is not None: win.refresh(first=True); win.raise_(); return
+        win=TidyTimesWindow(self._times_rows,self._play_exactly,self._times_take,self._times_keep,self._times_by_hand,self._speaker_label,fmt_time,lambda: self.tidy_times(again=True),self)
+        win.setAttribute(Qt.WA_DeleteOnClose); win.setModal(False); self._times_win=win
+        win.finished.connect(lambda *_: setattr(self,"_times_win",None)); win.show()
+
+    def _play_exactly(self,start,end):
+        """From start to end and no further: to hear whether the times are right."""
+        self._filtered_playback_queue=[]; self._end_capture_row=None; self._ear_forget(); self._again=None
+        self.segment_stop_ms=int(end*1000); self.player.setPosition(int(start*1000)); self.player.play()
+
+    def _times_by_hand(self,row):
+        at=self._row_for_edit_id(row["id"])
+        if at<0: return
+        if self.table.isRowHidden(at): self._notify("That line is not in what Show lists now: choose All lines first."); return
+        self._go_to_row(at,focus=True); self.raise_(); self.activateWindow()
+
+    def _times_take(self,rows):
+        """The new times, for lines that still have the times they were listed with. One undo step. -> how many."""
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return 0
+        want={r["id"]:r for r in rows}; self._undo_capture(); n=0
+        for x in current:
+            r=want.get(x.get("_edit_id"))
+            if r and (float(x["start"]),float(x["end"]))==(r["start"],r["end"]) and bool(x.get("speaker_confirmed"))==r["reviewed"]:
+                x["start"],x["end"]=r["new_start"],r["new_end"]; n+=1
+                if len(rows)==1:
+                    at=self._row_for_edit_id(r["id"])
+                    self._cw(at,0).setText(fmt_time(x["start"])); self._cw(at,1).setText(fmt_time(x["end"])); self._go_to_row(at)
+        if not n: return 0
+        if len(rows)>1:
+            here=self._selected_id(); self.segments=sorted(current,key=lambda x:(float(x["start"]),float(x["end"]))); self._speaker_ids_cache=None
+            self._render_segments(); at=self._row_for_edit_id(here) if here is not None else -1
+            if at>=0: self._go_to_row(at)
+        self.history.addItem(f"Tidy times: {n} line(s)"); self._rebuild_playback_index(); self._undo_capture(); self._schedule_draft_save()
+        return n
 
     def play_previous_segment(self):
         row=self._key_row()   # v2.83: from the line heard, when the keys follow the sound

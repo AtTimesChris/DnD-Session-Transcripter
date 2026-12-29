@@ -686,6 +686,10 @@ class PhoneDesk(QObject):
                         "adv": r.get("adv") if r.get("adv") in ("adv", "dis", "both") else "", "line": r.get("line") if r.get("line") in here else "", "npc": bool(r.get("npc"))})
         for r, given in zip(out, rows):
             r["first"], r["group"] = bool(given.get("first")), bool(given.get("group"))
+            try:
+                r["joined"] = float(given["joined"]) if given.get("joined") else None
+            except (TypeError, ValueError):
+                raise Refused("That could not be read.", 400) from None
             r["after"] = str(given["after"])[:100] if r["npc"] and given.get("after") is not None else None
         d.save_initiative(t, {"ask": t["ask"], "rows": out})
         return self._all(d)

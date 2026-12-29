@@ -35,7 +35,14 @@ class InitiativeDialog(QDialog):
             self.add(r)
         add = QPushButton("+ Creature or guest"); add.clicked.connect(lambda: self.add({"npc": True}, focus=True))
         add.setToolTip("An enemy, a pet or somebody who only plays today. Counted with the DM's rolls, not a player's.")
-        side = QHBoxLayout(); side.addWidget(add); side.addStretch(); lay.addLayout(side)
+        side = QHBoxLayout(); side.addWidget(add)
+        if table.get("perhaps"):   # v2.134
+            more = QComboBox(); more.addItem("+ Named in this fight…", None)
+            for p in table["perhaps"]:
+                more.addItem(f"{p['name']}  ({finder.fmt_time(float(p['joined']))[:8]}: {p['why']})", p)
+            more.activated.connect(lambda i: i and (self.add({"npc": True, "name": more.itemData(i)["name"], "group": more.itemData(i)["group"], "joined": more.itemData(i)["joined"], "after": "?"}), more.removeItem(i), more.setCurrentIndex(0), self._tell()))
+            side.addWidget(more)
+        side.addStretch(); lay.addLayout(side)
         box = QGroupBox("Numbers heard, given to nobody yet"); bl = QVBoxLayout(box)
         self.heard = QListWidget(); bl.addWidget(self.heard)
         for s, n, nat in table["heard"]:
@@ -64,7 +71,7 @@ class InitiativeDialog(QDialog):
         return c
 
     def add(self, r, focus=False):
-        w = {"group": bool(r.get("group")), "after": QComboBox(), "want": r.get("after"), "key": r.get("key") or "", "npc": bool(r.get("npc")), "name": QComboBox(), "number": QLineEdit(), "nat": QComboBox(), "adv": QComboBox(), "line": self._lines(r.get("line")), "play": QPushButton("▶"), "first": QCheckBox("first")}
+        w = {"joined": r.get("joined"), "group": bool(r.get("group")), "after": QComboBox(), "want": r.get("after"), "key": r.get("key") or "", "npc": bool(r.get("npc")), "name": QComboBox(), "number": QLineEdit(), "nat": QComboBox(), "adv": QComboBox(), "line": self._lines(r.get("line")), "play": QPushButton("▶"), "first": QCheckBox("first")}
         w["first"].setChecked(bool(r.get("first"))); w["first"].hide(); w["first"].toggled.connect(self._tell)
         w["first"].setToolTip("The same number as somebody else: tick who goes first. Without a tick: the higher Dexterity modifier, then the order called at the table.")
         w["name"].setEditable(True); w["name"].addItems([""] + list(self.table["targets"] if w["npc"] else self.finder._who_names())); w["name"].setCurrentText(r.get("name") or "")
@@ -132,7 +139,7 @@ class InitiativeDialog(QDialog):
         for w in self.rows:
             t = w["number"].text().strip()
             out.append({"key": w["key"], "npc": w["npc"], "name": w["name"].currentText().strip(), "total": int(t) if t.lstrip("-").isdigit() else None,
-                        "nat": w["nat"].currentData(), "adv": w["adv"].currentData() or "", "line": w["line"].currentData() or "", "first": w["first"].isChecked() and not w["first"].isHidden(), "group": w["group"], "after": w["want"] if w["npc"] else None})
+                        "nat": w["nat"].currentData(), "adv": w["adv"].currentData() or "", "line": w["line"].currentData() or "", "first": w["first"].isChecked() and not w["first"].isHidden(), "group": w["group"], "joined": w["joined"], "after": w["want"] if w["npc"] else None})
         return {"ask": self.ask.currentData() or "", "rows": out}
 
     def _tell(self, *_):
@@ -144,7 +151,7 @@ class InitiativeDialog(QDialog):
         for w, r in zip(self.rows, rows):   # a creature with no number: its place
             on = w["npc"] and r["total"] is None and not r["nat"]; w["after"].setVisible(on); w["line"].setVisible(not on); w["play"].setVisible(not on and bool(self.finder.play))
             if on:
-                of = [("place not known", None), ("goes first", "")] + [(f"after {x['name']}", x["name"]) for x in rows if x["name"] and x["name"] != r["name"]]
+                of = [("place not known", None), ("joined later" + (f", {self.finder.fmt_time(float(w['joined']))[:8]}" if w["joined"] else ""), "?"), ("goes first", "")] + [(f"after {x['name']}", x["name"]) for x in rows if x["name"] and x["name"] != r["name"]]
                 if [w["after"].itemText(i) for i in range(w["after"].count())] != [t for t, _v in of]:
                     w["after"].clear()
                     for t, v in of:
@@ -155,8 +162,9 @@ class InitiativeDialog(QDialog):
         how = {"dex": self.table.get("dex") or (lambda n: None), "called": self.table.get("called") or (lambda n: None)}
         ties = list(dict.fromkeys(f"tie at {initiative.number(x)}: {why}" for x, why in initiative.in_order(said, **how) if why))
         left = [r["name"] for r in rows if r["name"] and r["total"] is None and not r["nat"] and r["after"] is None]
-        placed = [{"name": r["name"], "after": r["after"]} for r in rows if r["name"] and r["npc"] and r["total"] is None and not r["nat"] and r["after"] is not None]
+        placed = [{"name": r["name"], "after": r["after"]} for r in rows if r["name"] and r["npc"] and r["total"] is None and not r["nat"] and r["after"] not in (None, "?")]
+        later = [r["name"] for r in rows if r["name"] and r["npc"] and r["total"] is None and r["after"] == "?"]
         order = initiative.order(said, **how); num = {}
         for w_, n in order:
             num.setdefault(w_, []).append(n)
-        self.preview.setText("Order: " + (", ".join(f"{w_} {num[w_].pop(0)}" if num.get(w_) else w_ for w_ in woven([w_ for w_, _n in order], placed)) or "nobody yet") + "".join(f"\n{t}" for t in ties) + (f"\nNo number: {', '.join(left)}" if left else ""))
+        self.preview.setText("Order: " + (", ".join(f"{w_} {num[w_].pop(0)}" if num.get(w_) else w_ for w_ in woven([w_ for w_, _n in order], placed)) or "nobody yet") + (f"\nJoined later: {', '.join(later)}" if later else "") + "".join(f"\n{t}" for t in ties) + (f"\nNo number: {', '.join(left)}" if left else ""))

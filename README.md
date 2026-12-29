@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.133
+# Local SessionKeeper — v2.134
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,13 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.133 (current)
+## v2.134 (current)
 
-- **Go through the rolls ▶** (roll finder): one roll at a time in the order of the session. It plays, says in one sentence what was understood and what to look at, and you press ✓ Right (Enter), Fix… (E), Not a roll (N) or Skip (S). Rolls that may be missing come in between, so the list, Possible rolls and Asks with no answer are one pass. Back and Ctrl+Z work throughout; what you fix is ticked.
-- **Enemies in the initiative order:** after everybody's number the DM calls who goes when, often with no number for the enemies. Their places are read from that and stand in the folder and the table: first, or after whom. A kind called together (“the snipers”) is one place, as a group.
-- **The single ones of a group** are found when they are told apart later (a number, a shape on the token, “H4”) and offered under Target / by.
-- **Edit initiative…:** a creature with no number has a place to choose instead. Yours always wins, and is not read again. On the phone too.
-- A line read both as damage taken and as damage dealt is asked about once.
+- **What sounds like a roll and was in no list** is now offered in Possible rolls and in Go through the rolls: a number said alone, a number with words of a roll, dice asked for, a hit or miss with no roll beside it. Over eleven sessions that was 18 to 60 lines in most of them.
+- **Nothing is left out without a trace:** Possible rolls → *Every other number said* lists every remaining line with a number and why it was taken as no roll (feet, levels, time, said just before). The end of Go through the rolls says how many there are.
+- **Who is in a fight** is read from the whole fight, not only from the order called at its start: whom you set as Target / by, and whom the DM introduces later. They stand in the initiative as *joined later* with the time, and as killed when a killing blow is set.
+- **Perhaps also:** names that are not certain are only listed, and *+ Named in this fight…* in Edit initiative… adds one.
+- **Joining late:** initiative rolled by one while a fight goes on belongs to that fight; it no longer starts one of its own.
 
 ## v2.124
 

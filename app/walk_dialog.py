@@ -77,7 +77,8 @@ class RollWalk(QDialog):
         for b in (self.play_btn, self.not_btn, self.fix_btn, self.skip_btn, self.right_btn):
             b.setEnabled(e is not None)
         if e is None:
-            self.title.setText("Every roll is answered." if not self.skipped else f"Only the {len(self.skipped)} you skipped are left: close and open this again for those."); self.doubt.hide(); self.lines.clear(); return
+            others = len(getattr(self.finder, "other_numbers", []))
+            self.title.setText(f"Every roll is answered. {others} more lines have a number that was taken as no roll (feet, levels, time…): Possible rolls, Every other number said, lists them." if not self.skipped else f"Only the {len(self.skipped)} you skipped are left: close and open this again for those."); self.doubt.hide(); self.lines.clear(); return
         self.at = (e["t"], e["key"]); when = self.finder.fmt_time(e["t"])[:8]
         if "cand" in e:
             c = e["cand"]; kind = c.get("probably") or "a roll"

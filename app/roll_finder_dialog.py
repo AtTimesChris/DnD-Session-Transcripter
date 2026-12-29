@@ -21,7 +21,7 @@ from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armo
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
                           intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later, against_with_adv,
                           against_each_adv)
-from . import initiative, turn_order, roll_hints   # v2.84 (initiative: v2.128)
+from . import fight_cast, initiative, turn_order, roll_hints   # v2.84 (initiative: v2.128)
 from .choice_steps import ChoiceSteps, certain_new_place, leave_answered, news   # v2.84
 from .roll_walk import in_order, listed_name, next_span, span   # v2.121
 from .theme import tone   # v2.46.1: shared colours
@@ -1305,7 +1305,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._initiatives, self._ways_kept = [], None
         dm = self._dm_sids()
         is_dm = lambda x: bool(x.get("npc") or (x["event"] or {}).get("npc")) or x.get("sid") in dm and bool(x.get("sid"))
-        for rows in initiative.groups(out):
+        for rows in self._late_joiners(initiative.groups(out), out):
             counted, others, asks = initiative.settle(rows, self._yours, is_dm)
             for x in counted:
                 x["fold_under"] = ""
@@ -1337,6 +1337,21 @@ class RollFinderDialog(QDialog, _RowPlayback):
             for n, (x, why) in enumerate(placed):
                 x["place"], x["tie"] = n, why
             self._initiatives.append({"how": how, "ties": list(dict.fromkeys(f"{initiative.number(x)}: {why}" for x, why in placed if why)), "rows": rows, "counted": counted, "others": others, "asks": asks})
+
+    @staticmethod
+    def _late_joiners(groups, out):
+        """v2.134: initiative rolled while a fight goes on, by one at most, is somebody joining it: no fight of its own."""
+        whole = []
+        for rows in groups:
+            t = min(float(x["start"]) for x in rows); who = {initiative.name_of(x).casefold() for x in rows if initiative.number(x) is not None and not initiative.about_another((x["result"] or {}).get("text"))} - {"?"}
+            before = min(float(x["start"]) for x in whole[-1]) if whole else None
+            if whole and len(who) <= 1 and t <= fight_cast.fight_end(out, before):
+                for x in rows:
+                    x["joined"] = True
+                whole[-1] = whole[-1] + rows
+            else:
+                whole.append(rows)
+        return whole
 
     def _dex_of(self, name):
         """v2.132: the Dexterity modifier of a character (its sheet) or a creature (your books), or None."""
@@ -1374,12 +1389,29 @@ class RollFinderDialog(QDialog, _RowPlayback):
             for t in (began, max(heard, default=began)) if dm else ():
                 out = out or turn_order.places(turn_order.rundown(self.segments, t, people, self._enemy_ways(), lambda sid: sid in dm), names)
         set_here = [v for (k, f), v in self.overrides.items() if f == "target" and v]
+        g["cast"] = self._cast(start, until, [p["name"] for p in out])
+        if not mine:   # v2.134: who is in the fight for certain and was not in the order: there from later on
+            out += [{"name": c["name"], "group": c["group"], "after": "?", "joined": c["first"], "line": c["line"], "time": c["first"], "why": c["why"]}
+                    for c in g["cast"] if c["sure"] and not any(fight_cast.same(c["name"], p["name"]) for p in out) and c["name"] not in names]
         for p in out:
-            p["members"] = turn_order.members(self.segments, start, until, p["name"], set_here) if p.get("group") else {}
+            c = next((c for c in g["cast"] if fight_cast.same(c["name"], p["name"])), None)
+            if c and c["left"]:
+                p.update(left=c["left"], how=c["how"])
+            p["members"] = turn_order.members(self.segments, start, until + 600, p["name"], set_here) if p.get("group") else {}
         for n in [m for p in out for m in [p["name"], *p["members"]]]:   # offered under Target / by
             if n not in self._target_names:
                 self._target_names.append(n)
         return out, bool(mine)
+
+    def _cast(self, start, until, called):
+        dm = self._dm_sids(); party = [w for p in self._present_all() for w in self._said_as(p)]
+        people = getattr(self, "_enemy_names", {}); known = [*called, *(people.values() if isinstance(people, dict) else people)]
+        return fight_cast.cast(self.segments, self._rows_now, start, until, self._enemy_ways(), lambda sid: sid in dm, party, known)
+
+    def _others_in(self, g, start, until, mine, out):
+        """Who may be in the fight too: named, but not certain, or not in the list you made."""
+        have = [p["name"] for p in g["places"]] + [initiative.name_of(x) for x in g["counted"]]
+        return [c for c in g.get("cast") or [] if not any(fight_cast.same(c["name"], n) for n in have)]
 
     def _enemy_ways(self):
         """What the DM can call an enemy: names you set, the campaign's people, the adventure's and the monster book's creatures."""
@@ -1421,7 +1453,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def _initiative_folders(self, out):
         """v2.128: one folder for each fight's initiative: who asked, everybody's number, and the other numbers heard. Only how they are shown."""
-        heads = []
+        heads, self._rows_now = [], out
         for n, g in enumerate(self._initiatives, 1):
             rows = [x for x in g["rows"] if x in g["counted"] or x in g["asks"]] or g["rows"]
             call = next((x["event"] for x in g["rows"] if not x["event"].get("unasked") and x["event"].get("asked_by") and initiative.is_call(x["event"].get("ask_text"))), None)
@@ -1435,14 +1467,21 @@ class RollFinderDialog(QDialog, _RowPlayback):
             have = {str(x.get("character") or x.get("player") or "").casefold() for x in g["counted"]}
             party = self._present(start); missing = [p for p in party if p.casefold() not in have]
             order = initiative.order(g["counted"], **g["how"])
-            g["places"], mine = self._places(key, g, order, start, self._initiatives[n]["rows"][0]["start"] - 5 if n < len(self._initiatives) else start + 5400)
+            until = min(fight_cast.fight_end(out, start), self._initiatives[n]["rows"][0]["start"] - 5 if n < len(self._initiatives) else 1e9)
+            g["places"], mine = self._places(key, g, order, start, until)
+            g["perhaps"] = self._others_in(g, start, until, mine, out)
+            for x in g["counted"]:
+                if x.get("joined"):
+                    x["odd"] = "; ".join(p for p in (f"joined the fight at {self.fmt_time(x['start'])[:8]}", x["odd"]) if p)
             numbers = {}
             for w, v in order:
                 numbers.setdefault(w, []).append(v)
             short = lambda w: next((p["name"] + (" (group)" if p.get("group") else "") for p in g["places"] if p["name"] == w), None) or f"{initiative.first_name(w)} {numbers[w].pop(0)}"
-            who = "  ·  ".join(short(w) for w in turn_order.woven([w for w, _v in order], g["places"]))
+            who = "  ·  ".join(short(w) for w in turn_order.woven([w for w, _v in order], [p for p in g["places"] if p["after"] != "?"]))
+            late = [p for p in g["places"] if p["after"] == "?"]
+            who += ("  ·  " if who and late else "") + ", ".join(f"{p['name']} (joined{' ' + self.fmt_time(p['joined'])[:8] if p.get('joined') else ''})" for p in late)
             head = self._line_row(key, "initiative", "", start, end, ev["edit_id"], who, "", ev,
-                                  note="; ".join((["no number yet: " + ", ".join(missing)] if missing else []) + [f"tie at {t}" for t in g["ties"]]), read=f"{len(party) - len(missing)} of {len(party)} players" if party else "")
+                                  note="; ".join((["no number yet: " + ", ".join(missing)] if missing else []) + [f"tie at {t}" for t in g["ties"]] + (["perhaps also: " + ", ".join(f"{p['name']} ({self.fmt_time(p['first'])[:8]})" for p in g["perhaps"][:6]) + ": Edit initiative… adds one"] if g["perhaps"] else [])), read=f"{len(party) - len(missing)} of {len(party)} players" if party else "")
             head.update(fight=n, group=g)
             heads.append(head)
             if call is not None and not any(x["event"] is call for x in g["asks"]):
@@ -1450,9 +1489,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
             names = [w for w, _v in order]
             for i, p in enumerate(g["places"]):   # v2.133: the DM's enemies, called with no number
                 known = p.get("members") or {}
-                text = ("first" if not p["after"] else f"after {initiative.first_name(p['after']) if p['after'] in names else p['after']}") + (", as a group" if p.get("group") else "")
+                text = ("joined later, its place not said" if p["after"] == "?" else "first" if not p["after"] else f"after {initiative.first_name(p['after']) if p['after'] in names else p['after']}") + (", as a group" if p.get("group") else "") + (f"; {p['how']} at {self.fmt_time(p['left'])[:8]}" if p.get("left") else "")
                 heads.append(dict(self._line_row(f"place|{key}|{i}", "place", "", p.get("time") or end, (p.get("time") or end) + 2, p.get("line") or ev["edit_id"], p["name"], text, ev,
-                                                 note="; ".join(q for q in (("set by you" if mine else "from the order the DM called: right? Edit initiative… changes it"),
+                                                 note="; ".join(q for q in (("set by you" if mine else (f"{p['why']} at {self.fmt_time(p['joined'])[:8]}: right? Edit initiative… changes it" if p.get("why") else "from the order the DM called: right? Edit initiative… changes it")),
                                                                             "told apart as " + ", ".join(m + (f" ({self.fmt_time(t)[:8]})" if t else "") for m, t in known.items()) if known else "") if q)), ask_group=key))
             for x in rows:
                 x["ask_group"] = key
@@ -3153,7 +3192,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
         first = [c for c in rest if c.get("told") or c.get("back")]   # v2.83: What happened tells of it, or the DM says it back
         rest = [c for c in rest if not (c.get("told") or c.get("back"))]
         all_of_it = logged + second + first + extra + [c for c in heard if c["score"] > 5] + rest + [c for c in heard if c["score"] <= 5]
-        return [c for c in all_of_it if not c.get("less")] + [c for c in all_of_it if c.get("less")]
+        # v2.134: and what sounds like a roll and is in none of these lists
+        from .unlisted import unlisted
+        listed = [(x["start"], (x.get("result") or {}).get("total") if (x.get("result") or {}).get("total") is not None else (x.get("result") or {}).get("nat")) for x in getattr(self, "all_rows", []) if x["type"] == "roll"]
+        listed += [(x["start"], x["taken"]["amount"]) for x in getattr(self, "all_rows", []) if x["type"] == "taken"] + [(c["start"], c.get("number")) for c in all_of_it if not c.get("less")]
+        more = unlisted(getattr(self, "segments", []), used_ids | {c.get("edit_id") for c in all_of_it}, listed, dismissed)
+        self.other_numbers = [c for c in more if c.get("other")]
+        return [c for c in all_of_it if not c.get("less")] + [c for c in more if not c.get("other")] + [c for c in all_of_it if c.get("less")]
 
     def _log_beside(self):
         """v2.88: the rolls of the D&D Beyond log made during this session, each with its state (ddb_log.compare); [] without a log."""
@@ -4074,7 +4119,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         for r in rows:   # the DM's own number: a creature's, not named yet
             if r["name"] in dm:
                 r.update(name="", npc=True, was=r["name"])
-        rows += [{"key": f"place:{p['name']}", "name": p["name"], "npc": True, "after": p["after"], "group": bool(p.get("group"))} for p in group.get("places") or []]
+        rows += [{"key": f"place:{p['name']}", "name": p["name"], "npc": True, "after": p["after"], "group": bool(p.get("group")), "joined": p.get("joined")} for p in group.get("places") or []]
         rows.sort(key=lambda r: (bool(r.get("npc")), r["name"].casefold()))
         taken = {r["line"] for r in rows if r.get("line")}
         found = [(y["event"], y) for y in group["others"] if y.get("initiative_other")]
@@ -4085,7 +4130,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         from .manual_roll import lines_for_window
         chosen = [ask] + [r.get("line") for r in rows]
         lines = lines_for_window([s for s in self.segments if t0 - 120 <= float(s["start"]) <= t1 + 180 or s.get("_edit_id") in chosen], t0, chosen, 120, t1 - t0 + 180)
-        return {"title": "Initiative" + (f", fight {head['fight']}" if head else ""), "ask": ask, "rows": rows, "heard": sorted(heard, key=lambda h: float(h[0]["start"])),
+        return {"title": "Initiative" + (f", fight {head['fight']}" if head else ""), "perhaps": [{"name": c["name"], "group": c["group"], "joined": c["first"], "why": c["why"]} for c in group.get("perhaps") or []], "ask": ask, "rows": rows, "heard": sorted(heard, key=lambda h: float(h[0]["start"])),
                 "lines": lines, "targets": list(getattr(self, "_target_names", [])), "near": ask or (seg or {}).get("_edit_id") or "", "dex": self._dex_of, "called": (group.get("how") or {}).get("called") or (lambda name: None), "group": head["key"] if head else ""}
 
     def open_initiative(self, x=None, seg=None):
@@ -4122,7 +4167,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         by_id = {s.get("_edit_id"): s for s in self.segments}
         spare = [y for y in self.all_rows if y.get("initiative_other") and not y["event"].get("added_key")]
         given = 0
-        places = [{"name": r["name"], "after": r["after"], "group": bool(r.get("group"))} for r in now["rows"] if r.get("npc") and r["name"] and r["total"] is None and not r["nat"] and r.get("after") is not None]
+        places = [{"name": r["name"], "after": r["after"], "group": bool(r.get("group")), **({"joined": r["joined"]} if r.get("joined") else {})} for r in now["rows"] if r.get("npc") and r["name"] and r["total"] is None and not r["nat"] and r.get("after") is not None]
         with self._one_step("the initiative of a fight"):
             if table.get("group") and (places or any(str(r.get("key")).startswith("place:") for r in table["rows"])):
                 self._set_choice(table["group"], "places", json.dumps(places, ensure_ascii=False) if places else "[]")
@@ -5655,10 +5700,12 @@ class PossibleRollsDialog(QDialog):
         self.less_btn = QPushButton(); self.less_btn.setCheckable(True); self.less_btn.toggled.connect(self._show_less)   # v2.108
         self.less_btn.setToolTip("Rows that are probably no roll: the number counts something (“two of them”), is a modifier (“plus five”), or is in your list already. In ten sessions 229 "
                                  "rows were such; about 5 were doubtful, none was clearly a missing roll. They come last, with the reason under Why; nothing is dismissed.")
+        self.others_btn = QPushButton(); self.others_btn.setCheckable(True); self.others_btn.toggled.connect(lambda *_: self.refill())   # v2.134
+        self.others_btn.setToolTip("Every other line with a number, and why it was taken as no roll (feet, levels, time, said just before). So nothing is left out without you being able to see it.")
         for w in (self.add_btn, self.dismiss_btn, play, self.ask_btn, self.listen_btn, self.asks_btn, self.log_btn):
             row.addWidget(w)
         row.addStretch(); lay.addLayout(row)
-        under = QHBoxLayout(); under.addWidget(self.count); under.addWidget(self.by_time); under.addWidget(self.less_btn); under.addStretch(); lay.addLayout(under)
+        under = QHBoxLayout(); under.addWidget(self.count); under.addWidget(self.by_time); under.addWidget(self.less_btn); under.addWidget(self.others_btn); under.addStretch(); lay.addLayout(under)
         for key, fn in (("A", self.accept_current), ("D", self.dismiss_current), ("Space", self.play_current), ("Shift+Space", self.play_from_ask)):
             QShortcut(QKeySequence(key), self.table, activated=fn)
         for n, kind in enumerate(self.KINDS, 1):
@@ -5672,6 +5719,10 @@ class PossibleRollsDialog(QDialog):
         keep = self.table.currentRow()
         everything = self.finder._possible_list(); less = sum(bool(c.get("less")) for c in everything)
         self.items = [c for c in everything if self.less_btn.isChecked() or not c.get("less")]
+        others = list(getattr(self.finder, "other_numbers", []))   # v2.134
+        self.others_btn.setText(f"Hide the {len(others)} other numbers" if self.others_btn.isChecked() else f"Every other number said ({len(others)})"); self.others_btn.setVisible(bool(others))
+        if self.others_btn.isChecked():
+            self.items += others
         if not self._time_set:
             self.by_time.blockSignals(True); self.by_time.setChecked(any(c.get("second") for c in everything)); self.by_time.blockSignals(False)
         if self.by_time.isChecked():

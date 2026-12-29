@@ -76,7 +76,7 @@ def creature_names(books):
         key = (book, len(text or ""))
         if key not in _KEPT:
             _KEPT[key] = [m.group(1).strip(" *") for m in re.finditer(r"(?m)^>?\s*#+ ([A-Z][^\n#|]{2,48}?)[ *\r]*$(?=[\s\S]{0,260}?\*\*Armou?r Class\*\*)", text or "")]
-        out += _KEPT[key]
+        out += [n for n in _KEPT[key] if not re.search(r"\b(?:actions?|reactions?|traits?|features?|statistics|stat blocks?)$", n, re.I)]
     return list(dict.fromkeys(out))
 
 

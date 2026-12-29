@@ -115,14 +115,19 @@ def test_selected_session_panel(window, app):
     assert rec["played_on"] and not w.played_accept_btn.isVisibleTo(w)
     assert "DnD Probe Night 3 - Trimmed copy.wav" in w.session_file_label.text()
     assert w.session_version_label.text().startswith("Version 1 of 1 (newest)")
-    for b in (w.view_transcript_btn, w.roll_finder_btn, w.suggested_ranges_btn, w.panel_diarize_btn, w.panel_transcribe_btn):
+    for b in (w.view_transcript_btn, w.roll_finder_btn, w.points_btn, w.summary_btn, w.panel_diarize_btn, w.panel_transcribe_btn):
         assert b.isEnabled(), b.text()
     assert not w.compare_versions_btn.isEnabled()                    # one version only
     opened = []
-    w._editor_for_selected = lambda: type("E", (), {"roll_finder": lambda s: opened.append("rf"),
-                                                     "suggest_ranges": lambda s: opened.append("sr")})()
-    w.roll_finder_btn.click(); w.suggested_ranges_btn.click(); app.processEvents()
-    assert opened == ["rf", "sr"]
+    ed = type("E", (), {"roll_finder": lambda s: opened.append("rf"), "points_window": lambda s: opened.append("wh"), "session_summary": lambda s: opened.append("ss")})()
+    shown = db.transcript_runs(rec["id"])[0]["id"]
+
+    def beside(run, rid, show):   # v2.141: opened without the editor on screen
+        assert (run["id"], rid) == (shown, rec["id"]); show(ed)
+    w._open_beside = beside
+    w.roll_finder_btn.click(); w.points_btn.click(); w.summary_btn.click(); app.processEvents()
+    assert opened == ["rf", "wh", "ss"]
+    del w._open_beside
 
 
 def test_queue_folds_and_opens(window, app):

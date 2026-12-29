@@ -10,9 +10,10 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
-                               QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QStyledItemDelegate,
+                               QCompleter, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from .session_points import fuller_names
 from .points_text import ICON, KIND_NAMES, clock, doubts, packed, parse_points, points_text, request_text, seconds_of, words_said
 from .session_points import merge, recap_text, settle_names, suggest, with_who
 from .theme import tone
@@ -37,7 +38,8 @@ class _ListDelegate(QStyledItemDelegate):
         self.choices, self.free = choices, free
 
     def createEditor(self, parent, _option, _index):
-        box = QComboBox(parent); box.setEditable(self.free); box.addItems(list(self.choices()))
+        from .cell_list import solid
+        box = solid(QComboBox(parent)); box.setEditable(self.free); box.addItems(list(self.choices()))
         box.activated.connect(lambda *_: (self.commitData.emit(box), self.closeEditor.emit(box)))
         return box
 
@@ -52,39 +54,65 @@ class _ListDelegate(QStyledItemDelegate):
 
 
 class NewNamesDialog(QDialog):
-    """v2.83: names found in the points (session_points.new_names): tick, correct the spelling, choose the kind."""
+    """v2.83: names found in the points (session_points.new_names): tick, correct the spelling, choose the kind. v2.142: or say that it is a name you
+    have, or another one in this list: Same as. have: the names in Campaign names; heard: {name: longer forms said in the transcript}."""
 
-    KINDS = ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character")
+    KINDS = ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character", "Deity", "Event", "Game", "Other")
+    NAME, KIND, SAME, HOW, TIMES, FIRST = range(6)
 
-    def __init__(self, found, parent=None):
+    def __init__(self, found, parent=None, have=(), heard=None):
         super().__init__(parent)
-        self.setWindowTitle("New names"); from .window_state import fit_screen; fit_screen(self, 900, 520); lay = QVBoxLayout(self)
-        tip = QLabel("Names in the points that Campaign names does not have. The spelling may be the transcript's: double-click a name to correct it. Untick what is "
-                     "not a name, or is another spelling of one you have. Names used twice or more are ticked.")
+        self.setWindowTitle("New names"); from .window_state import fit_screen; fit_screen(self, 1150, 560); lay = QVBoxLayout(self)
+        tip = QLabel("Names in the points that Campaign names does not have. The spelling may be the transcript's: double-click a name to correct it. Is it somebody you "
+                     "have, or a short form? Choose or type the full name under Same as. Untick what is not a name. Names used twice or more are ticked.")
         tip.setWordWrap(True); tone(tip, "dim"); lay.addWidget(tip)
-        self.table = QTableWidget(len(found), 4); self.table.setHorizontalHeaderLabels(["Name", "Kind", "Points", "First point"])
-        h = self.table.horizontalHeader(); h.resizeSection(0, 220); h.resizeSection(1, 170); h.resizeSection(2, 60); h.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.table = QTableWidget(len(found), 6); self.table.setHorizontalHeaderLabels(["Name", "Kind", "Same as", "It is", "Points", "First point"])
+        h = self.table.horizontalHeader(); h.setSectionResizeMode(self.FIRST, QHeaderView.Stretch)
+        for c, w in ((self.NAME, 190), (self.KIND, 160), (self.SAME, 220), (self.HOW, 140), (self.TIMES, 55)):
+            h.resizeSection(c, w)
+        names = [f[0] for f in found]
         for r, (name, times, kind, point) in enumerate(found):
             it = QTableWidgetItem(name); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Checked if times > 1 else Qt.Unchecked)
             box = QComboBox(); box.addItems(self.KINDS); box.setCurrentText(kind)
-            self.table.setItem(r, 0, it); self.table.setCellWidget(r, 1, box)
-            for c, text in ((2, str(times)), (3, f"{clock(point['start'])} {point['text']}")):
+            same = QComboBox(); same.setEditable(True); same.setInsertPolicy(QComboBox.NoInsert)
+            same.addItems(list(dict.fromkeys(["", *(heard or {}).get(name, ()), *(n for n in names if n != name), *have]))); same.setCurrentIndex(0)
+            same.completer().setCompletionMode(QCompleter.PopupCompletion); same.completer().setFilterMode(Qt.MatchContains)   # typing never fills in a name by itself
+            same.lineEdit().setPlaceholderText("a new name")
+            same.setToolTip("Empty: a new name. Otherwise the name this one belongs to: longer forms heard in this campaign first, then the others in this list, then Campaign names. "
+                            "A full name you type that is not there yet is added, with the Kind of this row.")
+            how = QComboBox(); how.addItems(["Another name", "A misspelling"]); how.setEnabled(False)
+            how.setToolTip("Another name: both are right (also known as). A misspelling: Correct names then offers the right spelling.")
+            same.currentTextChanged.connect(lambda t, it=it, how=how: self._same(t, it, how))
+            self.table.setItem(r, self.NAME, it)
+            for c, w in ((self.KIND, box), (self.SAME, same), (self.HOW, how)):
+                self.table.setCellWidget(r, c, w)
+            for c, text in ((self.TIMES, str(times)), (self.FIRST, f"{clock(point['start'])} {point['text']}")):
                 cell = QTableWidgetItem(text); cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); cell.setToolTip(text); self.table.setItem(r, c, cell)
         lay.addWidget(self.table, 1)
         row = QHBoxLayout(); row.addStretch()
         for text, fn in (("Add the ticked names", self.accept), ("Cancel", self.reject)):
-            b = QPushButton(text); b.clicked.connect(fn); row.addWidget(b)
+            b = QPushButton(text); b.setAutoDefault(False); b.clicked.connect(fn); row.addWidget(b)   # Enter in Same as does not add them all
         lay.addLayout(row)
 
+    def _same(self, text, item, how):
+        how.setEnabled(bool(text.strip()))
+        if text.strip():
+            item.setCheckState(Qt.Checked)
+
     def chosen(self):
-        return [(" ".join(self.table.item(r, 0).text().split()), self.table.cellWidget(r, 1).currentText()) for r in range(self.table.rowCount())
-                if self.table.item(r, 0).checkState() == Qt.Checked and self.table.item(r, 0).text().strip()]
+        """[(name, kind, same as or "", misspelt)] of the ticked rows."""
+        tidy, out = lambda t: " ".join(t.split()), []
+        for r in range(self.table.rowCount()):
+            it, box = self.table.item(r, self.NAME), lambda c: self.table.cellWidget(r, c)
+            if it.checkState() == Qt.Checked and it.text().strip():
+                out.append((tidy(it.text()), box(self.KIND).currentText(), tidy(box(self.SAME).currentText()), box(self.HOW).currentIndex() == 1))
+        return out
 
 
 class PointsDialog(QDialog):
     lines_to = Signal(list, str)   # edit ids, character: "Give its lines to this person"
 
-    def __init__(self, db, recording_id, gather, play=None, go_to_time=None, session="", parent=None, busy=None, campaign_id="", model_files=None, logs=None):
+    def __init__(self, db, recording_id, gather, play=None, go_to_time=None, session="", parent=None, busy=None, campaign_id="", model_files=None, logs=None, bar=None):
         """gather() -> {"segments", "who", "dm", "entries", "rolls", "party": [names], "people": [texts], "books": fn}, read
         afresh each time. busy() -> True while a transcription or speaker run has the graphics card. model_files() -> the model on this
         PC the recap may start itself (local_model.find), or None; logs: the folder for its log."""
@@ -111,6 +139,9 @@ class PointsDialog(QDialog):
         self.table.setItemDelegateForColumn(KIND, _ListDelegate(lambda: KIND_NAMES, False, self.table))
         self.table.setItemDelegateForColumn(WHO, _ListDelegate(self._names, True, self.table))
         self.table.itemChanged.connect(self._edited); lay.addWidget(self.table, 1)
+        self.bar = bar   # v2.141: play_bar.PlayBar
+        if bar is not None:
+            lay.addWidget(bar)
         # v2.83: heights measured while the words column was still narrow left empty space in the rows: again once it has its width
         self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(120); self._fit_timer.timeout.connect(self._fit_rows)
         h.sectionResized.connect(lambda c, *_: self._fit_timer.start() if c in (WHO, TEXT) else None)
@@ -358,21 +389,30 @@ class PointsDialog(QDialog):
             self.db.add_session_event(self.recording_id, start, end, name.strip())
             self._note("Event added: its kept points go under this title in the session note.")
 
+    def _fuller(self, names, here):
+        """{name: longer forms said}: in this session first, then in the campaign's others."""
+        there = self.db.campaign_texts(self.campaign_id, self.recording_id)
+        return {n: list(dict.fromkeys([*fuller_names(n, here), *fuller_names(n, there, 5)])) for n in names}
+
     def find_names(self):
-        from .session_points import new_names
+        from .session_points import name_plan, new_names
         d = self._data()
         if d is None or not self.campaign_id:
             self._note("New names need the campaign: open the transcript from the main window."); return
         found = new_names([p for p in self.points if p["state"] != "dismissed"], d.get("entries") or (), [*self._party, *(d.get("people") or ())])
         if not found:
             self._note("No names in the points that Campaign names does not have."); return
-        dlg = NewNamesDialog(found, self)
+        have = sorted({str(e.get("canonical_name") or "") for e in d.get("entries") or () if e.get("category") not in ("Spell", "Feat")} - {""}, key=str.casefold)
+        dlg = NewNamesDialog(found, self, have, self._fuller([f[0] for f in found], d.get("segments")))
         if dlg.exec() == QDialog.Accepted:
-            added = [n for n, cat in dlg.chosen() if self.db.add_campaign_name(self.campaign_id, n, cat)]
+            add, link = name_plan(dlg.chosen(), have)
+            added = [n for n, kind in add if self.db.add_campaign_name(self.campaign_id, n, kind)]
+            linked = [n for n, target, wrong in link if self.db.link_campaign_name(self.campaign_id, target, n, wrong)]
             from .activity_log import result as log_result
-            log_result("New names from points", f"{len(found)} found", f"{len(added)} added")
+            log_result("New names from points", f"{len(found)} found", f"{len(added)} added", f"{len(linked)} linked")
             self._data(); self.refill()
-            self._note(f"{len(added)} name(s) added to Campaign names." if added else "Nothing was added.")
+            said = [f"{len(added)} name(s) added to Campaign names"] * bool(added) + [f"{len(linked)} linked to a name there"] * bool(linked)
+            self._note(", ".join(said) + "." if said else "Nothing was added.")
 
     def _play(self):
         picked = self._selected()
@@ -428,7 +468,7 @@ class PointsDialog(QDialog):
 
     def _request(self, d):
         names = [str(e.get("canonical_name")) for e in d.get("entries") or ()
-                 if e.get("category") in ("NPC", "Location", "Group", "Item", "Monster / Creature", "Character")]
+                 if e.get("category") in ("NPC", "Location", "Group", "Item", "Monster / Creature", "Character", "Deity", "Event", "Game")]
         return {"people": d.get("people") or (), "names": names}
 
     def save_request(self):

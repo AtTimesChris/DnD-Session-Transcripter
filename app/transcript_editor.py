@@ -166,7 +166,7 @@ class TranscriptEditor(QDialog):
         super().__init__(parent)
         # Real window controls: maximise, minimise and Windows snap (drag to an edge) work like any other window.
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True); self.setWindowFlag(Qt.WindowMinimizeButtonHint, True); self.setSizeGripEnabled(True)
-        self.run=run; self.audio_path=audio_path; self.backup_dir=Path(backup_dir); self.draft_path=self.backup_dir / "transcript_drafts" / f"{run['id']}.json"; self.vocabulary_terms=sorted(set(vocabulary_terms or []), key=str.casefold); self.vocabulary_aliases=dict(vocabulary_aliases or {}); self.edit_events=edit_events or []; self.autosave_callback=autosave_callback; self.database_path=database_path; self.logger=logger
+        self._ending=False; self._aside=None; self.run=run; self.audio_path=audio_path; self.backup_dir=Path(backup_dir); self.draft_path=self.backup_dir / "transcript_drafts" / f"{run['id']}.json"; self.vocabulary_terms=sorted(set(vocabulary_terms or []), key=str.casefold); self.vocabulary_aliases=dict(vocabulary_aliases or {}); self.edit_events=edit_events or []; self.autosave_callback=autosave_callback; self.database_path=database_path; self.logger=logger
         self.name_db=name_db; self.campaign_id=campaign_id
         self._save_worker=None; self._retired_workers=[]; self._pending_save_payload=None; self._save_error=""
         self._rows_version=0; self._shared_rows=(0,None)   # v2.82: see _rows_shared
@@ -302,8 +302,8 @@ class TranscriptEditor(QDialog):
         self.history.addItem(f"Removed speaker {sid}: {moved} line(s) → {self._speaker_label(target) if target else 'no speaker'}")
         self._schedule_draft_save()
 
-    def review_duplicates(self):
-        """v2.64: possible duplicates side by side (DuplicateReviewDialog); remove only the lines you choose."""
+    def review_duplicates(self,edit_id=None):
+        """v2.64: possible duplicates side by side (DuplicateReviewDialog); remove or merge only the lines you choose. edit_id: the line to start at."""
         from .run_import import duplicate_pairs
         from .review_windows import DuplicateReviewDialog
         try: current=self._read_rows()
@@ -313,8 +313,10 @@ class TranscriptEditor(QDialog):
         dlg=DuplicateReviewDialog(current,pairs,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
         # v2.64.1: not blocking: the editor and other windows stay usable; the choices are applied by line id to the
         # transcript as it is when you press Apply
-        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.new_times()))
+        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.new_times(),d.merges()))
         dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); dlg.show()
+        if isinstance(edit_id,str): dlg.show_line(edit_id)   # a button passes its checked state
+        return dlg
 
     def _removed_key(self):
         return f"removed_lines|{self.run.get('id','')}"
@@ -333,16 +335,23 @@ class TranscriptEditor(QDialog):
         try: self.name_db.meta_set(self._removed_key(),json.dumps(old[-2000:],ensure_ascii=False))
         except Exception: pass
 
-    def _apply_duplicate_review(self,removals,stretches):
+    def _apply_duplicate_review(self,removals,stretches,merges=()):
         gone=set(removals)
         if not gone and not stretches: return
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
         from .dedupe import plan_times
+        from .activity_log import result as log_result
+        # v2.139: a pair whose words changed since it was listed is not merged: your later words would be lost
+        now={x.get("_edit_id"):str(x.get("text") or "").strip() for x in current}
+        stale=[m for m in merges if any(now.get(i)!=t for i,t in m["was"].items())]; merges=[m for m in merges if m not in stale]
+        for m in stale: gone.discard(m["gone"]); stretches={k:v for k,v in stretches.items() if k!=m["keep"]}
+        if stale: self._notify(f"{len(stale)} pair(s) not merged: their words changed meanwhile. Open Review duplicates again.")
+        if not gone and not stretches: return
         stretches,refused=plan_times(current,gone,stretches)   # v2.64.2: a time that would push a line over its neighbours is refused
         rev=sum(1 for x in current if x.get("_edit_id") in gone and x.get("speaker_confirmed"))
         stretched=sum(1 for x in current if x.get("_edit_id") in stretches)
-        if QMessageBox.question(self,"Remove the chosen lines",f"Remove {len(gone)} line(s)"+(f", {rev} of them Reviewed" if rev else "")
+        if QMessageBox.question(self,"Remove the chosen lines",f"Remove {len(gone)} line(s)"+(f" ({len(merges)} by merging it into the other)" if merges else "")+(f", {rev} of them Reviewed" if rev else "")
                                 +(f", and give {stretched} kept line(s) new times" if stretched else "")
                                 +(f". {len(refused)} time change(s) left out: they would overlap the line next to them" if refused else "")
                                 +"? Ctrl+Z undoes it.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
@@ -350,10 +359,15 @@ class TranscriptEditor(QDialog):
         self._undo_capture()
         for x in current:
             if x.get("_edit_id") in stretches: x["start"],x["end"]=stretches[x["_edit_id"]]
+        for m in merges:
+            x=next(x for x in current if x.get("_edit_id")==m["keep"])
+            if x["text"]!=m["text"]: x["text"],x["words"]=m["text"],[]
+            x["speaker_id"]=m["speaker_id"]
         self.segments=sorted([x for x in current if x.get("_edit_id") not in gone],key=lambda x:(float(x["start"]),float(x["end"])))
         self._render_segments(); self._highlighted_playback_row=-1; self._undo_capture()
-        self.history.addItem(f"Removed {len(gone)} line(s) chosen in Review duplicates")
-        self._schedule_draft_save()
+        self.history.addItem(f"Removed {len(gone)} line(s) chosen in Review duplicates"+(f", {len(merges)} by merging" if merges else ""))
+        self._schedule_draft_save(); log_result("Review duplicates",f"{len(gone)} removed",f"{len(merges)} merged")
+        if getattr(self,"_times_win",None) is not None: self._times_win.refresh(self._times_win.table.currentRow())   # Tidy times lists them afresh
 
     def save_voiceprints_now(self):
         """v2.65: save the transcript now, then the main window saves voiceprints from its Reviewed lines (no new run)."""
@@ -581,7 +595,7 @@ class TranscriptEditor(QDialog):
             from .range_merge import leftover_ids
             n=len(leftover_ids([s for s in self.segments if isinstance(s,dict)]))
         except Exception: return
-        if n: self._notify(f"{n} unreviewed line(s) repeat the Reviewed lines they overlap (old lines left beside newer ones). "
+        if n and not self._out_of_sight(): self._notify(f"{n} unreviewed line(s) repeat the Reviewed lines they overlap (old lines left beside newer ones). "
                            "Show → Possible duplicates lists them. Remove duplicates takes out those with no words of their own "
                            "(after asking); re-transcribing a stretch offers “Remove old line” for the rest.")
 
@@ -1690,6 +1704,7 @@ class TranscriptEditor(QDialog):
         except Exception: pass
         try: self.player.stop()
         except Exception: pass
+        self._ending=True
         super().done(result)
 
     def _speaker_ids(self):
@@ -2987,6 +3002,54 @@ class TranscriptEditor(QDialog):
         self._ear_forget(); self.segment_stop_ms=int(seg['end']*1000)+250
         self.player.setPosition(max(0,int(seg['start']*1000)-250)); self.player.play()
 
+    # ---- v2.141: the windows that also open without the editor on screen
+    def play_bar(self):
+        """A playback bar on this editor's player (play_bar), or None without sound."""
+        if not self.audio_path or not hasattr(self.player,"positionChanged"): return None
+        from .play_bar import PlayBar
+        def speed(step):
+            if step: self._nudge_speed(step)
+            return self._speed()
+        return PlayBar(self.player,self._bar_toggle,self._bar_seek,speed,self.come_up)
+
+    def _bar_toggle(self):
+        if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState: self.player.pause()
+        else: self.player.play()
+
+    def _bar_seek(self,ms):
+        """To a place in the recording; past the end of the piece that was playing, it plays on."""
+        self._filtered_playback_queue=[]; self._again=None
+        if self.segment_stop_ms is not None and ms>=self.segment_stop_ms: self.segment_stop_ms=None
+        self._ear_forget(); self.player.setPosition(int(ms))
+
+    def come_up(self):
+        """The editor on screen and in front, also when it was kept out of sight."""
+        if self.isMinimized() or not self.isVisible(): self.showNormal()
+        self.raise_(); self.activateWindow()
+
+    def keep_out_of_sight(self):
+        """The editor runs for one of its windows and is not on screen: it closes, saved, when none of its windows is open any more."""
+        self._idle=0; self._aside=QTimer(self); self._aside.setInterval(700); self._aside.timeout.connect(self._aside_check); self._aside.start()
+
+    def _out_of_sight(self): return self._aside is not None and not self.isVisible()
+
+    def _aside_check(self):
+        if self.isVisible(): self._aside.stop(); return   # you brought it up: it is yours to close
+        def mine(w):
+            while w is not None and w is not self: w=w.parentWidget()
+            return w is self
+        busy=(QApplication.activeModalWidget() is not None or self._range_thread_on()
+              or any(w.isVisible() and mine(w) for w in QApplication.topLevelWidgets()))
+        self._idle=0 if busy else self._idle+1
+        if self._idle>1: self._aside.stop(); self.close()   # twice: one window can be making way for the next
+
+    def closeEvent(self,event):
+        """Qt closes a window that is not on screen without done(), which saves."""
+        if self._aside is None or self.isVisible() or self._ending: super().closeEvent(event); return
+        self.reject()
+        if self._ending: event.accept()
+        else: event.ignore(); self.come_up()   # it could not be saved, or something still runs: you can see why
+
     def _pause_or_resume_clip(self):
         """v2.31.2, for the Pause / resume buttons in the review windows: pause a playing clip, or carry on with
         a paused one. Returns False when no clip is playing or paused part-way (the window then plays its row)."""
@@ -3136,7 +3199,7 @@ class TranscriptEditor(QDialog):
         db=self.name_db if hasattr(self.name_db,"meta_get") else None
         marked=read_json(db.meta_get(GAPS_CHECKED_KEY.format(self.run["id"])),[]) if db else []
         dlg=SuggestedRangesDialog(compute,fmt_time,self._play_range,self._pause_or_resume_clip,tried,checked,getattr(self,"_suggest_loose",False),self,
-                                  checked=marked)
+                                  checked=marked,bar=self.play_bar(),session=Path(str(self.run.get("recording_name") or "")).stem)
         # v2.68: not blocking: the editor can be used (and lines corrected) while the list is open
         open_one=getattr(self,"_suggest_dlg",None)
         try:
@@ -3412,7 +3475,7 @@ class TranscriptEditor(QDialog):
     def add_heard(self,h,text,speaker):
         """One stretch that was heard, as a line. -> its id, or None when the transcript has those words there already."""
         text=" ".join(str(text or "").split())
-        new,_there=self._add_missed([dict(h,text=text,group=speaker,words=h.get("words") if text==h["text"] else [])],note=False)
+        new,_there=self._add_missed([dict(h,text=text,group=speaker,who="",voice=None,words=h.get("words") if text==h["text"] else [])],note=False)
         return new[0]["_edit_id"] if new else None
 
     def missed_judged(self,h,added):
@@ -3451,11 +3514,14 @@ class TranscriptEditor(QDialog):
         log_result("Missed speech list",f"{len(heard)} offered, none in the transcript already")
         old=getattr(self,"_missed_win",None)
         if old is not None: old.close()
-        from . import choice_memory as cm
+        from . import choice_memory as cm, missed_speech as ms
+        try: current=self._read_rows(); heard=[dict(h,under=ms.under(h,current)) for h in heard]
+        except Exception: pass   # a time half typed: no ⚠ then
         def counts():
             try: return json.loads(self.name_db.meta_get(cm.KEY) or "{}")
             except Exception: return {}
-        dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self,counts=counts())
+        dlg=MissedSpeechDialog(heard,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self,counts=counts(),people=lambda: [(sid,self._speaker_label(sid)) for sid in self._speaker_ids()],marks=self._missed_marks)
+        dlg.who_says.connect(self._who_says_missed)
         dlg.judged.connect(lambda added,off: self.name_db.meta_set(cm.KEY,json.dumps(cm.learn(counts(),added,off))))
         dlg.add.connect(self._add_missed); dlg.add_match.connect(self._add_and_match)
         dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
@@ -3528,6 +3594,7 @@ class TranscriptEditor(QDialog):
             self._notify("Nothing added: the transcript has those words at that moment already."); return [],len(there)
         self._undo_capture()
         new=ms.new_lines(chosen,set(self._speaker_ids()))
+        self._missed_yours={s["_edit_id"] for s,h in zip(new,chosen) if h.get("who") and s["speaker_id"]}   # v2.140: the speaker you chose
         self.speaker_map.update(self._values_raw(current)[2])
         self.segments=sorted(current+new,key=lambda s:(s["start"],s["end"])); self._speaker_ids_cache=None
         self._populate_speakers(); self._render_segments(); self._undo_capture()
@@ -3544,6 +3611,9 @@ class TranscriptEditor(QDialog):
         new,left=self._add_missed(chosen,note=False)
         if not new: return
         left=f" {left} left out: the transcript has those words there already." if left else ""
+        yours=self._missed_yours; whole=len(new); new=[s for s in new if s["_edit_id"] not in yours]
+        if yours: left=f" {len(yours)} kept the speaker you chose."+left
+        if not new: self._notify(f"{whole} line(s) added, not ticked Reviewed.{left} Ctrl+Z takes them out."); return
         why=self._voices_busy() or ("" if self.name_db is not None and hasattr(self.name_db,"line_voices") else "voices need the session's database")
         if not why:
             learned=self._voice_learning(self._read_rows())
@@ -3551,12 +3621,48 @@ class TranscriptEditor(QDialog):
                 why=f"there are no voices to compare with yet (at least {lv.LEAST_LINES} Reviewed lines each of two people with a player set)"
         lines={s["_edit_id"]:(self.run["recording_id"],lv.line_key(s)) for s in new if lv.has_sound(s)}
         if why or not lines:
-            self._notify(f"{len(new)} line(s) added, not ticked Reviewed. Their speakers were not matched: {why or 'they are too short'}.{left} Ctrl+Z takes them out."); return
-        self._matching_new={"was":{s["_edit_id"]:s["speaker_id"] for s in new},"roles":learned["roles"],"left":left}
+            self._notify(f"{whole} line(s) added, not ticked Reviewed. Their speakers were not matched: {why or 'they are too short'}.{left} Ctrl+Z takes them out."); return
+        self._matching_new={"whole":whole,"was":{s["_edit_id"]:s["speaker_id"] for s in new},"roles":learned["roles"],"left":left}
         self._start_voices("Add and match voices",lines,learned,self._new_voices_finished,self._new_voices_failed)
 
+    def _missed_marks(self,text):
+        """v2.140: | and {name} in a line of Missed speech, read as in a line of the editor. -> [(words, speaker id)], [] when it cannot be done."""
+        plan,unknown=self._markup_plan([("",text)])
+        if unknown: self._notify("Not a speaker of this session: "+", ".join("{"+x+"}" for x in unknown)+". That line stays on the list."); return []
+        return [(words,sid or "") for (_name,words),sid in zip(plan[0][1],plan[0][2])] if plan else []
+
+    def _who_says_missed(self,asked):
+        """v2.140 (Who says it? in Missed speech): the voices of lines that are still only offered. Nothing in the transcript changes."""
+        from . import line_voice as lv
+        win=self._missed_win; tell=lambda t: self._notify(t)
+        why=self._voices_busy() or ("" if self.name_db is not None and hasattr(self.name_db,"line_voices") else "voices need the session's database")
+        if not why:
+            try: current=self._read_rows()
+            except Exception as e: self._timestamp_problem(e); return
+            learned=self._voice_learning(current)
+            if not lv.can_learn(learned["own"],learned["others"]): why=f"there are no voices to compare with yet (at least {lv.LEAST_LINES} Reviewed lines each of two people with a player set)"
+        lines={win.voice_key(h):(self.run["recording_id"],lv.line_key(h)) for h in asked if lv.has_sound(h)}
+        if why or not lines: tell(f"Who says it was not looked for: {why or 'the lines are too short'}."); return
+        self._who_roles=learned["roles"]
+        self._start_voices("Who says it?",lines,learned,self._who_says_finished,self._voices_failed)
+
+    def _who_says_finished(self,data):
+        from . import line_voice as lv
+        from .activity_log import result as log_result
+        self._range_stop_ui()
+        if data["new"]: self.name_db.save_line_voices(data["new"])
+        if data.get("overlaps") is not None: self.name_db.save_overlaps(self.run["recording_id"],data["overlaps"])
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        found=data["found"]; ids,_new=lv.speaker_for({who for who,_p in found.values()},current,self._values_raw(current)[2],self._who_roles)
+        here=set(self._speaker_ids()); got={k:(sid,found[k][1]) for k,sid in lv.likeliest_ids(found,ids).items() if sid in here}
+        sure=sum(p>=lv.SURE for _s,p in got.values()); log_result("Missed speech: who says it",f"{len(got)} lines",f"{sure} sure",f"{data['seconds']} s")
+        win=getattr(self,"_missed_win",None)
+        if win is not None: win.voices(got)
+        self._notify(f"Voices compared for {len(got)} line(s): {sure} at least 90% sure, {len(got)-sure} less sure. Nothing is added yet: listen, and choose another speaker where it is wrong.")
+
     def _new_voices_failed(self,message):
-        self._range_stop_ui(); n=len(self._matching_new["was"])
+        self._range_stop_ui(); n=self._matching_new["whole"]
         stopped="Stopped." in str(message)
         if self.logger and not stopped: self.logger.error("Add and match voices failed | %s",message)
         self._notify(f"{n} line(s) added, not ticked Reviewed. Their speakers were not matched: "+("you stopped it" if stopped else str(message))+". Ctrl+Z takes them out.")
@@ -3599,8 +3705,11 @@ class TranscriptEditor(QDialog):
             self.history.addItem(f"Missed speech: {len(got)} added line(s) given a speaker by voice"); self._schedule_draft_save()
         unsure=sum(1 for e in got if found[e][1]<lv.SURE)
         log_result("Add and match voices",f"{len(was)} lines",f"{len(got)} given a speaker",f"{unsure} unsure",f"{data['seconds']} s")
+        from .missed_speech import under
+        same=[s for s in lines if s.get("_edit_id") in was and s.get("speaker_id") in under(s,[x for x in lines if x is not s])]   # the louder voice may have won
+        if same: req["left"]=f" {len(same)} have the same speaker as the line they lie over, so check those: "+", ".join(fmt_time(s["start"])[:8] for s in same[:6])+(" and more." if len(same)>6 else ".")+req["left"]
         if not here: self._notify("The added lines are not in the transcript any more: nothing was changed."); return
-        self._notify(f"{here} line(s) added, not ticked Reviewed; {len(got)} have the speaker they sound most like"
+        self._notify(f"{here+req['whole']-len(was)} line(s) added, not ticked Reviewed; {len(got)} have the speaker they sound most like"
                      +(f", {unsure} of them less than 90% sure (Show → “Voice fits nobody well”)" if unsure else "")+f".{req['left']} One Ctrl+Z takes them out.")
 
     def _numbers_finished(self,payload):
@@ -4031,7 +4140,7 @@ class TranscriptEditor(QDialog):
         if self.name_db is None or not rid or not hasattr(self.name_db,"add_session_event"):
             self._notify("Naming a fight needs the session's database (open the transcript from the main window)."); return None
         old=fight.get("event")
-        text,ok=QInputDialog.getText(parent,"Name this fight","Title:",text=(old or {}).get("title") or "")
+        text,ok=QInputDialog.getText(parent,"Name this fight","Title:",text=(old or {}).get("title") or fight.get("suggest") or "")   # v2.143: the suggested name, to keep or change
         text=text.strip()
         if not ok or not text: return None
         if old and any(e["id"]==old["id"] for e in self.name_db.session_events(rid)):   # v2.84.1: deleted meanwhile: a new event
@@ -4074,7 +4183,7 @@ class TranscriptEditor(QDialog):
             if self.logger: self.logger.debug("Missing roles not worked out",exc_info=True)
             return
         self.roles_btn.setVisible(bool(missing))
-        if missing:
+        if missing and not self._out_of_sight():
             said=", ".join(dict.fromkeys(f"{self.mapping_table.item(r,2).text().strip()}: {role}" for r,role in missing.items()))
             self._notify(f"Speaker mapping: {len(missing)} speaker(s) have a player but no role. In your other sessions they are {said}. "
                          "“Fill roles from other sessions” above the speakers (Show speakers) sets them.")
@@ -4117,7 +4226,8 @@ class TranscriptEditor(QDialog):
         from .points_window import PointsDialog
         owner=self.parent()
         busy=lambda: bool(owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running()) or getattr(self,"_range_thread",None) is not None
-        win=PointsDialog(db,self.run["recording_id"],self._points_data,play=self._play_range if self.audio_path else None,go_to_time=self.go_to_time,
+        win=PointsDialog(db,self.run["recording_id"],self._points_data,play=self._play_range if self.audio_path else None,bar=self.play_bar(),
+                         go_to_time=lambda t: (self.come_up(),self.go_to_time(t)),
                          session=str(self.run.get("recording_name") or ""),parent=self,busy=busy,campaign_id=self.campaign_id or "",
                          model_files=self._model_files,logs=(getattr(owner,"config",None) or {}).get("logs_dir"))
         win.lines_to.connect(self._give_lines_to)
@@ -4226,6 +4336,42 @@ class TranscriptEditor(QDialog):
             self.history.addItem(where+" · "+", ".join(parts))
             self._schedule_draft_save(); self._undo_capture()
         return n
+
+    def session_summary(self):
+        """v2.142: the Session summary without its roll finder on screen. The rolls are found as they would be there; going to a roll opens the roll finder."""
+        shown=getattr(self,"_roll_finder",None)
+        if shown is not None and shown.isVisible(): shown._summary(); return
+        win=self._summary_alone()
+        if win is not None: win.showNormal(); win.raise_(); win.activateWindow(); return
+        from .notices import hushed
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with hushed(): finder=self.roll_finder(quiet=True)
+        except Exception as e:
+            if self.logger: self.logger.exception("Session summary could not be opened")
+            self._notify(f"The Session summary could not be opened: {e}"); return
+        finally: QApplication.restoreOverrideCursor()
+        if finder is None: self._notify("No checks or rolls were found in this transcript, so there are no figures yet."); return
+        self._summary_finder=finder
+        def in_finder(do):   # after the double-click is over: opening the roll finder closes this summary
+            QTimer.singleShot(0,self,lambda: self._summary_to_finder(do))
+        finder.in_finder=in_finder; finder._summary()
+        finder._summary_win.finished.connect(lambda *_: self._drop_summary_finder(finder))
+
+    def _summary_alone(self):
+        """The summary that was opened by itself and is still open, or None."""
+        try:
+            win=getattr(getattr(self,"_summary_finder",None),"_summary_win",None)
+            return win if win is not None and win.isVisible() else None
+        except RuntimeError: return None   # closed
+
+    def _drop_summary_finder(self,finder):
+        if getattr(self,"_summary_finder",None) is finder: self._summary_finder=None
+        finder.deleteLater()
+
+    def _summary_to_finder(self,do):
+        self.roll_finder(); finder=getattr(self,"_roll_finder",None)
+        if finder is not None: do(finder)
 
     def roll_finder(self,quiet=False):
         """quiet (v2.111): the window is built and its rows saved, but it is not shown (main_window.work_out_rolls). -> the window, or None."""
@@ -4343,9 +4489,7 @@ class TranscriptEditor(QDialog):
             row=self._row_for_edit_id(edit_id)
             if row<0: return
             self._go_to_row(row,focus=True)
-            # v2.54: Go to line brings the editor to the front (it stayed behind the roll finder)
-            if self.isMinimized(): self.showNormal()
-            self.raise_(); self.activateWindow()
+            self.come_up()   # v2.54: Go to line brings the editor to the front (it stayed behind the roll finder)
         def follow(edit_id):   # v2.84 (#35): the line selected here, with the roll finder still in front
             row=self._row_for_edit_id(edit_id)
             if row<0 or row==self.table.currentRow(): return
@@ -4434,7 +4578,7 @@ class TranscriptEditor(QDialog):
                         work_out=getattr(self.parent(),"work_out_rolls",None),
                         save_progress=lambda pct,done,rows: self._save_roll_progress(run_id,pct,done,rows),
                         campaign_logs=lambda: self.name_db.campaign_roll_logs(self.campaign_id),
-                        for_phone=for_phone,apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,
+                        for_phone=for_phone,apply_texts=apply_texts,play=self._play_range,pause=self._pause_or_resume_clip,go_to=go_to,bar=self.play_bar,
                         row_map=lambda: {self._row_edit_id(r):r for r in range(self.table.rowCount())},
                         follow=follow,speed=speed,play_again=lambda a,b: self._play_range(a,b,again=True),
                         play_on=self._play_on_to,position=lambda: self.player.position()/1000,second_reading=second_reading,   # v2.121
@@ -4454,6 +4598,8 @@ class TranscriptEditor(QDialog):
             if quiet: save_log([]); return None
             self._notify("No checks or rolls were found in this transcript."); return
         first_data.append(d)
+        alone=None if quiet else self._summary_alone()
+        if alone is not None: alone.close()   # v2.142: one window at a time saves the figures
         if quiet and hasattr(self.name_db,"meta_get") and not self.name_db.meta_get(unseen):
             before=self.name_db.roll_log(run_id)
             if before: self.name_db.meta_set(unseen,json.dumps(before,ensure_ascii=False))
@@ -4711,10 +4857,22 @@ class TranscriptEditor(QDialog):
 
     def _times_rows(self):
         from . import line_times as lt
+        from .dedupe import doubled_ids
         try: current=self._read_rows()
         except Exception: return []
         events=self.name_db.transcript_edit_events(self.run["id"]) if hasattr(self.name_db,"transcript_edit_events") else []
-        return lt.rows(current,self._times_found,lt.hand_times(events),self._times_kept())
+        return lt.rows(current,self._times_found,lt.hand_times(events),self._times_kept(),self._times_turns(current),doubled_ids(current))
+
+    def _times_turns(self,current):
+        """Where Identify speakers heard someone talk, with the speakers of these lines; [] when it has not run."""
+        from . import line_times as lt
+        kept=getattr(self,"_times_turns_kept",None)
+        if kept is None:
+            turns=self.name_db.diarization_turns(self.run["id"]) if hasattr(self.name_db,"diarization_turns") else []
+            if not turns and hasattr(self.name_db,"recording_turns"): turns=self.name_db.recording_turns(self.run["recording_id"]) or []
+            turns=lt.as_turns(turns); names=lt.group_names(turns,current)
+            kept=self._times_turns_kept=[(a,b,names.get(who,"")) for a,b,who in turns]
+        return kept
 
     def _times_kept(self):
         try: return set(json.loads(self.name_db.meta_get(f"line_times_kept|{self.run['id']}") or "[]"))
@@ -4726,9 +4884,10 @@ class TranscriptEditor(QDialog):
 
     def _times_window(self):
         from .line_times_window import TidyTimesWindow
+        from .line_times_desk import TimesDesk
         win=getattr(self,"_times_win",None)
         if win is not None: win.refresh(first=True); win.raise_(); return
-        win=TidyTimesWindow(self._times_rows,self._play_exactly,self._times_take,self._times_keep,self._times_by_hand,self._speaker_label,fmt_time,lambda: self.tidy_times(again=True),self)
+        win=TidyTimesWindow(self._times_rows,self._play_exactly,self._times_take,self._times_keep,self._times_by_hand,self._speaker_label,fmt_time,lambda: self.tidy_times(again=True),self,desk=TimesDesk(self))
         win.setAttribute(Qt.WA_DeleteOnClose); win.setModal(False); self._times_win=win
         win.finished.connect(lambda *_: setattr(self,"_times_win",None)); win.show()
 

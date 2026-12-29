@@ -92,6 +92,46 @@ def span_times(kept, gone, option):
     return a, b
 
 
+def merged_text(a, b):
+    """v2.139: the words of two doubled lines as one, to be corrected by you: every word of both, the shared ones once. Where they differ the Reviewed line's
+    words are used, else those of the line with more words."""
+    ta, tb = str(a.get("text") or "").split(), str(b.get("text") or "").split()
+    norm = lambda t: ["".join(_norm_words(w)) for w in t]
+    na, nb = norm(ta), norm(tb)
+    ra, rb = bool(a.get("speaker_confirmed")), bool(b.get("speaker_confirmed"))
+    first = ra if ra != rb else len(na) >= len(nb)
+    m = difflib.SequenceMatcher(None, na, nb, autojunk=False)
+    same = sum(x.size for x in m.get_matching_blocks())
+    if same == len(na) or same == len(nb):   # one has all the words of the other
+        return " ".join(ta if len(na) > len(nb) or len(na) == len(nb) and first else tb)
+    if same < 0.5 * min(len(na), len(nb)):   # not the same words at all: nothing is left out
+        return " ".join(ta + tb if float(a.get("start") or 0) <= float(b.get("start") or 0) else tb + ta)
+    out = []
+    for op, i, j, x, y in m.get_opcodes():
+        out += ta[i:j] if op in ("equal", "delete") or op == "replace" and first else tb[x:y]
+    return " ".join(out)
+
+
+def kept_of(a, b):
+    """The line that stays when two are merged: the Reviewed one, else the one with more words, else the first (its rolls and bookmarks stay with it)."""
+    ra, rb = bool(a.get("speaker_confirmed")), bool(b.get("speaker_confirmed"))
+    if ra != rb:
+        return a if ra else b
+    return a if len(_norm_words(a.get("text"))) >= len(_norm_words(b.get("text"))) else b
+
+
+def doubled_ids(segments):
+    """v2.139: ids of the lines that overlap another and have most of its words: one of them is probably too many. (Review duplicates also lists lines that
+    only overlap a Reviewed one: people talking at once.)"""
+    from .run_import import duplicate_pairs
+    out = set()
+    for i, j, _hint in duplicate_pairs(segments):
+        x, y = set(_norm_words(segments[i].get("text"))), set(_norm_words(segments[j].get("text")))
+        if x and y and len(x & y) >= 0.6 * min(len(x), len(y)):
+            out |= {segments[i].get("_edit_id"), segments[j].get("_edit_id")}
+    return out
+
+
 def plan_times(segments, removals, times):
     """-> (accepted {edit id: (start, end)}, refused [edit id]). A new time is refused when the line would overlap a
     remaining line it did not overlap before."""
@@ -134,7 +174,7 @@ def matches_removed(seg, removed, tolerance=2.0):
                                     for r in removed)
 
 
-__all__ = ["group_pairs", "line_up_by_words", "span_times", "plan_times", "fingerprint", "matches_removed",
+__all__ = ["group_pairs", "line_up_by_words", "span_times", "merged_text", "kept_of", "doubled_ids", "plan_times", "fingerprint", "matches_removed",
            "OWN", "START", "END", "BOTH", "WORDS"]
 
 

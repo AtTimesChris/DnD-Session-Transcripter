@@ -471,12 +471,18 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self.sheets.clicked.connect(self._sheets_note)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject)
         buttons.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self.in_finder = None   # v2.142: set when only its Session summary is on screen (TranscriptEditor.session_summary)
+        self.bar = ctx.bar() if callable(getattr(ctx, "bar", None)) and not self.for_phone else None   # v2.141: play_bar.PlayBar
+        if self.bar is not None:
+            layout.addWidget(self.bar)
         srow = QHBoxLayout(); srow.setSpacing(12); srow.addWidget(self.status, 1); srow.addWidget(self.sheets); srow.addWidget(buttons)
         layout.addLayout(srow)   # v2.83: one line (it was three)
         # v2.136: a small window: shorter buttons, and the progress in words in the bar's tooltip
         from .small_window import SmallWindow
         self._small, self._small_texts = False, [(self.play_on, self.play_on.text(), "▶ Play 30 s"), (pause_btn, pause_btn.text(), "⏯ Pause"), (go, go.text(), "Go to line"),
                                                  (self.next_btn, self.next_btn.text(), "To check ▶ (U)"), (self.unsure_btn, self.unsure_btn.text(), "Unsure ▶ (⇧U)")]
+        if self.bar is not None:
+            self._small_texts.append((self.bar.editor, self.bar.editor.text(), "Editor"))
         self._small_watch = SmallWindow(self, self._set_small)
         self._edits = {}; self._speaker_edits = {}
         self.status.setTextFormat(Qt.RichText); self.status.linkActivated.connect(self._count_clicked)   # v2.84
@@ -3413,7 +3419,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._refit_rows()
 
     def _set_small(self, on):
-        self._small = on; self.progress.setVisible(not on)
+        self._small = on; self.progress.setVisible(not on); self.details_scroll.setMinimumHeight(44 if on else 110)
         for b, long, short in self._small_texts:
             b.setText(short if on else long)
 
@@ -5396,7 +5402,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
         said = conditions_said(self.segments, dm, party)   # v2.84 (N127)
         for f in found:
             f["conditions"] = [c for c in said if f["start"] - 60 <= c["start"] <= f["end"] + 60]
+            if not f["title"]:
+                f["suggest"] = self._fight_title(f, rows)
         return found
+
+    def _fight_title(self, f, rows):
+        """v2.143: a name to suggest for a fight; only shown, and kept when you press Name this fight…"""
+        people = getattr(self, "_enemy_names", None)
+        us = [*self._present_all(), *(w for p in self._present_all() for w in self._said_as(p))]
+        return fight_cast.title(self.segments, rows, f["start"], f["end"], people if isinstance(people, dict) else {}, self._enemy_ways(), us)
 
     def _set_contest(self, fight, on):
         """v2.84: "Not a fight": its attacks and damage leave the combat stats (or come back). The summary opens again."""
@@ -5416,6 +5430,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
     def _show_only(self, keys, label, hint=": set Target / by on them here"):
         """v2.60: show only these rows (double-click a Damage dealt / taken line in the summary's Combat table), as a
         choice in the Show list: choose All rows to see everything again."""
+        if self.in_finder:
+            self.in_finder(lambda d: d._show_only(keys, label, hint)); return
         self._only_keys = set(keys)
         i = self.show_filter.findData("only")
         text = (f"From the summary: {label} ({len(self._only_keys)})" if hint else f"Only {label} ({len(self._only_keys)})")
@@ -5434,6 +5450,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         """v2.50: go to the row (and the editor line) at this time in this session."""
         if session:
             return False
+        if self.in_finder:
+            self.in_finder(lambda d: d._show_time(start)); return True
         rows = [x for x in self.all_rows if abs(x["start"] - start) < 0.6]
         if not rows or not self.ctx.go_to:
             return False
@@ -5441,6 +5459,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if rows[0] in self.shown:
             self.table.setCurrentCell(self.shown.index(rows[0]), C_TIME)
         return True
+
+    def _show_time(self, start):
+        """v2.142: the row at this time, here, without the editor."""
+        near = [n for n, x in enumerate(self.shown) if abs(x["start"] - start) < 0.6]
+        if not near:   # folded under another row, or left out by Show
+            near = [min(range(len(self.shown)), key=lambda n: abs(self.shown[n]["start"] - start))] if self.shown else []
+        if near:
+            self.table.setCurrentCell(near[0], C_TIME)
 
     def _dm_label(self):
         """v2.50.1: "<name> (DM)" for the DM row when one DM name is known."""
@@ -6329,7 +6355,7 @@ class SessionSummaryDialog(QDialog):
         tbl.verticalHeader().setVisible(False); tbl.setWordWrap(False)
         hh = tbl.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents); hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        tbl.setToolTip("Rolls no more than 5 minutes apart, or up to where the DM said the fight was over. A number with ? is a "
+        tbl.setToolTip("A fight goes on over a quiet spell of up to 10 minutes, until initiative is rolled again or the DM says it is over. A name or number with ? is a "
                        "suggestion not chosen yet in the roll finder." + (" Double-click a fight to go to its start in the editor." if self.go else ""))
         self.fight_table, self.fight_page = tbl, QTextBrowser()
         self.fight_name, self.fight_contest = QPushButton("Name this fight…"), QPushButton()

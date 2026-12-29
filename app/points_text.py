@@ -8,7 +8,7 @@ Nothing read back is trusted: a time outside the session, an unknown kind or a p
 right or marked, and every point arrives as a suggestion to keep, change or dismiss (session_points)."""
 import re
 
-KINDS = (("Fight", "⚔"), ("Down", "☠"), ("Did", "✋"), ("Roll", "🎲"), ("Place", "🧭"), ("Met", "👤"), ("Learned", "💡"),
+KINDS = (("Fight", "⚔"), ("Down", "☠"), ("Did", "✋"), ("Said", "💬"), ("Roll", "🎲"), ("Place", "🧭"), ("Met", "👤"), ("Learned", "💡"),
          ("Plan", "📌"), ("Item", "🎒"), ("Magic", "✨"), ("Rest", "🌙"), ("Other", "•"))
 ICON = dict(KINDS)
 KIND_NAMES = tuple(k for k, _i in KINDS)
@@ -16,7 +16,7 @@ KIND_NAMES = tuple(k for k, _i in KINDS)
 _ALIAS = {"combat": "Fight", "battle": "Fight", "kill": "Down", "killed": "Down", "death": "Down", "died": "Down", "action": "Did", "event": "Other",
           "travel": "Place", "location": "Place", "arrived": "Place", "npc": "Met", "character": "Met", "info": "Learned", "lore": "Learned",
           "information": "Learned", "reveal": "Learned", "decision": "Plan", "quest": "Plan", "goal": "Plan", "loot": "Item", "spell": "Magic",
-          "check": "Roll", "time": "Rest", "dialogue": "Learned", "talk": "Learned"}
+          "check": "Roll", "time": "Rest", "dialogue": "Said", "talk": "Said", "quote": "Said", "promise": "Said", "threat": "Said", "lie": "Said", "game": "Did"}
 _TIME = r"(\d{1,2}:\d{2}:\d{2}|\d{1,3}:\d{2})"
 _LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*\[?" + _TIME + r"\]?(?:\s*[-–]\s*\[?" + _TIME + r"\]?)?\s*\|\s*(.+)$")
 
@@ -77,7 +77,8 @@ def instructions(people=(), names=(), per_hour=20, knowledge=""):
         "Write one line per point, in the order things happened, exactly in this form (four parts with | between them):",
         "H:MM:SS | KIND | WHO | TEXT",
         "- H:MM:SS: the time in the transcript where it happens.",
-        "- KIND: one of " + ", ".join(KIND_NAMES) + ".",
+        "- KIND: one of " + ", ".join(KIND_NAMES) + ". Said is for words that matter in themselves (a promise, a threat, a lie, a line to remember); "
+        "a fact the party finds out is Learned, also when somebody tells it.",
         "- WHO: the character who did it (an NPC may be named; the DM speaks for every NPC and creature). "
         "Use Party when all of them did it together.",
         "- TEXT: one plain sentence in the present tense, at most 25 words, that starts with who did it and says the result.",

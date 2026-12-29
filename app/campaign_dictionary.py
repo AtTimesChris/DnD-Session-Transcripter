@@ -12,7 +12,7 @@ from .ddb_import import fetch_public_character
 # context-aware mishearing resolution is reserved for Phase 3.
 SUGGESTED_ALIASES = {}
 AMBIGUOUS = {"Hither","Yon","Order Up","Red","Juniper","Star","Ernest","Iris","Tasha"}
-CATEGORIES = ["Character","NPC","Location","Item","Spell","Monster / Creature","Faction / Organisation","Deity","Region / Plane","Quest","Event","Other"]
+CATEGORIES = ["Character","NPC","Location","Item","Spell","Monster / Creature","Group","Faction / Organisation","Deity","Region / Plane","Quest","Event","Game","Other"]
 WHISPER_HELP = ("Use in Whisper: when ticked and Campaign context is on, this spelling and its “also known as” names (never the "
                 "mistranscriptions) are given to Whisper before transcribing, as a vocabulary hint, so names like “Vaelith” are spelled "
                 "correctly. Untick names that are also ordinary words (Red, Star, Order Up): hinting them can make Whisper insert them "
@@ -134,7 +134,7 @@ class CampaignDictionaryDialog(QDialog):
         from .activity_log import result as log_result
         from .notices import notify
         from .points_window import NewNamesDialog
-        from .session_points import new_names
+        from .session_points import fuller_names, name_plan, new_names
         points=[p for r in self.db.recordings(self.campaign_id) for p in self.db.session_points(r["id"]) if p["state"]=="kept"]
         if not points:
             notify("No points are kept yet (editor: 📜 What happened).",self); return
@@ -143,15 +143,31 @@ class CampaignDictionaryDialog(QDialog):
         found=new_names(points,have,[*pc,*[c for c in pc.values() if c]])
         if not found:
             notify("No names in the kept points that are not in the list.",self); return
-        dlg=NewNamesDialog(found,self)
+        names=sorted({self._text(r,C_NAME) for r in range(self.table.rowCount()) if self._text(r,C_CAT) not in ("Spell","Feat")}-{""},key=str.casefold)
+        texts=self.db.campaign_texts(self.campaign_id)
+        dlg=NewNamesDialog(found,self,names,{f[0]:fuller_names(f[0],texts,5) for f in found})
         if dlg.exec()!=QDialog.Accepted: return
         known={self._text(r,C_NAME).casefold() for r in range(self.table.rowCount())}; added=0
-        for name,cat in dlg.chosen():
+        add,link=name_plan(dlg.chosen(),names)
+        for name,cat in add:
             if name.casefold() not in known:
                 known.add(name.casefold()); self._append(name,category=cat,source="What happened"); added+=1
-        log_result("Names from What happened",f"{len(found)} found",f"{added} added")
+        linked=sum(self._link_name(target,name,wrong) for name,target,wrong in link)   # v2.142
+        log_result("Names from What happened",f"{len(found)} found",f"{added} added",f"{linked} linked")
         if added: self.table.scrollToBottom()
-        notify(f"{added} name(s) added at the end of the list. Press Save to keep them." if added else "Nothing was added.",self)
+        said=[f"{added} name(s) added at the end of the list"]*bool(added)+[f"{linked} linked to a name in it"]*bool(linked)
+        notify(", ".join(said)+". Press Save to keep them." if said else "Nothing was added.",self)
+
+    def _link_name(self,target,name,misspelt):
+        """One more "also known as" (or misspelling) in the row of target, as database.link_campaign_name. -> whether it was added."""
+        split=lambda t: [a.strip() for a in t.split(",") if a.strip()]
+        rows=range(self.table.rowCount()); want=target.casefold()
+        r=next((r for r in rows if self._text(r,C_NAME).casefold()==want),None)
+        if r is None: r=next((r for r in rows if want in {a.casefold() for a in split(self._text(r,C_AKA))}),None)
+        if r is None: return False
+        if name.casefold() in {a.casefold() for a in (self._text(r,C_NAME),*split(self._text(r,C_AKA)),*split(self._text(r,C_MIS)))}: return False
+        c=C_MIS if misspelt else C_AKA
+        self.table.item(r,c).setText(", ".join([*split(self._text(r,c)),name])); return True
 
     # ---- sorting (on demand, by clicking a column title) ----
     def _row_values(self,r):

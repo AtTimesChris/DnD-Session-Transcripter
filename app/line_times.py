@@ -17,6 +17,7 @@ CLEAR_P, CLEAR_MOVE = 0.5, 3.0       # "clear": Whisper hears the words well and
 FAR = 6.0                            # further than this the words were found somewhere else
 WINDOW, WORDS = 27.0, 110            # one listen: Whisper hears 30 s at a time
 FRAME = 0.02
+UNWRITTEN = 0.4                      # seconds of speech without a line that count as words missing
 BULK = 60                            # more time changes than this in one save were not made by hand
 
 
@@ -126,11 +127,90 @@ def _off(new, old, limits):
     return FAR >= abs(new - old) >= limits[0 if new > old else 1]
 
 
-def rows(segments, found, hand=((), ()), kept=()):
-    """[{"id", "start", "end" (as they are), "new_start", "new_end", "moved" ("start" / "end" / "both"), "clear", "reviewed", "over", "p", "text"}] in time order.
-    Only the edge that is wrong moves. kept: "start|end" in milliseconds, of lines you left as they are."""
+def gaps(turns, lines, a, b, least=0.0):
+    """[(from, to, voice group)] between a and b where someone talks (turns: Identify speakers) and none of lines [(from, to)] is there."""
     out = []
-    for s in sorted(segments, key=timed):
+    for x, y, who in turns:
+        x, y = max(x, a), min(y, b)
+        if y <= x:
+            continue
+        free = [(x, y)]
+        for p, q in lines:
+            if p < y and q > x:
+                free = [z for m, n in free for z in ((m, min(n, p)), (max(m, q), n)) if z[1] - z[0] > 0.05]
+        out += [(m, n, who) for m, n in free]
+    joined = []
+    for m, n, who in sorted(out):
+        if joined and m - joined[-1][1] <= 0.1:
+            joined[-1][1] = max(joined[-1][1], n)
+        else:
+            joined.append([m, n, who])
+    return [tuple(x) for x in joined if x[1] - x[0] >= least]
+
+
+def as_turns(turns):
+    from .missed_speech import _turn
+    return sorted(_turn(t) for t in turns or ())
+
+
+def group_names(turns, segments):
+    """{voice group: speaker of the lines it mostly lies under}: Identify speakers' groups and the speakers of the lines can have other numbers. Left out: under half."""
+    lines = sorted(((*timed(s), str(s.get("speaker_id") or "")) for s in segments if str(s.get("text") or "").strip()), key=lambda x: x[0])
+    starts, share = [x[0] for x in lines], {}
+    for x, y, who in turns:
+        for p, q, sid in lines[max(0, bisect_right(starts, x) - 6):bisect_right(starts, y)]:
+            both = min(y, q) - max(x, p)
+            if both > 0:
+                here = share.setdefault(who, {}); here[sid] = here.get(sid, 0) + both
+    best = {who: max(here, key=here.get) for who, here in share.items()}
+    return {who: sid for who, sid in best.items() if sid and share[who][sid] >= 0.5 * sum(share[who].values())}
+
+
+def _unwritten(turns, others, a, b, na, nb):
+    """v2.138: speech that a shorter line would cut off and no other line has: words are missing in its text (a pause made Whisper write only a part).
+    -> (it is so, start, end): the line then keeps its times, or runs on to where the voice that is cut in two really starts or stops."""
+    cut = lambda x, y: sum(n - m for m, n, _w in gaps(turns, others, x, y))
+    head, tail = na > a and cut(a, na) >= UNWRITTEN, nb < b and cut(nb, b) >= UNWRITTEN
+    if head:
+        first = min((x for x, y, _w in turns if x < a + 0.1 and y > a), default=a)
+        na = max(min(a, first), a - 1.5, *(q for p, q in others if q <= a + 0.05)) if a - first >= 0.3 else a
+        na = min(a, na)
+    if tail:
+        last = b
+        for x, y, _w in turns:   # one voice after the other without a pause
+            if x <= last + 0.15 and y > last and y - b <= 1.5:
+                last = y
+        nb = max(b, min([last, *(p for p, q in others if p >= b - 0.05)])) if last - b >= 0.3 else b
+    return head or tail, round(na, 3), round(nb, 3)
+
+
+def around(segments, turns, row, pad=5.0):
+    """What is said just before, during and after a listed line: [{"start", "end", "speaker_id", "text", "id", "me"}] in time order. id None: someone talks and
+    no line has it."""
+    a, b = min(row["start"], row["new_start"]) - pad, max(row["end"], row["new_end"]) + pad
+    near = [s for s in segments if timed(s)[1] > a and timed(s)[0] < b and (str(s.get("text") or "").strip() or s.get("_edit_id") == row["id"])]
+    out = [{"start": timed(s)[0], "end": timed(s)[1], "speaker_id": s.get("speaker_id") or "", "text": " ".join(str(s.get("text") or "").split()), "id": s["_edit_id"],
+            "me": s["_edit_id"] == row["id"]} for s in near]
+    # a line with words missing has only the part where its words were heard
+    lines = [row["heard"] if row["missing"] and x["me"] else (x["start"], x["end"]) for x in out]
+    out += [{"start": round(m, 2), "end": round(n, 2), "speaker_id": who, "text": "", "id": None, "me": False} for m, n, who in gaps(turns, lines, max(0.0, a), b, UNWRITTEN)]
+    return sorted(out, key=lambda x: (x["start"], x["end"]))
+
+
+def _into(turns, others, speaker, a, b, na, nb):
+    """v2.140: whether the time a line gains (na before a, nb after b) lies on another line, or on speech of somebody else that no line has."""
+    for x, y in ((na, a), (b, nb)):
+        if y > x and (any(min(y, q) - max(x, p) > 0.1 for p, q in others) or any(w != speaker for _m, _n, w in gaps(turns, others, x, y, 0.3))):
+            return True
+    return False
+
+
+def rows(segments, found, hand=((), ()), kept=(), turns=(), doubled=()):
+    """[{"id", "start", "end" (as they are), "new_start", "new_end", "moved" ("start" / "end" / "both"), "clear", "reviewed", "over", "p", "text", "missing", "short", "heard"}] in time order.
+    Only the edge that is wrong moves. turns: as_turns of Identify speakers; missing: a shorter line would cut off speech that is written nowhere, so it is not made shorter
+    (short: the times it would have had). doubled: ids of lines that repeat another (dedupe.doubled_ids): "double", and no new times. kept: "start|end" in milliseconds, of lines you left as they are."""
+    out = []; lines = sorted(segments, key=timed)
+    for s in lines:
         f = found.get(s.get("_edit_id"))
         a, b = timed(s)
         if not f or tuple(f["was"]) != (a, b) or key(a, b) in kept:
@@ -140,10 +220,21 @@ def rows(segments, found, hand=((), ()), kept=()):
         nb = f["end"] if _off(f["end"], b, END_WORDS if own else END_MOVE) and round(b * 1000) not in hand[1] else b
         if (na, nb) == (a, b) or nb < na + 0.1:
             continue
+        shorter = na > a or nb < b; missing = False; short = (na, nb)
+        if shorter and turns:
+            others = [timed(x) for x in lines if x is not s and timed(x)[1] > a - 2 and timed(x)[0] < b + 2 and str(x.get("text") or "").strip()]
+            missing, na, nb = _unwritten([t for t in turns if t[1] > a - 2 and t[0] < b + 2], others, a, b, na, nb)
+            if not missing:
+                na, nb = short
+        near = [timed(x) for x in lines if x is not s and timed(x)[1] > na - 1 and timed(x)[0] < nb + 1 and str(x.get("text") or "").strip()]
+        into = _into([t for t in turns if t[1] > na - 1 and t[0] < nb + 1], near, s.get("speaker_id") or "", a, b, na, nb)
+        double = s["_edit_id"] in doubled
+        if double:   # v2.139: one of the two lines is too many: that comes first
+            missing, short, (na, nb), into = False, (na, nb), (a, b), False
         done = bool(s.get("speaker_confirmed"))
         out.append({"id": s["_edit_id"], "start": a, "end": b, "new_start": na, "new_end": nb, "text": s.get("text") or "", "speaker_id": s.get("speaker_id") or "", "reviewed": done,
-                    "moved": "both" if na != a and nb != b else "start" if na != a else "end", "over": f["over"], "p": f["p"],
-                    "clear": not done and not f["over"] and f["p"] >= CLEAR_P and max(abs(na - a), abs(nb - b)) <= CLEAR_MOVE})
+                    "moved": "both" if na != a and nb != b else "start" if na != a else "end" if nb != b else "", "missing": missing, "double": double, "into": into, "short": short, "heard": (f["start"], f["end"]), "over": f["over"], "p": f["p"],
+                    "clear": not done and not f["over"] and not missing and not double and not into and (bool(turns) or not shorter) and f["p"] >= CLEAR_P and max(abs(na - a), abs(nb - b)) <= CLEAR_MOVE})
     return out
 
 

@@ -196,12 +196,12 @@ def fight_details(rows, segments=(), dm=(), who=None, max_hp=None, party=(), eve
     talk = [float(s.get("start") or 0) for s in segments or () if _CONTEST.search(str(s.get("text") or ""))]
     saves = death_saves(rows)
     out = []
-    for f in fights(rows, ends=ends):
+    for f in fights(rows, ends=ends, apart=[(x, y) for x, y, _k in contests]):
         a = f["start"]
         b = f["end"] = next((t for t in ends if 0 <= t - f["end"] <= 300), f["end"])   # said to be over a little later
         f["minutes"] = round((b - a) / 60.0, 1)
         inside = [r for r in rows if a <= float(r["start"]) <= b]
-        event = next((e for e in events or () if _same_stretch(float(e["start"]), float(e["end"]), a, b)), None)
+        event = next((e for e in events or () if any(_same_stretch(float(e["start"]), float(e["end"]), x, y) for x, y in [(a, b), *f["parts"]])), None)   # v2.143: a title given to a part of it stays
         mark = next((k for x, y, k in contests if x < b and y > a), "")
         f = dict(f, event=event, title=(event or {}).get("title") or "", contest=mark,
                  maybe_contest=not mark and not f["attacks"] and any(a - 300 <= t <= b for t in talk)
@@ -259,7 +259,8 @@ def _falls(inside, saves, rows, a, b):
 
 # ---- text ----------------------------------------------------------------------------------------------------------
 def heading(f, i):
-    return f["title"] or f"Fight {i}"
+    """Your title, else "Fight 1: Grik Tallow and the snipers?" (v2.143: suggested), else "Fight 1"."""
+    return f["title"] or f"Fight {i}" + (f": {f['suggest']}?" if f.get("suggest") else "")
 
 
 def details_html(f, i, clock):
@@ -268,6 +269,8 @@ def details_html(f, i, clock):
     at = lambda t: clock(t)
     unsure = " <i>(suggested, not chosen yet)</i>"
     out = [f"<h3>{e(heading(f, i))}</h3>"]
+    if not f["title"] and f.get("suggest"):
+        out.append("<p><i>The name is a suggestion, from who was attacked and named in it. Name this fight… keeps it or changes it.</i></p>")
     if f["contest"]:
         out.append("<p>Marked as a contest or game: its attacks and damage are not in the combat stats.</p>")
     elif f["maybe_contest"]:

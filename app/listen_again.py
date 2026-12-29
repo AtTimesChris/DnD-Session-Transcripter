@@ -73,8 +73,14 @@ def compare(versions, segments, start, end, turns=()):
     def add(h):
         near = [s for s in lines if float(s["start"]) < h["end"] + 2 and float(s["end"]) > h["start"] - 2]
         had = [x for x in new if ms._over(h, x) > -0.5]
-        if _share(h["text"], near) < (0.4 if h.get("rough") else 0.6) and not any(_share(h["text"], [x]) >= 0.5 for x in had) and not looks_repetitive(h["text"]) and not ms.is_little(h["text"]):
-            new.append(dict(h, group=voice_at(turns, h["start"], h["end"])))
+        if _share(h["text"], near) >= (0.4 if h.get("rough") else 0.6) or any(_share(h["text"], [x]) >= 0.5 for x in had) or looks_repetitive(h["text"]) or ms.is_little(h["text"]):
+            return
+        part = [x for x in had if _share(x["text"], [h]) >= 0.5]   # v2.140: the other way round too: one answer for one piece of speech
+        if part and len(ms._words(h["text"])) <= 2 * sum(len(ms._words(x["text"])) for x in part):
+            return
+        for x in part:   # it says much more than what was heard before
+            new.remove(x)
+        new.append(dict(h, group=voice_at(turns, h["start"], h["end"])))
     for v in versions:
         words = [w for s in v.get("segments") or [] for w in s.get("words") or [] if ms._words(w.get("word"))]
         if v.get("copy_only") or not words:

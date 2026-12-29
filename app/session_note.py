@@ -265,7 +265,7 @@ def with_moments(cards, points, most=6):
     """v2.83: under each character's card what they did, from the kept points (the most telling kinds first, shown in time
     order). cards: character_cards() text."""
     first = lambda name: str(name or "").casefold().split(" ")[0]
-    rank = {"Down": 0, "Met": 1, "Item": 1, "Learned": 1, "Plan": 2, "Magic": 2, "Did": 2, "Fight": 3, "Roll": 4}
+    rank = {"Down": 0, "Met": 1, "Item": 1, "Learned": 1, "Said": 1, "Plan": 2, "Magic": 2, "Did": 2, "Fight": 3, "Roll": 4}
     did = {}
     for p in points or ():
         if p["state"] == "kept" and p["who"] and p["who"] not in ("Party", "DM") and "," not in p["who"]:

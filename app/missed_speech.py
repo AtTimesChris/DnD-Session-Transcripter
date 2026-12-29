@@ -105,7 +105,19 @@ def repeats(h, segments):
     from .crosstalk import plain
     beside = [s for s in segments if _over(h, s) > 0]
     mine = plain(h.get("text")) if beside else []
-    return bool(mine) and any(_inside(mine, plain(s.get("text"))) for s in beside)
+    return bool(mine) and any(_inside(x, plain(s.get("text"))) for s in beside for x in (mine, _once(mine)))
+
+
+def _once(words):
+    """v2.139: "we'll go with we'll go with" -> "we'll go with": the same words written two or more times over."""
+    n = len(words)
+    return next((words[:k] for k in range(2, n // 2 + 1) if n % k == 0 and words == words[:k] * (n // k)), words)
+
+
+def _beside(h, segments):
+    """The words of a line that lies over at least half of this stretch, or "": the same moment may be written there in other words."""
+    long = float(h["end"]) - float(h["start"])
+    return next((str(s.get("text") or "") for s in segments if long > 0 and _over(h, s) >= 0.5 * long and str(s.get("text") or "").strip()), "")
 
 
 def _trimmed(h, segments):
@@ -150,7 +162,8 @@ def without_repeats(heard, segments):
         near = lines[bisect_left(starts, float(h["start"]) - 120):bisect_left(starts, float(h["end"]))]   # no line is that long
         h = None if repeats(h, near) else _trimmed(h, near)
         if h is not None and not repeats(h, out):
-            out.append(h)
+            there = "" if h.get("over") else _beside(h, near)
+            out.append(dict(h, beside=there) if there else h)
     return sorted(out, key=lambda h: h["start"])
 
 
@@ -164,15 +177,43 @@ def still_missing(heard, segments):
     open_spans = spans([(h["start"], h["end"], "") for h in heard], segments, least=0.0)
     def written(h):   # v2.83: a second voice always has a line beside it: it is done when its words are there
         return any(_inside(_words(h["text"]), _words(s.get("text"))) for s in segments if float(s.get("start") or 0) < h["end"] + 2 and float(s.get("end") or 0) > h["start"] - 2)
-    return without_repeats([h for h in heard if (not written(h) if h.get("over") else False)
+    return without_repeats([h for h in heard if (not written(h) if h.get("over") or h.get("pair") else False)
                             or any(a <= h["start"] + 0.01 and h["end"] - 0.01 <= b for a, b, _w in open_spans)], segments)
+
+
+def speaker_of(h):
+    """v2.140: who says it: the one you chose, else the likeliest by voice, else the voice group it was heard in."""
+    return h.get("who") or (h.get("voice") or ("",))[0] or h.get("group") or ""
+
+
+def under(h, segments):
+    """v2.140: the speakers of the lines that lie over at least half of this one: somebody else than they, when two people talk at once."""
+    long = float(h["end"]) - float(h["start"])
+    return sorted({s.get("speaker_id") for s in segments if long > 0 and s.get("speaker_id") and str(s.get("text") or "").strip() and _over(h, s) >= 0.5 * long})
+
+
+def halves(text):
+    """Where two people's words are cut first, to be put right by hand: at the sentence end nearest the middle, else in the middle."""
+    words = str(text or "").split()
+    ends = [n + 1 for n, w in enumerate(words[:-1]) if w[-1] in ".?!…"]
+    at = min(ends, key=lambda n: abs(n - len(words) / 2), default=(len(words) + 1) // 2)
+    return " ".join(words[:at]), " ".join(words[at:])
+
+
+def split_parts(h, parts, together=False):
+    """v2.140: one stretch as the lines of more people. parts: [(words, speaker id or "")]; "" keeps the guess there was. together: they talk at the same time,
+    so each has all of it; else it is cut where the words of the next one start (markup_split, as for a line in the editor)."""
+    from .markup_split import split_by_parts
+    base = {k: v for k, v in h.items() if k != "beside"}
+    lines = [dict(base, text=t, words=[]) for t, _w in parts] if together else split_by_parts(base, [t for t, _w in parts])
+    return [dict(x, text=" ".join(t.split()), who=who or x.get("who") or "", little=False, pair=True) for x, (t, who) in zip(lines, parts)]
 
 
 def new_lines(chosen, speakers):
     """The ticked lines as transcript lines, not Reviewed. speakers: the ids of this transcript; a voice group that is not
     one of them gives no speaker."""
     import uuid
-    return [{"_edit_id": str(uuid.uuid4()), "start": h["start"], "end": h["end"], "speaker_id": h["group"] if h["group"] in speakers else "",
+    return [{"_edit_id": str(uuid.uuid4()), "start": h["start"], "end": h["end"], "speaker_id": speaker_of(h) if speaker_of(h) in speakers else "",
              "text": h["text"], "words": h.get("words") or [], "speaker_confirmed": False, "confirmed_voice_sample": False} for h in chosen]
 
 

@@ -150,6 +150,11 @@ class PhoneDesk(QObject):
         if d is self._finder:
             self._choices = d.ctx.overrides()
 
+    def hand_over(self, run):
+        """v2.141: you take this session up on the PC: whether the phone had opened it. It no longer closes it."""
+        mine = run in self._opened or run in self._leaving
+        self._opened.discard(run); self._leaving.discard(run); return mine
+
     def _drop_finder(self):
         from shiboken6 import isValid
         d, self._finder = self._finder, None
@@ -897,7 +902,8 @@ class PhoneDesk(QObject):
     @staticmethod
     def _heard(ed, h):
         from .transcript_editor import fmt_time
-        who = h.get("group") or ""
+        from .missed_speech import speaker_of
+        who = speaker_of(h)
         return {"time": fmt_time(h["start"])[:8], "a": float(h["start"]), "b": float(h["end"]), "text": h["text"], "speaker": who if who in ed._speaker_ids() else "", "who": ed._who(who) if who in ed._speaker_ids() else "", "over": bool(h.get("over")), "little": bool(h.get("little")), "rough": bool(h.get("rough"))}
 
     def do_missed(self, run):

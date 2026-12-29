@@ -469,7 +469,7 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
     editor); a row re-transcribed (tried) counts as checked. checked_entries() and gap_counts() give them back."""
 
     def __init__(self, compute, fmt_time, play=None, pause=None, tried=(), audio_checked=True, loose=False, parent=None,
-                 checked=()):
+                 checked=(), bar=None, session=""):
         super().__init__(parent)
         from PySide6.QtGui import QKeySequence, QShortcut
         self.compute, self.fmt_time, self.play = compute, fmt_time, play
@@ -482,7 +482,7 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
             except (TypeError, ValueError, IndexError):
                 continue
         self.chosen, self.ranges, self.ticked = None, [], set()
-        self.setWindowTitle("Suggested ranges to re-transcribe")
+        self.setWindowTitle("Suggested ranges to re-transcribe" + (f": {session}" if session else ""))
         from .window_state import fit_screen; fit_screen(self, 1180, 640)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
@@ -536,6 +536,9 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
         self.status = QLabel()
         for w in (play, pause_btn, tick_all, untick, self.status):
             controls.addWidget(w)
+        self.bar = bar   # v2.141: play_bar.PlayBar
+        if bar is not None:
+            layout.addWidget(bar)
         controls.addStretch(); layout.addLayout(controls)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         self.go = buttons.addButton("Re-transcribe selected…", QDialogButtonBox.AcceptRole)

@@ -51,48 +51,89 @@ def by_weapon(rows):
     return sorted(res, key=lambda x: (-x[2], x[0].casefold(), x[1].casefold()))
 
 
-def fights(rows, gap=300.0, ends=()):
+def fights(rows, gap=300.0, ends=(), apart=()):
     """[{start, end, minutes, attacks, hits, damage_dealt, damage_taken, downs, session}] for each fight: rolls of the
     fight kinds no more than `gap` seconds apart (5 minutes: 2 minutes split one combat into several on Session 6).
     v2.84: initiative is asked or at least three numbers are said in it (one blow or a joke is no fight), and it stops where the DM said
-    the fight was over (ends: those times)."""
+    the fight was over (ends: those times).
+    v2.143: a quiet spell no longer cuts a fight in two (see _whole). apart: (start, end) of stretches you marked, which stay fights of their own.
+    parts: the stretches a fight was put together from."""
     out = []
     by_session = {}
     for r in _rows(rows):   # a campaign summary has several sessions: their times overlap, so each is apart
         by_session.setdefault(str(r.get("session") or ""), []).append(r)
     party = _party(rows)
     for session, rr in sorted(by_session.items()):
-        for f in _fights_in(rr, gap, party, ends):
+        for f in _fights_in(rr, gap, party, ends, apart):
             out.append(dict(f, session=session))
     return out
 
 
-def _fights_in(rr, gap, party=frozenset(), ends=()):
+QUIET_SPELL = 600.0     # one long turn, or a talk about a rule: What happened has counted this as one fight since v2.84
+NEW_ORDER = 180.0       # initiative numbers of two people within this time of a stretch's start: a new fight
+
+
+def _whole(spans, good, rr, gap, cuts):
+    """v2.143: [(start, end, [parts])]: each fight with what still belongs to it. Damage said with a number carries a fight on when it follows within
+    `gap`, also where its roll is not known as an attack. A next stretch of fighting belongs to it within QUIET_SPELL
+    unless initiative is rolled for it. Never past a time in cuts (over, or a stretch you marked)."""
+    named = [(float(r["start"]), str(_who(r)).casefold()) for r in rr if r.get("check_kind") == "initiative" and r.get("total") is not None]
+    order = lambda a, b: len({w for t, w in named if a <= t <= b}) >= 2
+    hurt = sorted(float(r["start"]) for r in rr if r.get("kind") in ("damage", "dm_damage", "taken") and (r.get("damage") or r.get("amount") or 0) > 0)
+    out, used = [], set()
+    for i, (a, b) in enumerate(spans):
+        if i in used or not good[i]:
+            continue
+        end, parts = b, [(a, b)]
+        following = [(t, None) for t in hurt if t > b] + [(x, j) for j, (x, _y) in enumerate(spans) if x >= b]
+        for t, j in sorted(following, key=lambda x: (x[0], x[1] is None)):
+            if t <= end:
+                continue
+            if t - end > (QUIET_SPELL if j is not None else gap) or any(end - 5 <= c <= t for c in cuts):
+                break
+            if j is None:
+                end = t + 5
+                continue
+            x, y = spans[j]
+            if order(x, x + NEW_ORDER):
+                break
+            used.add(j); end = y
+            if good[j]:
+                parts.append((x, y))
+        out.append((a, end, parts))
+    return out
+
+
+def _fights_in(rr, gap, party=frozenset(), ends=(), apart=()):
     ours = lambda name: not party or str(name or "").casefold() in party
     out = []
     times = [float(r["start"]) for r in rr if r.get("check_kind") in FIGHT_KINDS or r.get("kind") in ("taken", "dm_attack", "dm_damage")]
     spans = []
     for a, b in fight_spans(times, gap=gap):
-        for t in sorted(ends or ()):
+        for t in sorted([*(ends or ()), *(x for s in apart or () for x in s)]):
             if a < t < b - 5:
                 spans.append((a, t)); a = t + 0.01
         spans.append((a, b))
-    for a, b in spans:
+
+    def is_fight(a, b):
+        inside = [r for r in rr if a <= float(r.get("start") or 0) <= b]
+        if not any(r.get("role") != "DM" and r.get("kind") == "roll" and r.get("check_kind") in ("attack", "spell_attack") or r.get("kind") == "dm_attack" for r in inside):
+            return False   # an initiative or a damage figure on its own is not a fight
+        # v2.84: nor is one blow, or words without numbers
+        return any(r.get("check_kind") == "initiative" for r in inside) or len({r["start"] for r in inside if (r.get("check_kind") in FIGHT_KINDS or r.get("kind") in ("taken", "dm_attack", "dm_damage"))
+            and any(r.get(k) is not None for k in ("total", "damage", "amount", "nat"))}) >= 3
+    cuts = sorted([*(ends or ()), *(x for s in apart or () for x in s)])
+    for a, b, parts in _whole(spans, [is_fight(a, b) for a, b in spans], rr, gap, cuts):
         inside = [r for r in rr if a <= float(r.get("start") or 0) <= b]
         players = [r for r in inside if r.get("role") != "DM" and r.get("kind") in ("roll", "damage")]
         attacks = [r for r in players if r.get("kind") == "roll" and r.get("check_kind") in ("attack", "spell_attack")]
-        if not attacks and not any(r.get("kind") == "dm_attack" for r in inside):
-            continue   # an initiative or a damage figure on its own is not a fight
-        if not any(r.get("check_kind") == "initiative" for r in inside) and len({r["start"] for r in inside if (r.get("check_kind") in FIGHT_KINDS or r.get("kind") in ("taken", "dm_attack", "dm_damage"))
-                and any(r.get(k) is not None for k in ("total", "damage", "amount", "nat"))}) < 3:
-            continue   # v2.84: one blow, or words without numbers
         dealt = sum(int(r["damage"]) for r in players if r.get("kind") == "damage" and r.get("damage") is not None)
         taken = sum(int(r.get("amount") or 0) for r in inside if r.get("kind") == "taken" and not r.get("twice") and ours(r.get("target"))) + \
             sum(int(r["damage"]) for r in inside if r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice") and not r.get("no_one") and ours(_who(r)))
         downs = sum(1 for r in inside if r.get("effect") in ("down", "died"))
         out.append({"start": a, "end": b, "minutes": round((b - a) / 60.0, 1), "attacks": len(attacks),
                     "hits": sum(1 for r in attacks if r.get("outcome") == "pass"), "damage_dealt": dealt,
-                    "damage_taken": taken, "downs": downs})
+                    "damage_taken": taken, "downs": downs, "parts": parts})
     return out
 
 

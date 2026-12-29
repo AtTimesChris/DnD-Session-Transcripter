@@ -5,9 +5,9 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QTableWidget, QTableWidgetItem,
                                QHeaderView, QAbstractItemView, QPushButton, QDialogButtonBox, QWidget, QListWidget,
-                               QListWidgetItem, QCheckBox, QSplitter)
+                               QListWidgetItem, QCheckBox, QLineEdit, QSplitter, QStyledItemDelegate)
 
-KEEP, REMOVE_A, REMOVE_B = "keep", "a", "b"
+KEEP, REMOVE_A, REMOVE_B, MERGE = "keep", "a", "b", "merge"
 
 
 def _finish(dlg):
@@ -20,7 +20,7 @@ class DuplicateReviewDialog(QDialog):
     """v2.64 / v2.64.2: possible duplicates, one row per line A with every line it repeats (B), ▶ for each. Two lists per
     row: Remove (Keep both / Remove A / Remove B) and the kept line's times (own / earlier start / later end / both /
     line up by words). removals() -> edit ids to remove; new_times() -> {edit id: (start, end)} (the editor checks them
-    against the lines around them before applying)."""
+    against the lines around them before applying). v2.139: Merge into one line, for a pair: merges() -> [{"keep", "gone", "text", "speaker_id", "was"}]."""
 
     TIMES = [("Own times", "own"), ("Take the earlier start", "start"), ("Take the later end", "end"),
              ("Take both (widest)", "both"), ("Line up by words", "words")]
@@ -28,14 +28,15 @@ class DuplicateReviewDialog(QDialog):
     def __init__(self, segments, pairs, speaker_label, fmt_time, play=None, parent=None):
         super().__init__(parent)
         from .dedupe import group_pairs
-        self.segments, self.play = segments, play
+        self.segments, self.play, self.merging = segments, play, {}
         self.groups = group_pairs(segments, pairs)
         self.setWindowTitle(f"Review possible duplicates ({len(self.groups)})")
         from .window_state import fit_screen; fit_screen(self, 1300, 680)
         lay = QVBoxLayout(self)
         tip = QLabel("One row per line A with the lines it repeats (B). Listen with ▶, then choose what to remove and the kept "
                      "line's times: own (nothing changes), the earlier start, the later end, both, or line up by words (each "
-                     "kept line takes the times of its own words in the removed line). Every row starts on Keep both. A time "
+                     "kept line takes the times of its own words in the removed line). Merge into one line keeps one line with the words "
+                     "you see below the pair: correct them there. Every row starts on Keep both. A time "
                      "that would push a line over its neighbours is refused when applying. This window does not block the "
                      "editor; Ctrl+Z undoes the change.")
         tip.setWordWrap(True); lay.addWidget(tip)
@@ -69,6 +70,9 @@ class DuplicateReviewDialog(QDialog):
             self.table.setCellWidget(r, 3, box)
             rem = QComboBox(); rem.addItem("Keep both", KEEP); rem.addItem("Remove A", REMOVE_A)
             rem.addItem("Remove B" if len(g["partners"]) == 1 else f"Remove the {len(g['partners'])} B lines", REMOVE_B)
+            if len(g["partners"]) == 1:   # v2.139
+                rem.addItem("Merge into one line", MERGE); bl.addWidget(self._merge_line(r, a, segments[g["partners"][0]], speaker_label))
+                rem.currentIndexChanged.connect(lambda _=0, r=r: self._merge_shown(r))
             rem.currentIndexChanged.connect(self._count)
             self.table.setCellWidget(r, 4, rem)
             tm = QComboBox()
@@ -95,9 +99,44 @@ class DuplicateReviewDialog(QDialog):
         self._count()
         _finish(self)
 
+    def _merge_line(self, r, a, b, speaker_label):
+        """The one line the pair becomes: who says it and its words, shown when Merge is chosen."""
+        from .dedupe import kept_of, merged_text
+        kept = kept_of(a, b); w = QWidget(); col = QVBoxLayout(w); col.setContentsMargins(0, 2, 2, 2); col.setSpacing(2); row = QHBoxLayout(); col.addLayout(row); row.addWidget(QLabel("One line:"))
+        who = QComboBox()
+        for sid in dict.fromkeys(s.get("speaker_id") or "" for s in (kept, a, b)):
+            who.addItem(speaker_label(sid) or "no speaker", sid)
+        who.setEnabled(who.count() > 1); row.addWidget(who, 1)
+        words = QLineEdit(merged_text(a, b)); words.setCursorPosition(0); words.setToolTip("The words of the merged line: correct them here."); col.addWidget(words); w.hide()
+        self.merging[r] = (w, who, words, kept, b if kept is a else a)
+        return w
+
+    def _merge_shown(self, r):
+        on = self._rem(r).currentData() == MERGE; w, tm = self.merging[r][0], self._times(r)
+        if on == (not w.isHidden()):
+            return
+        w.setVisible(on); tm.setCurrentIndex(tm.findData("both") if on else 0); self.table.resizeRowToContents(r)
+        if on:
+            self.merging[r][2].setFocus()
+
+    def merges(self):
+        """[{"keep": id, "gone": id, "text", "speaker_id", "was": {id: words as they were listed}}]"""
+        out = []
+        for r, (_w, who, words, kept, gone) in self.merging.items():
+            if self._rem(r).currentData() == MERGE and words.text().strip():
+                out.append({"keep": kept["_edit_id"], "gone": gone["_edit_id"], "text": " ".join(words.text().split()), "speaker_id": who.currentData(),
+                            "was": {s["_edit_id"]: str(s.get("text") or "").strip() for s in (kept, gone)}})
+        return out
+
+    def show_line(self, edit_id):
+        """The row with this line selected and in sight."""
+        for r, g in enumerate(self.groups):
+            if any(self.segments[k].get("_edit_id") == edit_id for k in (g["main"], *g["partners"])):
+                self.table.setCurrentCell(r, 0); self.table.scrollToItem(self.table.item(r, 0), QAbstractItemView.PositionAtCenter); return
+
     def _count(self, *_):
         n = sum(1 for r in range(len(self.groups)) if self._rem(r) is not None and self._rem(r).currentData() != KEEP)
-        self.count_label.setText(f"{n} of {len(self.groups)} row(s) set to remove a line · {len(self.removals())} line(s) in all")
+        self.count_label.setText(f"{n} of {len(self.groups)} row(s) set to remove or merge a line · {len(self.removals())} line(s) in all")
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -127,6 +166,8 @@ class DuplicateReviewDialog(QDialog):
                 out.append(self.segments[g["main"]].get("_edit_id"))
             elif ch == REMOVE_B:
                 out += [self.segments[k].get("_edit_id") for k in g["partners"]]
+            elif ch == MERGE and self.merging[r][2].text().strip():
+                out.append(self.merging[r][4].get("_edit_id"))
         return [x for x in dict.fromkeys(out) if x]
 
     def new_times(self):
@@ -138,7 +179,13 @@ class DuplicateReviewDialog(QDialog):
                 continue
             a = self.segments[g["main"]]
             bs = [self.segments[k] for k in g["partners"]]
-            if ch == REMOVE_A:
+            if ch == MERGE:
+                kept, gone = self.merging[r][3:]
+                if opt == "words":
+                    out.update(line_up_by_words(gone, [kept]))
+                elif self.merging[r][2].text().strip():
+                    out[kept.get("_edit_id")] = span_times(kept, [gone], opt)
+            elif ch == REMOVE_A:
                 if opt == "words":
                     out.update(line_up_by_words(a, bs))
                 elif len(bs) == 1:
@@ -459,6 +506,46 @@ class VoiceMatchDialog(QDialog):
                 if self.table.item(r, 0).checkState() == Qt.Checked and self._target(c)[1] != c["was"]}
 
 
+class _UnderBox(QStyledItemDelegate):
+    """v2.140.1: a cell with a list in it: its own words are not drawn, as they show through the list in the dark theme."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index); option.text = ""
+
+
+class SplitSpeakersDialog(QDialog):
+    """v2.140: one stretch of Missed speech as the lines of two people. parts(): missed_speech.split_parts."""
+
+    def __init__(self, h, people, fmt_time, play=None, parent=None):
+        super().__init__(parent); from . import missed_speech as ms
+        self.h = h; self.setWindowTitle("Split between two speakers"); self.setMinimumWidth(640); lay = QVBoxLayout(self)
+        said = [(t, ms.speaker_of(h) if not n else "") for n, t in enumerate(ms.halves(h["text"]))]
+        tip = QLabel(f"{fmt_time(h['start'])} – {fmt_time(h['end'])}. Put each person's words in their own box and choose who says them."); tip.setWordWrap(True); lay.addWidget(tip)
+        self.words, self.who = [], []
+        for n, (text, sid) in enumerate(said):
+            row = QHBoxLayout(); who = QComboBox(); who.addItem("Who says it?", "")
+            for s, label in people:
+                who.addItem(label, s)
+            who.setCurrentIndex(max(0, who.findData(sid))); words = QLineEdit(text); words.setCursorPosition(0)
+            words.textChanged.connect(self._can); row.addWidget(QLabel("First" if not n else "Second")); row.addWidget(who); row.addWidget(words, 1); lay.addLayout(row)
+            self.words.append(words); self.who.append(who)
+        self.together = QCheckBox("They talk at the same time"); self.together.setChecked(bool(h.get("over")))
+        self.together.setToolTip("Both lines get the whole time. Without it, the second line starts where the first one ends."); lay.addWidget(self.together)
+        row = QHBoxLayout()
+        if play is not None:
+            b = QPushButton("▶ Play"); b.setAutoDefault(False); b.clicked.connect(lambda: play()); row.addWidget(b)
+        row.addStretch(); self.ok = QPushButton("Split"); self.ok.setDefault(True); self.ok.clicked.connect(self.accept); row.addWidget(self.ok)
+        b = QPushButton("Cancel"); b.setAutoDefault(False); b.clicked.connect(self.reject); row.addWidget(b); lay.addLayout(row); self._can()
+
+    def _can(self, *_):
+        self.ok.setEnabled(all(w.text().strip() for w in self.words))
+
+    def parts(self):
+        from .missed_speech import split_parts
+        first, second = split_parts(self.h, [(" ".join(w.text().split()), c.currentData() or "") for w, c in zip(self.words, self.who)], self.together.isChecked())
+        return [first, second if self.who[1].currentData() else dict(second, who="", group="", voice=None)]   # not the first one's guess
+
+
 class MissedSpeechDialog(QDialog):
     """v2.83 (C5): speech Whisper wrote nothing for, heard again (missed_speech.heard_lines). Tick the lines to add; play and
     put the words right first. signals: add(list of lines), dropped(list of the lines left), listen_again()."""
@@ -468,21 +555,25 @@ class MissedSpeechDialog(QDialog):
     dropped = Signal(list)
     listen_again = Signal()
     second_voices = Signal()
+    who_says = Signal(list)       # v2.140: listen who says each of these; the answer comes in voices()
     judged = Signal(list, list)   # the lines added, the lines taken off (choice_memory)
 
-    def __init__(self, heard, label, fmt_time, play=None, parent=None, counts=None):
-        super().__init__(parent)
-        self.heard, self.label, self.fmt, self.play, self.counts = list(heard), label, fmt_time, play, dict(counts or {})
+    def __init__(self, heard, label, fmt_time, play=None, parent=None, counts=None, people=None, marks=None):
+        super().__init__(parent); self.people = people or (lambda: [])   # () -> [(speaker id, name)]
+        self.marks = marks or (lambda text: [])   # text with | or {name} -> [(words, speaker id)] as in the editor; [] when a name is not known
+        self.heard, self.label, self.fmt, self.play, self.counts = [dict(h, little=True) if h.get("beside") else h for h in heard], label, fmt_time, play, dict(counts or {})
         self.setWindowTitle("Missed speech"); from .window_state import fit_screen; fit_screen(self, 980, 600)
         lay = QVBoxLayout(self)
         tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
                      "about two thirds of the ticked lines were speech that belonged in it; the words are often only partly right. Space or a "
                      "double-click on the time plays it; double-click the words to change them. Enter adds the selected line, Delete takes it off as not needed; both play the next one. Added lines are not ticked Reviewed, and one Ctrl+Z in the editor takes them out."
+                     "\nThe speaker is a guess until you choose one: a speaker you choose is kept, also by Add and match voices. ⚠ = the guess is the same person as the line it lies over."
                      + ("\n⇄ = said while someone else was talking, heard by a second model (DiCoW). About 4 in 10 belong in the transcript, so they are not ticked: "
-                        "play them first. It writes no capitals or punctuation." if any(h.get("over") for h in heard) else ""))
+                        "play them first. It writes no capitals or punctuation." if any(h.get("over") for h in heard) else "")
+                     + ("\n‖ = a line lies over the same moment already, perhaps with the same words: not ticked. Point at it to read that line." if any(h.get("beside") for h in heard) else ""))
         tip.setWordWrap(True); lay.addWidget(tip)
-        self.table = QTableWidget(0, 4); self.table.setHorizontalHeaderLabels(["Time", "Speaker (by voice group)", "Heard", "Likely"])
-        h = self.table.horizontalHeader(); h.resizeSection(0, 110); h.resizeSection(1, 190); h.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table = QTableWidget(0, 4); self.table.setHorizontalHeaderLabels(["Time", "Speaker", "Heard", "Likely"]); self.table.setItemDelegateForColumn(1, _UnderBox(self.table))
+        h = self.table.horizontalHeader(); h.resizeSection(0, 110); h.resizeSection(1, 270); h.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows); self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.table.cellDoubleClicked.connect(lambda r, c: self._play(r) if c < 2 else None); lay.addWidget(self.table, 1)
@@ -490,23 +581,99 @@ class MissedSpeechDialog(QDialog):
         QShortcut(QKeySequence("Space"), self.table, activated=lambda: self._play(self.table.currentRow()), context=Qt.WidgetShortcut)
         for key, fn in (("Return", self._add_selected), ("Enter", self._add_selected), ("Delete", self._drop)):   # v2.83; only while the list has the keys, not a cell being edited
             QShortcut(QKeySequence(key), self.table, activated=lambda f=fn: f(key=True), context=Qt.WidgetShortcut).setAutoRepeat(False)
-        row = QHBoxLayout()
+        row, rare = QHBoxLayout(), QHBoxLayout()
         for text, tooltip, fn in (("Add the ticked lines", "Put them in the transcript at their times.", self._add),
                                   ("Add and match voices", "Put the ticked lines in the transcript, then listen to only those and give each the person it sounds most like "
-                                   "(Match voices). Not ticked Reviewed; one Ctrl+Z in the editor takes them out. Needs a few Reviewed lines of two people.",
+                                   "(Match voices). Not ticked Reviewed; one Ctrl+Z in the editor takes them out. Needs a few Reviewed lines of two people. "
+                                   "A speaker you chose yourself is kept.",
                                    lambda: self._add(self.add_match)),
                                   ("Add this line (Enter)", "Put the selected line in the transcript, ticked or not, then go to the next one and play it.", self._add_selected),
                                   ("Not needed (Delete)", "Take the selected lines off this list, then go to the next one and play it.", self._drop),
                                   ("▶ Play (Space)", "Play the selected stretch.", lambda: self._play(self.table.currentRow())),
+                                  ("Who says it?", "Listen to the voices of the lines in this list and show who each sounds most like, and how sure that is. Nothing is added. "
+                                   "A speaker you chose is kept.", self._who_says),
+                                  ("Split between two speakers…", "The selected line holds the words of two people: make it two lines, each with its own speaker. "
+                                   "Or type it in the words, as in the editor: {Name} first words | {Name} the other's. Such a line is split by itself when you add it.", self._split),
                                   ("Listen again…", "Run Whisper on the stretches that still have no line.", self.listen_again.emit),
                                   ("⇄ Second voices…", "Listen for what someone said while another person was talking (DiCoW).", self.second_voices.emit)):
-            b = QPushButton(text); b.setToolTip(tooltip); b.setAutoDefault(False); b.clicked.connect(lambda _=False, f=fn: f()); row.addWidget(b)
-        self.likely = QCheckBox("Likely lines first"); self.likely.toggled.connect(self._order); row.addWidget(self.likely)
+            b = QPushButton(text); b.setToolTip(tooltip); b.setAutoDefault(False); b.clicked.connect(lambda _=False, f=fn: f()); (rare if text.startswith(("Who", "Split", "Listen", "⇄")) else row).addWidget(b)
+        self.likely = QCheckBox("Likely lines first"); self.likely.toggled.connect(self._order); rare.addWidget(self.likely)
         self.likely.setToolTip("Likely = how often lines like this one (who heard it, its length, how sure the model was) belonged in the transcript. "
                                "It learns from what you add and take off with Not needed; only counts are kept, not the words.")
-        self.count = QLabel(); row.addWidget(self.count); row.addStretch()
+        self.count = QLabel(); rare.addWidget(self.count); rare.addStretch(); row.addStretch(); lay.addLayout(rare)
         close = QPushButton("Close"); close.setAutoDefault(False); close.clicked.connect(self.close); row.addWidget(close); lay.addLayout(row)
         self._fill(); _finish(self)
+
+    # ---- v2.140: who says it
+    def _speaker_box(self, r, x):
+        box = QComboBox(); box.setFocusPolicy(Qt.ClickFocus); box.addItem(self._guess(x), "")
+        for sid, name in self.people():
+            box.addItem(name, sid)
+        box.setCurrentIndex(max(0, box.findData(x.get("who") or ""))); self.table.setCellWidget(r, 1, box); self._warn(r, x)
+        box.activated.connect(lambda _i, b=box: self._chosen(b))
+
+    def _guess(self, x):
+        from .missed_speech import speaker_of
+        sid = speaker_of(dict(x, who="")); sign = ("‖ " if x.get("beside") else "") + ("⇄ " if x.get("over") else "")
+        name = self.label(sid).split("—")[-1].strip() if sid else ""
+        return sign + ("Who says it?" if not sid else f"{name}: {x['voice'][1]:.0%} by voice" if x.get("voice") else f"{name}: a guess")
+
+    def _warn(self, r, x):
+        from .missed_speech import speaker_of
+        box = self.table.cellWidget(r, 1); same = not x.get("who") and speaker_of(x) and speaker_of(x) in (x.get("under") or ())
+        box.setItemText(0, ("⚠ " if same else "") + self._guess(x))
+        box.setToolTip("This is also the speaker of the line it lies over. When two people talk at once, the louder voice can win: listen, and choose." if same else
+                       "Chosen by you: kept as it is." if x.get("who") else "A guess: listen, and choose another when it is wrong.")
+
+    def _chosen(self, box):
+        r = next((n for n in range(self.table.rowCount()) if self.table.cellWidget(n, 1) is box), -1)
+        if r < 0:
+            return
+        self.heard = self._rows(); self._warn(r, self.heard[r]); self.table.setCurrentCell(r, 0); self.table.setFocus()
+        from .activity_log import result
+        result("Missed speech speaker", "chosen" if self.heard[r].get("who") else "back to the guess"); self._keep()
+
+    def _keep(self):
+        self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
+
+    def _who_says(self):
+        self.heard = self._rows(); ask = [x for x in self.heard if not x.get("who")]
+        if ask:
+            self.who_says.emit(ask)
+
+    @staticmethod
+    def voice_key(x):
+        return f"{float(x['start']):.3f}|{float(x['end']):.3f}"
+
+    def voices(self, found):
+        """{voice_key: (speaker id, how sure)}: shown as the guess of the lines that have no speaker of yours."""
+        at = self.table.currentRow(); self.heard = [dict(x, voice=list(found[self.voice_key(x)])) if not x.get("who") and self.voice_key(x) in found else x for x in self._rows()]
+        self._fill(); self.table.setCurrentCell(max(0, at), 0); self._keep()
+
+    def _split(self):
+        r = self.table.currentRow(); rows = self._rows()
+        if not 0 <= r < len(rows) or not rows[r]["text"]:
+            return
+        from .markup_split import has_markup
+        if has_markup(rows[r]["text"]):
+            got = self._by_marks(rows[r])
+            if got:
+                self.split_row(r, got)
+            return
+        d = SplitSpeakersDialog(rows[r], self.people(), self.fmt, (lambda: self._play(r)) if self.play else None, self)
+        if d.exec() == QDialog.Accepted:
+            self.split_row(r, d.parts())
+
+    def _by_marks(self, x):
+        """The lines of a text with | or {name} in it (the editor's own marks); [] when a name is not known (the editor says so)."""
+        from .missed_speech import split_parts
+        parts = self.marks(x["text"])
+        return split_parts(x, parts) if parts else []
+
+    def split_row(self, r, parts):
+        rows = self._rows(); self.heard = rows[:r] + list(parts) + rows[r + 1:]; self._fill(); self.table.setCurrentCell(r, 0); self.table.selectRow(r); self.table.setFocus()
+        from .activity_log import result
+        result("Missed speech split between two speakers"); self._keep()
 
     def _order(self, *_):
         from .choice_memory import chance
@@ -524,6 +691,11 @@ class MissedSpeechDialog(QDialog):
             t.setCheckState(Qt.Unchecked if x.get("little") else Qt.Checked); self.table.setItem(r, 0, t)
             who = QTableWidgetItem(("⇄ " if x.get("over") else "") + (self.label(x["group"]) if x["group"] else "no speaker")); who.setFlags(who.flags() & ~Qt.ItemIsEditable)
             self.table.setItem(r, 1, who); self.table.setItem(r, 2, QTableWidgetItem(x["text"]))
+            if x.get("beside"):   # v2.139
+                for c in (0, 1, 2):
+                    self.table.item(r, c).setToolTip(f"Not ticked: a line lies over this moment already, perhaps with the same words: “{x['beside']}”")
+                who.setText("‖ " + who.text())
+            self._speaker_box(r, x)
             p = QTableWidgetItem(f"{chance(x, self.counts):.0%}"); p.setFlags(p.flags() & ~Qt.ItemIsEditable); self.table.setItem(r, 3, p)
         self.count.setText(f"{len(self.heard)} stretch(es)")
 
@@ -532,7 +704,7 @@ class MissedSpeechDialog(QDialog):
         out = []
         for r, x in enumerate(self.heard):
             text = " ".join(self.table.item(r, 2).text().split())
-            out.append(dict(x, text=text, words=x.get("words") if text == x["text"] else [], little=self.table.item(r, 0).checkState() != Qt.Checked))
+            out.append(dict(x, text=text, words=x.get("words") if text == x["text"] else [], who=self.table.cellWidget(r, 1).currentData() or "", little=self.table.item(r, 0).checkState() != Qt.Checked))
         return out
 
     def _add(self, signal=None):
@@ -541,8 +713,11 @@ class MissedSpeechDialog(QDialog):
 
     def _put(self, rows, take, signal=None):
         """Rows `take` into the transcript: the editor leaves out what it has already (_add_missed)."""
+        from .markup_split import has_markup
+        out = {r: self._by_marks(rows[r]) if has_markup(rows[r]["text"]) else [rows[r]] for r in take}   # v2.140
+        take = [r for r in take if out[r]]   # one whose names are not known stays on the list
         if take:
-            chosen = [rows[r] for r in take]
+            chosen = [x for r in take for x in out[r]]
             self.heard = [x for r, x in enumerate(rows) if r not in take]; self._judge(chosen, []); self._fill()
             (signal or self.add).emit(chosen); self.dropped.emit(sorted(self.heard, key=lambda h: h["start"]))
 
@@ -550,7 +725,9 @@ class MissedSpeechDialog(QDialog):
         """v2.83 (Enter): the selected line(s), ticked or not; then the next one."""
         rows = self._rows(); take = [r for r in self._selected() if rows[r]["text"]]
         if take:
-            self._put(rows, take); self._next(take[0], "added", len(take), key)
+            before = len(rows); self._put(rows, take)
+            if len(self.heard) < before:
+                self._next(take[0], "added", len(take), key)
 
     def _selected(self):
         return sorted({i.row() for i in self.table.selectedIndexes()})

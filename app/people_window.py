@@ -19,7 +19,8 @@ class PersonDelegate(QStyledItemDelegate):
         super().__init__(parent); self.offer = offer
 
     def createEditor(self, parent, _option, index):
-        box = QComboBox(parent); box.setEditable(True); box.setInsertPolicy(QComboBox.NoInsert); box.setCompleter(None)   # a new name is not completed into a known one
+        from .cell_list import solid
+        box = solid(QComboBox(parent)); box.setEditable(True); box.setInsertPolicy(QComboBox.NoInsert); box.setCompleter(None)   # a new name is not completed into a known one
         for p in self.offer(index.row()):
             extra = p["character"] or ("" if p["role"] == "Player" else p["role"])
             box.addItem(p["player"] + (f"  ·  {extra}" if extra else ""), p["player"])

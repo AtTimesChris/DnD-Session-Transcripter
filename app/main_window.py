@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
 
     def _fill_transcript_menu(self, m, add):
         add(m, "Edit transcript", self.view_selected_transcript, self.view_transcript_btn)
-        add(m, "📜 What happened", self.open_points, tip="The selected session as points in order: opens its most Reviewed version and the What happened window.")   # v2.83
+        add(m, "📜 What happened", self.open_points, tip="The selected session as points in order: opens the What happened window of its most Reviewed version.")   # v2.83
         add(m, "Load AI points for several sessions…", self.load_points_folder, tip="Choose a folder with a text file per session (named after the session): each file's "
             "points become suggestions in that session's What happened.")
         add(m, "Compare versions", self.compare_selected_versions, self.compare_versions_btn)
@@ -1148,12 +1148,15 @@ class MainWindow(QMainWindow):
         self.session_next_label.linkActivated.connect(self._do_next_step); info.addWidget(self.session_next_label)
         row.addLayout(info, 1)
         self.roll_finder_btn = QPushButton("🎲 Roll finder")
-        self.roll_finder_btn.setToolTip("Open the transcript version shown in the editor, with its roll finder beside it.")
+        self.roll_finder_btn.setToolTip("Open the roll finder of the transcript version shown. The editor stays off the screen: Show the editor in the roll finder brings it up.")
         self.roll_finder_btn.clicked.connect(self.open_roll_finder)
-        self.suggested_ranges_btn = QPushButton("Suggested ranges")
-        self.suggested_ranges_btn.setToolTip("Open the transcript version shown in the editor, with Suggested ranges: gaps with "
-                                             "sound and other places Whisper may have missed. Tick Checked as you go.")
-        self.suggested_ranges_btn.clicked.connect(self.open_suggested_ranges)
+        self.points_btn = QPushButton("📜 What happened")   # v2.142: these two in the place of Suggested ranges, which is work on the transcript itself
+        self.points_btn.setToolTip("The session as points in order, to keep, change or dismiss, without the editor. Made from the session's most Reviewed version.")
+        self.points_btn.clicked.connect(self.open_points)
+        self.summary_btn = QPushButton("📊 Session summary")
+        self.summary_btn.setToolTip("The figures of the transcript version shown: stats, fights, damage, awards and luck, counted from its rolls. The rolls are found first, "
+                                    "which takes a few seconds.")
+        self.summary_btn.clicked.connect(self.open_session_summary)
         self.panel_diarize_btn = QPushButton("🗣 Identify speakers")
         self.panel_diarize_btn.setToolTip("Identify speakers in the newest transcript version of this session, through the queue. "
                                           "Reviewed lines are kept and used to recognise voices.")
@@ -1163,9 +1166,12 @@ class MainWindow(QMainWindow):
                                              "transcript version; earlier versions are kept.")
         self.panel_transcribe_btn.clicked.connect(lambda: self.process_selected("transcribe"))
         buttons = QGridLayout(); buttons.setSpacing(4)
-        for n, b in enumerate((self.view_transcript_btn, self.roll_finder_btn, self.suggested_ranges_btn, self.panel_diarize_btn,
+        for n, b in enumerate((self.view_transcript_btn, self.roll_finder_btn, self.points_btn, self.summary_btn, self.panel_diarize_btn,
                                self.panel_transcribe_btn, self.compare_versions_btn)):
-            buttons.addWidget(b, n // 3, n % 3)
+            buttons.addWidget(b, n // 4, n % 4)
+            QTimer.singleShot(0, b, lambda b=b: b.setMinimumWidth(b.sizeHint().width()))   # never cut off: the words beside them give way
+        for label in (self.session_file_label, self.session_version_label, self.session_next_label):
+            label.setMinimumWidth(40)
         row.addLayout(buttons)
         self.session_stack.addWidget(page)
         panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -1222,7 +1228,7 @@ class MainWindow(QMainWindow):
                                                + f" · {run['model']} · {self._when(run['created_at'])}")
         else:
             self.session_version_label.setText("Not transcribed yet: press 🎙 Transcribe.")
-        for b in (self.roll_finder_btn, self.suggested_ranges_btn, self.panel_diarize_btn):
+        for b in (self.roll_finder_btn, self.points_btn, self.summary_btn, self.panel_diarize_btn):
             b.setEnabled(bool(runs))
         self.panel_transcribe_btn.setEnabled(True)
         try:
@@ -1257,12 +1263,14 @@ class MainWindow(QMainWindow):
             self.process_selected("diarize"); return
         if key == "export":
             self.export_campaign(); return
+        if key in ("points", "rolls"):   # v2.141: without the editor
+            self._open_beside(*self._run_for_selected(), lambda e: e.points_window() if key == "points" else e.roll_finder()); return
         editor = self._editor_for_selected()
         if editor is None:
             return
         def lines():
             editor.speaker_filter.setCurrentIndex(editor.speaker_filter.findData("check:first")); editor.apply_speaker_filter()
-        QTimer.singleShot(0, editor, {"missed": editor.missed_speech, "points": editor.points_window, "rolls": editor.roll_finder}.get(key, lines))
+        QTimer.singleShot(0, editor, {"missed": editor.missed_speech}.get(key, lines))
 
     def accept_suggested_played_on(self):
         """v2.67: save the file's date as the played-on date of the selected session(s) that have none. v2.99: a date later
@@ -1288,15 +1296,36 @@ class MainWindow(QMainWindow):
             self.refresh_recordings()
             self._notify(f"Played-on date saved from the file's date for {saved} session(s).")
 
-    def _editor_for_selected(self):
-        """The editor of the version the ◀ ▶ arrows show (opened, or the open one brought forward), or None."""
+    def _run_for_selected(self):
+        """(the version the ◀ ▶ arrows show, its recording), or (None, …)."""
         rid, runs = self._runs_for_selected()
         if not runs:
-            return None
+            return None, rid
         stats = getattr(self, "_run_stats", {}).get(rid) or []
         pos = getattr(self, "_stats_pos", {}).get(rid, 0)
         shown = stats[pos]["id"] if 0 <= pos < len(stats) else None
-        run = next((r for r in runs if r["id"] == shown), runs[0])
+        return next((r for r in runs if r["id"] == shown), runs[0]), rid
+
+    def _open_beside(self, run, rid, window):
+        """v2.141: window(editor) of a version without its editor on screen: an open editor stays where it is, else one is made that is not shown and closes
+        with its last window (TranscriptEditor.keep_out_of_sight)."""
+        if run is None:
+            return
+        editor = next((e for e in self._open_editors if e.run["id"] == run["id"]), None)
+        phone = getattr(getattr(self, "_phone", None), "desk", None)
+        if editor is not None and phone is not None and phone.hand_over(run["id"]):   # the phone opened it, and would close it when it goes on
+            editor.hide(); editor.keep_out_of_sight()
+        if editor is None:
+            draft = (Path(self.config.get("backups_dir", "backups")) / "transcript_drafts" / f"{run['id']}.json").exists()   # it asks what to do with edits not saved
+            editor = self._show_editor(run, rid, hidden=not draft)
+        if editor is not None:
+            QTimer.singleShot(0, editor, lambda: window(editor))
+
+    def _editor_for_selected(self):
+        """The editor of the version the ◀ ▶ arrows show (opened, or the open one brought forward), or None."""
+        run, rid = self._run_for_selected()
+        if run is None:
+            return None
         open_one = next((e for e in self._open_editors if e.run["id"] == run["id"]), None)
         if open_one is not None:
             open_one.showNormal() if open_one.isMinimized() else open_one.show()
@@ -1305,14 +1334,11 @@ class MainWindow(QMainWindow):
         return self._show_editor(run, rid)
 
     def open_roll_finder(self):
-        editor = self._editor_for_selected()
-        if editor is not None:
-            QTimer.singleShot(0, editor.roll_finder)
+        self._open_beside(*self._run_for_selected(), lambda e: e.roll_finder())
 
-    def open_suggested_ranges(self):
-        editor = self._editor_for_selected()
-        if editor is not None:
-            QTimer.singleShot(0, editor.suggest_ranges)
+    def open_session_summary(self):
+        """v2.142: the Session summary by itself, of the version shown."""
+        self._open_beside(*self._run_for_selected(), lambda e: e.session_summary())
 
     def rename_selected_session(self):
         rid = self.selected_recording_id()
@@ -2477,7 +2503,7 @@ class MainWindow(QMainWindow):
         if not ok:return
         selected=runs[labels.index(choice)]
         if any(editor.run["id"] == selected["id"] for editor in self._open_editors):
-            QMessageBox.information(self, "Delete version", "That version is open in an editor window. Close it first."); return
+            QMessageBox.information(self, "Delete version", "That version is open: close its editor, roll finder or other window first."); return
         if getattr(self, "_readings_run", None) == selected["id"] and self._audio_worker_running():
             QMessageBox.information(self, "Delete version", "Other readings are being prepared for that version. Press Stop in their window first."); return
         if self._diarizing_run_id == selected["id"]:
@@ -2499,7 +2525,7 @@ class MainWindow(QMainWindow):
         if not rec: return
         runs = self.db.transcript_runs(rid)
         if any(editor.run["recording_id"] == rid for editor in self._open_editors):
-            QMessageBox.information(self, "Delete recording", "A transcript of this recording is open in an editor window. Close it first."); return
+            QMessageBox.information(self, "Delete recording", "A transcript of this recording is open: close its editor, roll finder or other window first."); return
         if self._audio_worker_running() and (self.active_recording_id == rid or {self._diarizing_run_id, getattr(self, "_readings_run", None)} & {r["id"] for r in runs}):
             QMessageBox.information(self, "Delete recording", "This recording is being transcribed or identified. Wait for it to finish."); return
         busy = self.db.conn.execute("SELECT COUNT(*) FROM processing_tasks WHERE recording_id=? AND stage='Running'", (rid,)).fetchone()[0]
@@ -2559,16 +2585,14 @@ class MainWindow(QMainWindow):
         self._show_editor(run, rid)
 
     def open_points(self):
-        """v2.83: What happened of the selected session, in the editor of its most Reviewed version."""
+        """v2.83: What happened of the selected session, of its most Reviewed version (v2.141: without the editor on screen)."""
         rid = self.selected_recording_id()
         runs = self.db.transcript_runs(rid) if rid else []
         if not runs:
             self._notify("Select a session with a transcript first."); return
         reviewed = {x["id"]: x["reviewed"] for x in self.db.run_stats_list(rid)}
         run = max(runs, key=lambda r: (reviewed.get(r["id"], 0), r["created_at"] or ""))
-        editor = next((e for e in self._open_editors if e.run["id"] == run["id"]), None) or self._show_editor(run, rid)
-        if editor is not None:
-            QTimer.singleShot(50, editor, editor.points_window)
+        self._open_beside(run, rid, lambda e: e.points_window())
 
     def load_points_folder(self):
         """v2.83: a folder of AI points, one text file per session named after its title or recording: suggestions for
@@ -2715,14 +2739,16 @@ class MainWindow(QMainWindow):
                 run["segments"], run["speaker_map"] = live[run["run_id"]]
         return runs
 
-    def _show_editor(self, run, rid):
-        """The editor for one version, or None when it cannot be opened now."""
+    def _show_editor(self, run, rid, hidden=False):
+        """The editor for one version, or None when it cannot be opened now. hidden: made, but not put on the screen (_open_beside)."""
         if self._diarizing_run_id == run["id"]:
             QMessageBox.information(self, "Speaker identification running", "Speaker identification is still writing to this transcript version. Open the editor after it finishes so your edits are not overwritten.")
             return
         open_one = next((editor for editor in self._open_editors if editor.run["id"] == run["id"]), None)
         if open_one is not None:
             # v2.58: bring the open editor forward (it may be behind this window) instead of a message box
+            if not open_one.isVisible():   # v2.141: it ran for its roll finder
+                open_one.come_up(); return
             open_one.showNormal() if open_one.isMinimized() else open_one.show()
             open_one.raise_(); open_one.activateWindow()
             self._notify("That transcript version is already open: brought its editor to the front.")
@@ -2732,18 +2758,18 @@ class MainWindow(QMainWindow):
         if getattr(self, "_opening_editor", False):
             return None   # a second double-click while the first is still opening
         self._opening_editor = True
-        self.statusBar().showMessage("Opening the transcript editor…", 10000)
+        self.statusBar().showMessage("Opening…" if hidden else "Opening the transcript editor…", 10000)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
         try:
-            return self._build_editor(run, rid)
+            return self._build_editor(run, rid, hidden=hidden)
         finally:
             self._opening_editor = False
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()
 
-    def _build_editor(self, run, rid, minimised=False):
-        """minimised (v2.122): opened from the phone page, so it does not come up over what is on the screen."""
+    def _build_editor(self, run, rid, minimised=False, hidden=False):
+        """minimised (v2.122): opened from the phone page, so it does not come up over what is on the screen. hidden (v2.141): only for its other windows."""
         rec = self.db.get_recording(rid)
         run = dict(run)
         run["recording_name"] = rec["filename"] if rec else ""
@@ -2774,7 +2800,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         dlg.finished.connect(lambda result, editor=dlg, run_id=run["id"]: self._transcript_editor_finished(editor, run_id, result))
-        dlg.showMinimized() if minimised else dlg.show()
+        dlg.keep_out_of_sight() if hidden else dlg.showMinimized() if minimised else dlg.show()
         # v2.65: open on the line you were on when you closed this transcript last (a line asked for, e.g. from the roll
         # finder's summary, is gone to after this and wins)
         from .window_state import get_value

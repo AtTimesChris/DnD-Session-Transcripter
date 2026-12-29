@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.137
+# Local SessionKeeper — v2.143
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,14 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.137 (current)
+## v2.143 (current)
 
-- **Whole sentence** (beside ▶ Segment, on at first): a line you play goes on until the voice stops, also when its sentence goes on in the next line. No times change, and the review keys stay on the line you played. Off: exactly from start to end.
-- **Transcript → Tidy times…**: Whisper looks for the words of every line in the sound and lists the lines whose start or end is wrong, mostly lines whose text was corrected, split or typed in. Listen, then take, leave or set each by hand; or take all clear ones at once. Times you set by hand are not listed, and a Reviewed line only changes when you take that line.
-- **Player Assignment is the one place**: the D&D Beyond link of a player's character is set there (↗ opens it, ↻ Read the sheets reads them), and Campaign names only shows it.
-- Transcripts that give a player another role or character are counted there; Show… lists them and brings them in line after asking.
-- **Voice learned** shows the Reviewed lines and sessions a voice is learned from. It showed only the samples of whole voice groups, which few sessions give. The text below says where more ticked lines would help.
-- The table fits its window, and Earlier characters is only shown when somebody has one.
+- Fixed: **Reading characters from D&D Beyond** (and every other short wait) could seem stuck. The busy window came after 4 seconds instead of 0.3, and a window opened in between held everything up until it was closed. It comes at once now and stops other clicks.
+- **Fights:** a quiet spell of up to 10 minutes no longer cuts a fight in two; it ends when initiative is rolled again or the DM says it is over. Damage at the end of a fight counts with it also when its roll was not recognised. What you marked as Not a fight stays apart, and titles you gave stay.
+- **Fights tab:** a fight without a title shows a suggested name with a question mark, from who was attacked. **Name this fight…** has it filled in, to keep or change.
 
 ## v2.124
 

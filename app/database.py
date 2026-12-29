@@ -1191,6 +1191,26 @@ class Database:
                               (str(uuid.uuid4()), campaign_id, name, "", also_known_as, category, "Correct names", 1, now_iso()))
         return True
 
+    def campaign_texts(self, campaign_id, first=""):
+        """v2.142: [{"text"}] of every transcript version of the campaign, `first` (a recording) before the others: to look for names in (one version can have a name right that another has wrong)."""
+        rows = self.conn.execute("SELECT t.recording_id, t.text_content FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id WHERE r.campaign_id=?", (campaign_id,)).fetchall()
+        return [{"text": r["text_content"] or ""} for r in sorted(rows, key=lambda r: r["recording_id"] != first)]
+
+    def link_campaign_name(self, campaign_id, target, name, misspelt=False):
+        """v2.142: `name` becomes another name of `target` (also known as), or a misspelling of it. target: a name of an entry, or one of its other
+        names. False when there is no such entry, or it has the name already."""
+        target, name = " ".join(str(target or "").split()), " ".join(str(name or "").replace(",", " ").split())
+        split = lambda text: [a.strip() for a in str(text or "").split(",") if a.strip()]
+        rows = self.conn.execute("SELECT id,canonical_name,also_known_as,aliases FROM campaign_dictionary WHERE campaign_id=?", (campaign_id,)).fetchall()
+        row = next((r for r in rows if r["canonical_name"].casefold() == target.casefold()), None) or \
+            next((r for r in rows if target.casefold() in {a.casefold() for a in split(r["also_known_as"])}), None)
+        if row is None or not name or name.casefold() in {a.casefold() for a in (row["canonical_name"], *split(row["also_known_as"]), *split(row["aliases"]))}:
+            return False
+        column = "aliases" if misspelt else "also_known_as"
+        with self.conn:
+            self.conn.execute(f"UPDATE campaign_dictionary SET {column}=? WHERE id=?", (", ".join([*split(row[column]), name]), row["id"]))
+        return True
+
     def term_approvals(self, source_id):
         """{term: ticked} of one book (v2.46: kept when its names are found again)."""
         return {r[0]: bool(r[1]) for r in self.conn.execute("SELECT term, approved_for_whisper FROM reference_terms WHERE source_id=?", (source_id,))}

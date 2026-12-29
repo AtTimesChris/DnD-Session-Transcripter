@@ -3,7 +3,7 @@ in the Obsidian export; only the part between its markers is replaced on a later
 import re
 from pathlib import Path
 
-CATEGORIES = ("NPC", "Location", "Group", "Monster / Creature", "Character", "Item")   # spells and feats are rules, not people or places
+CATEGORIES = ("NPC", "Location", "Group", "Monster / Creature", "Character", "Item", "Deity", "Event", "Game")   # spells and feats are rules, not people or places
 _BLOCK = "%% sk:begin names %%\n{body}\n%% sk:end names %%"
 _PATTERN = re.compile(r"%% sk:begin names %%\n.*?\n?%% sk:end names %%", re.S)
 

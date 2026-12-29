@@ -90,7 +90,7 @@ def name_table(entries, players=()):
     out = []
     for e in entries or ():
         name, cat = _clean(e.get("canonical_name")), str(e.get("category") or "")
-        if cat not in ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character") or len(name) < 3:
+        if cat not in ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character", "Deity", "Event", "Game") or len(name) < 3:
             continue
         if name.casefold() in party or any(name.casefold().startswith(p + " ") or p.startswith(name.casefold() + " ") for p in party):
             continue
@@ -219,8 +219,8 @@ def suggest(segments, who, dm_ids=(), entries=(), roll_rows=(), players=(), per_
             if chat or text.endswith("?") or words < 6 or (_NPC_TALK.search(text) and not re.match(r"\W*(?:\w+\W+){0,4}you see\b", text, re.I)):
                 continue   # an NPC talking ("I will help you if I can"), not the scene
             for n, c in fresh[:1]:
-                kind = {"Location": "Place", "Item": "Item"}.get(c, "Met")
-                found.append(_point(start, end, kind, PARTY if c == "Location" else (n if c != "Item" else ""), _sentence(_tidy(text)), 4.0 + min(1.5, words / 15) - (2 if rules else 0), ids))
+                kind = {"Location": "Place", "Item": "Item", "Event": "Other", "Game": "Did", "Deity": "Learned"}.get(c, "Met")
+                found.append(_point(start, end, kind, PARTY if c in ("Location", "Game") else (n if c not in ("Item", "Event") else ""), _sentence(_tidy(text)), 4.0 + min(1.5, words / 15) - (2 if rules else 0), ids))
             if m:
                 score = 1.0 + min(2.0, words / 10) + 1.2 * min(2, len(_BIG.findall(text))) + (0.8 if names else 0) - (2.0 if rules else 0)
                 place = bool(_ARRIVE.search(text))
@@ -407,7 +407,7 @@ def new_names(points, entries, party=()):
     from .points_text import _GAME_WORDS
     known = set()
     for e in entries or ():
-        for n in (e["canonical_name"], *str(e["also_known_as"] or "").split(",")):
+        for n in (e["canonical_name"], *str(e["also_known_as"] or "").split(","), *(str(e["aliases"] or "").split(",") if "aliases" in e.keys() else ())):   # v2.142: a misspelling you linked is known too
             known.update(w.casefold().strip("'.") for w in str(n or "").split())
     known |= {w.casefold() for n in party for w in n.split()} | _GAME_WORDS | _GAME_NAMES
     near = [w for w in known if len(w) >= 5]
@@ -430,8 +430,41 @@ def new_names(points, entries, party=()):
             row[1] += 1; row[2][p["kind"]] = row[2].get(p["kind"], 0) + 1
             if not starts or len(core) > 1:
                 inside.add(name.casefold())
-    guess = lambda kinds: "Location" if kinds.get("Place", 0) > kinds.get("Met", 0) else "Item" if kinds.get("Item", 0) > kinds.get("Met", 0) + kinds.get("Learned", 0) else "NPC"
-    return sorted(((n, c, guess(k), p) for key, (n, c, k, p) in seen.items() if key in inside or c > 1), key=lambda x: (-x[1], x[0].casefold()))
+    # v2.142: "a second game, Mad Tom", "a game of Mad Tom", "the Mad Tom game"
+    game = lambda name, p: re.search(r"\bgames?(?:,| of| called| named)? (?:the )?" + re.escape(name) + r"\b|\b" + re.escape(name) + r" game\b", p["text"], re.I)
+    guess = lambda kinds, name, p: "Game" if game(name, p) else "Location" if kinds.get("Place", 0) > kinds.get("Met", 0) else "Item" if kinds.get("Item", 0) > kinds.get("Met", 0) + kinds.get("Learned", 0) else "NPC"
+    return sorted(((n, c, guess(k, n, p), p) for key, (n, c, k, p) in seen.items() if key in inside or c > 1), key=lambda x: (-x[1], x[0].casefold()))
+
+
+def name_plan(chosen, have=()):
+    """v2.142: what to do with the ticked new names. chosen: [(name, kind, same as or "", misspelt)]; have: names there already.
+    -> ([(name, kind)] to add, [(name, the name it belongs to, misspelt)] to link after that)."""
+    rows, have = {}, {h.casefold() for h in have}
+    for row in chosen:
+        rows.setdefault(row[0].casefold(), row)
+    add, link = {}, []
+    for key, (name, kind, same, wrong) in rows.items():
+        target, seen = same, {key}
+        while target and target.casefold() in rows and rows[target.casefold()][2] and target.casefold() not in seen:   # A is B, and B is C: A is C
+            seen.add(target.casefold()); target = rows[target.casefold()][2]
+        if not target or target.casefold() in seen:   # a new name (or two names that point at each other: both stay)
+            add.setdefault(key, (name, kind)); continue
+        t = target.casefold()
+        if t not in have:
+            add.setdefault(t, rows[t][:2] if t in rows else (target, kind))
+        link.append((name, target, wrong))
+    return list(add.values()), link
+
+
+def fuller_names(name, segments, most=3):
+    """v2.142: longer forms of a name said in the transcript ("Zorbo" -> "Zorbo Quickfoot"), most said first."""
+    from .points_text import _GAME_WORDS
+    rx, found = re.compile(r"(?<![\w'])" + re.escape(name) + r"((?: [A-Z][a-z]{3,}){1,2})(?!\w)"), {}
+    for s in segments or ():
+        for m in rx.finditer(str(s.get("text") or "")):
+            if not any(w.casefold() in _GAME_WORDS | _GAME_NAMES for w in m.group(1).split()):
+                found[m.group(0)] = found.get(m.group(0), 0) + 1
+    return sorted(found, key=lambda n: (-found[n], n))[:most]
 
 
 _GAME_NAMES = set("""party player players perception feywild sylvan common elvish dwarvish draconic infernal giant undercommon fey elf dwarf orc human halfling gnome

@@ -104,3 +104,54 @@ def cast(segments, rows, start, until, ways, is_dm=lambda sid: True, party=(), k
             x["left"], x["how"] = gone[-1], "ran?"
         x.pop("_n")
     return sorted(keep, key=lambda x: x["first"])
+
+
+# ---- v2.143: a name to suggest for a fight ------------------------------------------------------------------------
+_BLOWS = r"(?:attack(?:s|ing|ed)?|hit(?:s|ting)?|shoot(?:s|ing)?|shot|stab(?:s|bing|bed)?|kill(?:s|ed|ing)?|swing(?:s|ing)?|slash(?:es|ed)?|damage|points|fight(?:s|ing)?|smite[sd]?|charge[sd]?|dead|dies|die)"
+
+
+def title(segments, rows, start, until, people, ways=None, party=(), most=2):
+    """"Grik Tallow and the snipers": who the party fought from start to until, or "" when that is not clear.
+    people: {as said: the campaign's name}; ways: turn_order.ways() of creatures. Somebody counts when you set them on a roll, or when they are named
+    three times or more, at least twice beside a blow and at least once as who it is aimed at: a friend, also one who fights, is left out. A creature known by one word only is called
+    what the table called it ("the dragon"), as which dragon it was is not known."""
+    from difflib import SequenceMatcher
+    us = {w.casefold() for p in party for w in (p, *str(p).split()) if len(w) > 2}
+    # "Mira's Owl" is the party's own, also when her name is written a little differently
+    ours = lambda n: any(w in us or len(w) > 4 and any(len(u) > 4 and SequenceMatcher(None, w, u).ratio() >= 0.85 for u in us)
+                         for w in re.findall(r"[^\W\d_]+", re.sub(r"'s?\b", " ", str(n).casefold())))
+    plain = lambda n: re.sub(r"\s*(?:\(.*?\)|\d+)\s*$", "", str(n)).strip()
+    found = {}
+
+    def of(name):
+        return next((x for x in found if same(x, name)), None) or found.setdefault(name, {"set": 0, "n": 0, "blows": 0, "aimed": 0, "word": "", "first": 1e9}) and name
+    for r in rows:
+        if start <= float(r["start"]) <= until and r.get("vs") and r.get("kind") not in ("healing",) and len(plain(r["vs"])) > 2 and not ours(plain(r["vs"])):
+            found[of(plain(r["vs"]))]["set"] += 1
+    said = {}
+    for w, (name, several) in (ways or {}).items():
+        if " " in w or one(w) == one(name.split()[-1]):   # "blood" is no Blood Hawk: one word is its kind, the last
+            said[w.casefold()] = (name, "" if " " in w else ("the " + w.casefold()))
+    for w, name in (people or {}).items():
+        said[str(w).casefold()] = (name, "")
+    said = {w: v for w, v in said.items() if not ours(w) and not ours(v[0]) and w not in _NOBODY and one(w) not in _NOBODY}
+    if said:
+        names = {str(w).casefold() for w in people or {}}
+        rx = re.compile(r"(?<![\w'])(" + "|".join(map(re.escape, sorted(said, key=len, reverse=True))) + r")(?!\w)", re.I)
+        for s in segments:
+            if not start <= float(s["start"]) <= until:
+                continue
+            text = str(s.get("text") or "").replace("\u2019", "'")
+            for m in rx.finditer(text):
+                w = m.group(1); k = w.casefold()
+                if k in names and w[0].islower():
+                    continue   # a name that is also a word
+                name, word = said[k]; x = found[of(name)]
+                x["n"] += 1; x["word"] = x["word"] or word; x["first"] = min(x["first"], float(s["start"]))
+                x["blows"] += bool(re.search(r"\b" + _BLOWS + r"\b", text[max(0, m.start() - 40):m.end() + 30], re.I))
+                x["aimed"] += bool(re.search(r"\b" + _BLOWS + r"(?: (?:at|on|to|for|with|against))?(?: (?:the|this|that|these|those|a|an))?(?: \w+)? $", text[:m.start()], re.I))
+    good = [(x["set"] * 3 + x["blows"] * 2 + x["n"], -x["first"], x["word"] if x["word"] and not x["set"] else name)
+            for name, x in found.items() if x["set"] or x["n"] >= 3 and x["blows"] >= 2 and x["aimed"]]
+    best = [n for _s, _f, n in sorted(good, key=lambda g: (-g[0], -g[1]))[:most]]
+    out = " and ".join(sorted(best, key=lambda n: n.startswith("the ")))   # who has a name first
+    return out[:1].upper() + out[1:]

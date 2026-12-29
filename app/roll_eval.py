@@ -409,7 +409,7 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
         if d is None:
             out(f"{os.path.basename(f)}: no rolls found"); ed._discard_unsaved = True; ed.reject(); continue
         # the answers name players ("Robin"); rows name characters: Players and characters, then the speaker map, link them
-        characters = {p: c for p, c in (db.player_characters(run["cid"]) or {}).items() if p and c}
+        characters = {p: c for p, c in (db.player_characters(run["cid"], run["recording_id"]) or {}).items() if p and c}
         for k, m in (getattr(ed, "speaker_map", {}) or {}).items():
             if isinstance(m, dict) and (m.get("player") or "").strip() and (m.get("character") or "").strip():
                 characters.setdefault(m["player"].strip(), m["character"].strip())

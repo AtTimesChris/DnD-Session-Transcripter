@@ -67,9 +67,12 @@ def test_names_changed_in_character_sheets_are_not_undone(db, qapp, monkeypatch)
     w = PeopleWindow(db, "c"); w.table.item(r, ALSO).setText("Thal"); w.save(); assert also()["Thorn"] == "Thal"   # your own change is kept
 
 
+from tests.test_v292_windows import played   # noqa: E402
+
+
 def test_two_characters_with_names_alike_are_two_and_only_players_count():
     m = lambda char, role="Player": {"S": {"player": "Sam", "character": char, "role": role}}
-    names = lambda *maps: [x["character"] for x in pp.played([(str(n), "", x) for n, x in enumerate(maps)], "Sam")]
+    names = lambda *maps: [x["character"] for x in played(*maps)]
     assert names(m("Marcus"), m("Marcella")) == ["Marcus", "Marcella"] and names(m("The Baron"), m("The Fox")) == ["The Baron", "The Fox"]
     assert names(m("Thal"), m("Thalia Reed")) == ["Thalia Reed"] and names(m("X", "Background"), m("", "DM")) == [""]
 

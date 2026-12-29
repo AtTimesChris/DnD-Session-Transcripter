@@ -1,7 +1,7 @@
 """v2.89: Campaign → Player Assignment… (called People until v2.92): who plays whom in this campaign (people.py), with the character sheet, the sessions
 played and the voice learned; and the list the editor offers in a speaker's Player cell."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QPushButton,
                                QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from . import people as pp
@@ -39,7 +39,7 @@ class PersonDelegate(QStyledItemDelegate):
 class PeopleWindow(QDialog):
     notice_name = "Player Assignment"
 
-    def __init__(self, db, campaign_id, campaign_name="", parent=None):
+    def __init__(self, db, campaign_id, campaign_name="", parent=None, player=""):
         super().__init__(parent)
         self.db, self.campaign_id = db, campaign_id
         self.setWindowTitle(f"Player Assignment · {campaign_name}" if campaign_name else "Player Assignment")
@@ -72,7 +72,11 @@ class PeopleWindow(QDialog):
         self.history_btn.setToolTip("Every refresh of the characters from D&D Beyond, newest first: level, hit points, spells, items and what changed.")
         self.sheets_btn = QPushButton("Character sheets…"); self.sheets_btn.setAutoDefault(False); self.sheets_btn.clicked.connect(self.character_sheets)
         self.sheets_btn.setToolTip("Campaign names and character sheets: link a character with its D&D Beyond sheet, or refresh the sheets.")
-        row.addWidget(self.history_btn); row.addWidget(self.sheets_btn); row.addStretch(); layout.addLayout(row)
+        self.file_btn = QPushButton("Import character file…"); self.file_btn.setAutoDefault(False); self.file_btn.clicked.connect(self.import_file)
+        self.file_btn.setToolTip("Read back a .json file that Character history → Save full character file… wrote: the sheet is there again, without D&D Beyond.")
+        self.cast_btn = QPushButton("Who was in which session…"); self.cast_btn.setAutoDefault(False); self.cast_btn.clicked.connect(self.session_cast)
+        self.cast_btn.setToolTip("Every session with everybody in it: change who was there, or which character they played that evening.")
+        row.addWidget(self.cast_btn); row.addWidget(self.history_btn); row.addWidget(self.sheets_btn); row.addWidget(self.file_btn); row.addStretch(); layout.addLayout(row)
         self.note = tone(QLabel(""), "dim"); self.note.setWordWrap(True); layout.addWidget(self.note)
         row = QHBoxLayout()
         self.add_btn = QPushButton("Add person"); self.add_btn.setAutoDefault(False); self.add_btn.clicked.connect(self.add_person)
@@ -80,12 +84,12 @@ class PeopleWindow(QDialog):
         cancel = QPushButton("Cancel"); cancel.setAutoDefault(False); cancel.clicked.connect(self.reject)
         row.addWidget(self.add_btn); row.addStretch(); row.addWidget(self.save_btn); row.addWidget(cancel); layout.addLayout(row)
         self.first = pp.load(db, campaign_id)
-        self.sessions = db.sessions_played(campaign_id); self._read_sheets()
+        self.sessions, self.cells = pp.attendance(db, campaign_id, self.first); self._read_sheets()
         self.table.currentCellChanged.connect(lambda *_: self.show_about())
         for p in self.first:
             self._put(p)
         if self.first:
-            self.table.selectRow(0)
+            self.table.selectRow(next((r for r, p in enumerate(self.first) if p["player"].casefold() == player.casefold()), 0))
         self.show_about()
         self.note.setText("Nothing is saved until you press Save. A character that is not in Campaign names yet can be typed too; add it there for its other names."
                           if self.first else "Nobody yet: add the people at your table, and they are offered in the editor from the first session on.")
@@ -101,18 +105,7 @@ class PeopleWindow(QDialog):
 
     # ---- v2.92: the selected player
     def _read_sheets(self):
-        """{character, casefolded: (the summary of the newest refresh, when it was checked, its link)}"""
-        from .ddb_import import character_id_from_url
-        newest, self.sheets = {}, {}
-        for snap in self.db.character_snapshots(self.campaign_id):   # newest first
-            newest.setdefault(str(snap["ddb_id"]), snap)
-        for e in self.db.campaign_dictionary_entries(self.campaign_id):
-            try:
-                snap = newest.get(character_id_from_url(e["source_url"]))
-            except ValueError:
-                snap = None
-            if e["source_url"]:
-                self.sheets[str(e["canonical_name"]).casefold()] = (snap["summary"] if snap else {}, str(snap["last_checked"] if snap else "")[:10], e["source_url"])
+        self.sheets = pp.sheets(self.db, self.campaign_id)
 
     def show_about(self):
         import html
@@ -122,6 +115,7 @@ class PeopleWindow(QDialog):
             self.about.setText("<i>Select a player to see their character sheet, the sessions they played and their voice.</i>"); return
         name, who = self.table.item(r, PLAYER).text().strip(), self.table.cellWidget(r, CHARACTER).currentText().strip()
         p = next((x for x in self.first if x["player"].casefold() == name.casefold()), None)
+        unheard = [s["title"] for s in self.sessions if (c := self.cells.get((s["id"], name.casefold()))) and c["here"] and not c["heard"]]
         safe, out = html.escape, [f"<b>{html.escape(name)}</b>"]
         if who and self.table.cellWidget(r, ROLE).currentText() in pp.PLAYS:
             sheet = self.sheets.get(who.casefold())
@@ -129,11 +123,13 @@ class PeopleWindow(QDialog):
             out.append(f"<b>Plays {safe(who)}:</b> " + (safe(line) + (f" · D&amp;D Beyond sheet of {format_day(sheet[1])}" if sheet[1] else "") if line else
                        "the D&amp;D Beyond sheet is linked but was not read yet: Character sheets… → refresh." if sheet else
                        "no D&amp;D Beyond sheet is linked yet: Character sheets… → import it with its link."))
-        for x in pp.played(self.sessions, name):
+        for x in pp.played(self.sessions, self.cells, name):
             days = [d for _t, d in x["sessions"] if d]
             dm = self.table.cellWidget(r, ROLE).currentText() == "DM"
-            out.append(f"<b>{safe(x['character'] or ('Leads the game' if dm else 'No character set'))}</b> in {len(x['sessions'])} session(s)" + (f", {format_day(days[0])} to {format_day(days[-1])}" if len(days) > 1 else f", {format_day(days[0])}" if days else "") +
+            out.append(f"<b>{safe(x['character'] or ('Leads the game' if dm else 'No character set'))}</b> in {len(x['sessions'])} of {len(self.sessions)} session(s)" + (f", {format_day(days[0])} to {format_day(days[-1])}" if len(days) > 1 else f", {format_day(days[0])}" if days else "") +
                        ": " + safe(", ".join(t for t, _d in x["sessions"][:14])) + (" …" if len(x["sessions"]) > 14 else ""))
+        if unheard:
+            out.append(f"<b>Counted as there, though no transcript names them yet:</b> {safe(', '.join(unheard))}. Who was in which session… changes it.")
         if p and p["voices"]:
             n = p.get("voice_runs") or p["voices"]
             out.append(f"<b>Voice:</b> learned from {n} transcript(s), {p['seconds'] / 60:.0f} minutes of Reviewed speech" + (f", though {safe(name)} is in {p['sessions']}" if p["sessions"] > n else "") +
@@ -146,9 +142,33 @@ class PeopleWindow(QDialog):
         from .character_history_dialog import CharacterHistoryDialog
         CharacterHistoryDialog(self.db, self.campaign_id, self).exec()
 
+    def _sessions_of(self, player):
+        n = sum(self.cells.get((s["id"], player.casefold()), {}).get("here", False) for s in self.sessions)
+        return f"{n} of {len(self.sessions)}" if n else ""
+
+    def session_cast(self):
+        from .session_cast_window import SessionCastWindow
+        now = {p["player"].casefold(): p for p in self.values()}
+        people = [{**p, **{k: v for k, v in now.get(p["player"].casefold(), {}).items() if k != "character"}} for p in self.first]   # a character changed here counts from Save on
+        if SessionCastWindow(self.db, self.campaign_id, people, self.characters, self).exec():
+            self.sessions, self.cells = pp.attendance(self.db, self.campaign_id, self.first)
+            for r in range(self.table.rowCount()):
+                self.table.item(r, SESSIONS).setText(self._sessions_of(self.table.item(r, PLAYER).text().strip()))
+            self.show_about()
+
+    def import_file(self):
+        from .character_file_dialog import import_file
+        got = import_file(self, self.db, self.campaign_id)
+        if got:
+            self._names_changed()
+            self.note.setText(f"{got[0]}: " + ("the sheet is kept in Character history." if got[1] else "this sheet was kept already.") + " Choose them under Character now for the player who plays them.")
+
     def character_sheets(self):
         from .campaign_dictionary import CampaignDictionaryDialog
         CampaignDictionaryDialog(self.db, self.campaign_id, self).exec()
+        self._names_changed()
+
+    def _names_changed(self):
         before = self.also; self._read_names()   # v2.95.1: what you changed there is not undone by Save here
         for r in range(self.table.rowCount()):
             box, item = self.table.cellWidget(r, CHARACTER), self.table.item(r, ALSO)
@@ -161,7 +181,7 @@ class PeopleWindow(QDialog):
     def _put(self, p):
         r = self.table.rowCount(); self.table.insertRow(r)
         for c, text in ((PLAYER, p["player"]), (NICK, p["nicknames"]), (ALSO, p["also"]), (EARLIER, p["other_characters"]),
-                        (VOICE, f"{p.get('voice_runs') or p['voices']} transcript(s)" if p["voices"] else "not yet"), (SESSIONS, str(p["sessions"] or ""))):
+                        (VOICE, f"learned ({p.get('voice_runs') or p['voices']} transcripts)" if p["voices"] else "not yet"), (SESSIONS, self._sessions_of(p["player"]))):
             item = QTableWidgetItem(text)
             if c in (VOICE, SESSIONS) or (c == PLAYER and text):   # a name is what voices and transcripts go by: it is not renamed here
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
@@ -202,7 +222,23 @@ class PeopleWindow(QDialog):
         for p in people:
             if " ".join(p["also"].split()) == " ".join(self.also.get(p["character"].casefold(), "").split()):
                 p.pop("also")   # not changed here: Campaign names stays as it is
-        self.db.save_people(self.campaign_id, people)
+        rows = {}
+        for p in people:   # v2.135: another character from some evening on; the sessions before keep the old one
+            old = was.get(p["player"].casefold())
+            if not (old and self.sessions and p["role"] in pp.PLAYS and old["role"] in pp.PLAYS and old["character"] and p["character"]) or pp._spelled_alike(old["character"], p["character"]):
+                continue
+            titles = [s["title"] for s in self.sessions]
+            options = [f"The next session (the {len(titles)} so far keep {old['character']})", *titles[1:], f"Every session ({old['character']} was a mistake)"]
+            choice, ok = QInputDialog.getItem(self, "Player Assignment", f"From which session on does {p['player']} play {p['character']}?", options, 0, False)
+            if not ok:
+                return
+            at = options.index(choice)
+            before = self.sessions if at == 0 else [] if at == len(options) - 1 else self.sessions[:at]
+            key = p["player"].casefold()
+            rows.update({(s["id"], p["player"]): (True, old["character"]) for s in before if self.cells[s["id"], key]["here"] and self.cells[s["id"], key]["character"] == old["character"]})
+            if before and old["character"].casefold() not in {x.casefold() for x in pp._parts(p["other_characters"])}:
+                p["other_characters"] = ", ".join([*pp._parts(p["other_characters"]), old["character"]])
+        self.db.save_people(self.campaign_id, people); self.db.save_session_cast(rows)
         if lost:
             QMessageBox.information(self, "Player Assignment", "Saved. Only these other names could not be kept, because the character is not in Campaign names yet:\n\n" + "\n".join(lost) +
                                     "\n\nAdd the character there first, then fill them in again.")

@@ -23,7 +23,7 @@ def load(db, campaign_id):
     the DM first, then by how many sessions they are in. kept: saved in the People window."""
     if db is None or not campaign_id or not hasattr(db, "people_rows"):
         return []
-    people = {}
+    people, unsaid = {}, {}
 
     def person(name):
         return people.setdefault(name.casefold(), {"player": name, "role": "", "nicknames": "", "character": "", "other_characters": "", "also": "", "hidden": False,
@@ -34,6 +34,8 @@ def load(db, campaign_id):
                 continue
             name, role = str(m.get("player") or "").strip(), str(m.get("role") or "")
             if name.casefold() in NOBODY or role not in (*PLAYS, "DM"):
+                if role in ("", "Unknown") and name.casefold() not in NOBODY:   # v2.135: named, only the role was not chosen
+                    unsaid.setdefault(name.casefold(), set()).add(rec)
                 continue
             p = person(name); p["_roles"][role] = p["_roles"].get(role, 0) + 1; p["_recs"].add(rec)
             p["_nick"] += _parts(m.get("player_nicknames"))
@@ -57,6 +59,8 @@ def load(db, campaign_id):
         p["character"] = (plays.get(key) or ("", ""))[1] or ""
         if not p["character"] and chars and p["role"] in PLAYS:
             p["character"] = max(chars, key=chars.count)
+        if p["role"] in ("Player", "DM"):
+            recs |= unsaid.get(key, set())
         p["sessions"] = len(recs); p["voices"], p["seconds"], p["voice_runs"] = voices.get(key, (0, 0.0, 0))
         if key in saved:
             row = saved[key]
@@ -137,21 +141,84 @@ def _one_name(a, b):
     return x[0] == y[0] or (min(len(x[0]), len(y[0])) >= 3 and (x[0].startswith(y[0]) or y[0].startswith(x[0])))
 
 
-def played(sessions, player):
+def _spelled_alike(a, b):
+    """Two spellings of one name, as typed in a hurry ("Thaila" for "Thalia Reed")."""
+    from difflib import SequenceMatcher
+    if _one_name(a, b):
+        return True
+    x, y = (str(n).casefold().split() for n in (a, b))
+    return bool(x and y) and min(len(x[0]), len(y[0])) >= 4 and SequenceMatcher(None, x[0], y[0]).ratio() >= 0.8
+
+
+def attendance(db, campaign_id, people=None):
+    """v2.135: (sessions, {(session id, player casefolded): {"here", "character", "heard", "auto"}}) for everybody not hidden.
+    By itself (auto): the players and the DM are in every session, a guest where a transcript names them; the character is the one played now, unless
+    another one was written in that session's transcript. What was set by hand goes before that. heard: a transcript of the session names them."""
+    people = [p for p in (load(db, campaign_id) if people is None else people) if not p.get("hidden")]
+    sessions, chosen, cells = db.sessions_played(campaign_id), db.session_cast(campaign_id), {}
+    for s in sessions:
+        for p in people:
+            key = p["player"].strip().casefold(); regular = p["role"] in ("Player", "DM")
+            named = [m for mapping in s["maps"] for sid, m in mapping.items() if not str(sid).startswith("_") and isinstance(m, dict)
+                     and str(m.get("player") or "").strip().casefold() == key and (m.get("role") in (*PLAYS, "DM") or (regular and m.get("role") != "Background"))]
+            role = next((m["role"] for m in named if m.get("role") in (*PLAYS, "DM")), p["role"])
+            now, character = str(p.get("character") or "") if p["role"] in PLAYS else "", ""
+            if role in PLAYS:
+                character = next((c for m in named if (c := str(m.get("character") or "").strip())), "") or now
+                earlier = {c.casefold() for c in _parts(p.get("other_characters"))}
+                if now and character.casefold() not in earlier and _spelled_alike(character, now):
+                    character = now
+            auto = (regular or bool(named), character)
+            here, name = chosen.get((s["id"], key), auto)
+            cells[s["id"], key] = {"here": here, "character": (name or character) if here else "", "heard": bool(named), "auto": auto}
+    return sessions, cells
+
+
+def played(sessions, cells, player):
     """Which character this player had in which sessions: [{"character", "sessions": [(title, day)]}] in the order they were first played.
-    sessions: database.sessions_played. A character written two ways in one line ("Thal", "Thalia Reed") counts as one when one begins like the other."""
+    A character written two ways ("Thal", "Thalia Reed") counts as one when one begins like the other."""
     out = []
-    for title, day, mapping in sessions:
-        names = [str(m.get("character") or "").strip() for sid, m in mapping.items() if not str(sid).startswith("_") and isinstance(m, dict) and str(m.get("role") or "") in (*PLAYS, "DM")
-                 and str(m.get("player") or "").strip().casefold() == str(player).strip().casefold()]
-        if not names:
+    for s in sessions:
+        cell = cells.get((s["id"], str(player).strip().casefold()))
+        if not cell or not cell["here"]:
             continue
-        name = next((n for n in names if n), "")
+        name = cell["character"]
         same = next((x for x in out if _one_name(x["character"], name)), None)
         if same is None:
-            out.append({"character": name, "sessions": [(title, day)]})
+            out.append({"character": name, "sessions": [(s["title"], s["day"])]})
         else:
-            same["character"] = max(same["character"], name, key=len); same["sessions"].append((title, day))
+            same["character"] = max(same["character"], name, key=len); same["sessions"].append((s["title"], s["day"]))
+    return out
+
+
+def sheets(db, campaign_id):
+    """{character, casefolded: (the summary of the newest version kept, when it was checked, its link)}"""
+    from .ddb_import import character_id_from_url
+    newest, out = {}, {}
+    for snap in db.character_snapshots(campaign_id):   # newest first
+        newest.setdefault(str(snap["ddb_id"]), snap)
+    for e in db.campaign_dictionary_entries(campaign_id):
+        if not e["source_url"]:
+            continue
+        try:
+            snap = newest.get(character_id_from_url(e["source_url"]))
+        except ValueError:
+            snap = None
+        out[str(e["canonical_name"]).casefold()] = (snap["summary"] if snap else {}, str(snap["last_checked"] if snap else "")[:10], e["source_url"])
+    return out
+
+
+def cast_lines(db, campaign_id):
+    """The main window's list: [(player, line, tooltip)] of the DM, the players, and the guests who have a character."""
+    people = [p for p in load(db, campaign_id) if not p["hidden"] and (p["role"] in ("Player", "DM") or p["character"])]
+    if not people:
+        return []
+    (sessions, cells), known, out = attendance(db, campaign_id, people), sheets(db, campaign_id), []
+    for p in people:
+        n = sum(cells[s["id"], p["player"].casefold()]["here"] for s in sessions)
+        summary = (known.get(p["character"].casefold()) or ({},))[0] if p["role"] in PLAYS else {}
+        what = "DM" if p["role"] == "DM" else (p["character"] or "no character yet") + (f" · level {summary['level']}" if summary.get("level") else "")
+        out.append((p["player"], f"{p['player']} · {what}", "\n".join(x for x in (sheet_line(summary), f"In {n} of {len(sessions)} session(s).", "Double-click to change who plays whom.") if x)))
     return out
 
 

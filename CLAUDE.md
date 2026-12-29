@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.134)
+# CLAUDE.md (current: v2.135)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -37,6 +37,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   thread-bound: read on the GUI thread before `background.run_blocking_in_thread`.
 - Transcript versions are rows in `transcript_runs`. Segments carry `speaker_confirmed` ("Reviewed"): **reviewed
   segments are never changed by any automatic pass.**
+- Who was in which session (v2.135): `people.attendance` works it out (players and DM everywhere, guests where named); `session_cast` holds only what the user set. The
+  editor and roll finder read characters with `db.player_characters(campaign, recording)`, so an earlier character stays right in earlier sessions.
 - The phone page (v2.122, docs/PHONE_PAGE_PLAN.md): `phone_server` (HTTP, checks who asks) → `phone_desk` (on the GUI thread, one request at a time) drives the real editor and a roll finder that is not shown (`for_phone`).
   No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`app/roll_form.py`) (`_roll_form(fill=)`), never shown.
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the
@@ -82,6 +84,12 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - `.gitignore` is an allow-list (a new file type must be added to it). The GitHub repository is private. App code,
   tooltips, the README and tests (uploaded since 2026-12-03) must not contain real player or character names or quoted
   session lines: use made-up ones, even though the repository is private.
+
+# Compact instructions
+
+When this conversation is compacted (by hand or by itself), keep: what the user asked for in their own words, the established facts (with times, names and figures),
+the agreed plans with what is done and what is left, the rules and house rules in force, the user's corrections of Claude, open questions, and the state of tests and commits.
+Leave out: command output, code that is in the files, and steps that are finished and committed.
 
 ## Working with the user
 

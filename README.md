@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.134
+# Local SessionKeeper — v2.135
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,13 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.134 (current)
+## v2.135 (current)
 
-- **What sounds like a roll and was in no list** is now offered in Possible rolls and in Go through the rolls: a number said alone, a number with words of a roll, dice asked for, a hit or miss with no roll beside it. Over eleven sessions that was 18 to 60 lines in most of them.
-- **Nothing is left out without a trace:** Possible rolls → *Every other number said* lists every remaining line with a number and why it was taken as no roll (feet, levels, time, said just before). The end of Go through the rolls says how many there are.
-- **Who is in a fight** is read from the whole fight, not only from the order called at its start: whom you set as Target / by, and whom the DM introduces later. They stand in the initiative as *joined later* with the time, and as killed when a killing blow is set.
-- **Perhaps also:** names that are not certain are only listed, and *+ Named in this fight…* in Edit initiative… adds one.
-- **Joining late:** initiative rolled by one while a fight goes on belongs to that fight; it no longer starts one of its own.
+- The main window lists the players of the selected campaign with their characters and levels. Double-click one to change who plays whom; right-click for Character history and Import character file.
+- Sessions are counted properly in Player Assignment: the players and the DM count as there in every session. A name with no role chosen, a missing character or a misspelt one no longer makes sessions drop out or appear as another character. The column Voice learned now says that its number is about transcripts a voice was learned from.
+- New: Player Assignment, Who was in which session…: a table where you say who was not there, or which character somebody played that evening. The roll finder of that session follows it.
+- When a player gets another character, the program asks from which session on. The sessions before keep the old character.
+- New: Import character file…, for a file written by Character history, Save full character file…. The whole sheet comes back without D&D Beyond, with its own day, so an old file never replaces a newer sheet.
 
 ## v2.124
 

@@ -126,6 +126,8 @@ class MainWindow(QMainWindow):
         add(m, "Delete campaign…", self.delete_campaign, self.delete_campaign_btn)
         m.addSeparator()
         add(m, "Player Assignment…", self.manage_people, self.people_btn)   # v2.89
+        add(m, "Import character file…", self.import_character_file, self.people_btn,
+            tip="Read back a .json file that Character history → Save full character file… wrote: the sheet is there again, without D&D Beyond.")   # v2.135
         add(m, "Campaign names && character sheets…", self.manage_campaign_dictionary, self.dictionary_btn)
         add(m, "Learn from my edits…", self.learn_from_edits, self.learn_edits_btn)
         m.addSeparator()
@@ -442,7 +444,7 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(QLabel("CAMPAIGNS"))
         self.campaign_list = QListWidget()
         self.campaign_list.currentItemChanged.connect(self.on_campaign_selected)
-        left_layout.addWidget(self.campaign_list, 1)
+        left_layout.addWidget(self.campaign_list, 2)
         row = QHBoxLayout()
         self.add_campaign_btn = QPushButton("＋ New")
         self.edit_campaign_btn = QPushButton("Edit")
@@ -463,7 +465,13 @@ class MainWindow(QMainWindow):
         self.dictionary_btn.clicked.connect(self.manage_campaign_dictionary)
         self.people_btn = QPushButton("Player Assignment")   # v2.89; called People until v2.92
         self.people_btn.setToolTip("Who plays whom in this campaign: nicknames, the character now and before, its D&D Beyond sheet, the voice learned. The editor offers these players for each speaker.")
-        self.people_btn.clicked.connect(self.manage_people)
+        self.people_btn.clicked.connect(lambda: self.manage_people())
+        # v2.135: the players of the selected campaign with their characters
+        left_layout.addWidget(QLabel("PLAYERS AND CHARACTERS"))
+        self.cast_list = QListWidget(); self.cast_list.setToolTip("Who plays whom in the selected campaign. Double-click to change it; right-click for more.")
+        self.cast_list.itemActivated.connect(lambda item: self.manage_people(item.data(Qt.UserRole) or ""))
+        self.cast_list.setContextMenuPolicy(Qt.CustomContextMenu); self.cast_list.customContextMenuRequested.connect(self._cast_menu)
+        left_layout.addWidget(self.cast_list, 3)
         left_layout.addWidget(self.people_btn)
         left_layout.addWidget(self.dictionary_btn)
         left.addWidget(campaigns_panel)
@@ -733,7 +741,43 @@ class MainWindow(QMainWindow):
             self.campaign_list.setCurrentRow(0)
         else:
             self.current_campaign_id = None
-            self.refresh_recordings()
+            self.refresh_cast(); self.refresh_recordings()
+
+    def refresh_cast(self):
+        """v2.135: the players of the selected campaign in the main window."""
+        from .people import cast_lines
+        self.cast_list.clear()
+        lines = cast_lines(self.db, self.current_campaign_id) if self.current_campaign_id else []
+        for player, line, tip in lines or [("", "Nobody yet: double-click to add the people at your table", "")]:
+            item = QListWidgetItem(line); item.setData(Qt.UserRole, player); item.setToolTip(tip); self.cast_list.addItem(item)
+
+    def _cast_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        if not self.current_campaign_id:
+            return
+        item = self.cast_list.itemAt(pos); player = (item.data(Qt.UserRole) or "") if item else ""
+        menu = QMenu(self)
+        for text, run in ((f"Change what {player} plays…" if player else "Player Assignment…", lambda: self.manage_people(player)), ("Character history…", self.character_history),
+                          ("Import character file…", self.import_character_file)):
+            menu.addAction(text).triggered.connect(lambda _=False, run=run: run())
+        menu.exec(self.cast_list.viewport().mapToGlobal(pos))
+
+    def character_history(self):
+        from .character_history_dialog import CharacterHistoryDialog
+        CharacterHistoryDialog(self.db, self.current_campaign_id, self).exec()
+
+    def import_character_file(self):
+        """v2.135: Campaign → Import character file…"""
+        if not self.current_campaign_id:
+            self._notify_main("Choose a campaign first."); return
+        from .character_file_dialog import import_file
+        got = import_file(self, self.db, self.current_campaign_id)
+        if not got:
+            return
+        self.refresh_cast()
+        plays = any(str(c).casefold() == got[0].casefold() for c in self.db.player_characters(self.current_campaign_id).values())
+        self._notify_main(f"{got[0]}: " + ("the sheet is kept in Character history." if got[1] else "this sheet was kept already.") +
+                          ("" if plays else " Nobody plays them yet: double-click a player to choose."))
 
     def on_campaign_selected(self, current, previous):
         if not current:
@@ -748,7 +792,7 @@ class MainWindow(QMainWindow):
                 self.logger.exception("Could not save the last campaign")
         campaign = self.db.get_campaign(self.current_campaign_id)
         self.campaign_heading.setText(f"{campaign['name']}  ·  {campaign['game_system'] or 'Game system not set'}")
-        self.refresh_recordings()
+        self.refresh_cast(); self.refresh_recordings()
 
     def add_campaign(self):
         dialog = CampaignDialog(self)
@@ -2150,13 +2194,15 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, title, f"{done['copies']} copies packed and compared. The database went from {size_text(done['before'])} to {size_text(done['after'])}.\n\n"
                                 f"The backup from before: {done['backup']}\nWhen all is well you can move or delete it yourself.")
 
-    def manage_people(self):
+    def manage_people(self, player=""):
         """v2.89: Campaign → Player Assignment…"""
         if not self.current_campaign_id:
             self._notify_main("Choose a campaign first."); return
         from .people_window import PeopleWindow
         campaign = self.db.get_campaign(self.current_campaign_id) if hasattr(self.db, "get_campaign") else None
-        if PeopleWindow(self.db, self.current_campaign_id, campaign["name"] if campaign else "", self).exec():
+        saved = PeopleWindow(self.db, self.current_campaign_id, campaign["name"] if campaign else "", self, player=player).exec()
+        self.refresh_cast()   # a file or a session changed inside counts without Save too
+        if saved:
             open_ones = [e for e in self._open_editors if getattr(e, "campaign_id", None) == self.current_campaign_id]
             for editor in open_ones:
                 editor.people_changed()
@@ -2365,7 +2411,8 @@ class MainWindow(QMainWindow):
         if not self.current_campaign_id:
             self._notify("Select a campaign first."); return
         dlg=CampaignDictionaryDialog(self.db,self.current_campaign_id,self)
-        if dlg.exec():
+        saved=dlg.exec(); self.refresh_cast()
+        if saved:
             self.logger.info("Campaign dictionary updated for campaign %s",self.current_campaign_id)
             QMessageBox.information(self,"Campaign dictionary saved","Canonical names and aliases are saved locally. Approved canonical names and their legitimate aliases will be used as transcription context.")
 

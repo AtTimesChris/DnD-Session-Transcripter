@@ -48,7 +48,7 @@ SAVES = {"create_campaign": "campaign created", "update_campaign": "campaign", "
          "add_session_event": "event added", "update_session_event": "event", "delete_session_event": "event removed",
          "add_quest": "quest added", "update_quest": "quest", "delete_quest": "quest removed",
          "set_recording_title": "session title", "set_recording_played_on": "session date", "set_roll_types": "roll types",
-         "save_player_characters": "player characters", "save_campaign_dictionary": "campaign names",
+         "save_player_characters": "player characters", "save_session_cast": "who was in which session", "save_campaign_dictionary": "campaign names",
          "save_reference_source": "book", "relink_reference_source": "book file", "set_reference_category": "book category",
          "delete_reference_source": "book removed", "save_campaign_fact": "fact added", "update_campaign_fact": "fact",
          "delete_campaign_fact": "fact removed", "save_vault_index": "vault index", "save_roll_log": "roll log"}

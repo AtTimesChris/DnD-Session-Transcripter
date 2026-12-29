@@ -61,10 +61,16 @@ def test_every_working_window_has_its_own_icon(app):
     assert set(icon.KINDS) >= {"TranscriptEditor", "BackupWindow"} and icon.window_icon("Other") is None
 
 
+def played(*maps, now="", other=""):
+    from types import SimpleNamespace
+    db = SimpleNamespace(sessions_played=lambda c: [{"id": n, "title": str(n), "day": "", "maps": [m]} for n, m in enumerate(maps)], session_cast=lambda c: {})
+    return pp.played(*pp.attendance(db, "c", [{"player": "Sam", "role": "Player", "character": now, "other_characters": other, "hidden": False}]), "Sam")
+
+
 def test_which_character_in_which_session():
     m = lambda who, char: {"S1": {"player": who, "character": char, "role": "Player"}}
-    got = pp.played([("One", "2026-01-01", m("Sam", "Thal")), ("Two", "2026-02-01", m("sam", "Thalia Reed")), ("Three", "", m("Sam", "Brakk")), ("Four", "2026-03-01", m("Sam", "")), ("Five", "2026-04-01", m("Robin", "Thalia"))], "Sam")
-    assert [(x["character"], [t for t, _d in x["sessions"]]) for x in got] == [("Thalia Reed", ["One", "Two"]), ("Brakk", ["Three"]), ("", ["Four"])]
+    got = played(m("Sam", "Thal"), m("sam", "Thalia Reed"), m("Sam", "Brakk"), m("Sam", ""), m("Robin", "Thalia"))
+    assert [(x["character"], [t for t, _d in x["sessions"]]) for x in got] == [("Thalia Reed", ["0", "1"]), ("Brakk", ["2"]), ("", ["3", "4"])]   # v2.135: a player is in every session
     assert pp.sheet_line({"classes": "Rogue 3", "race": "Halfling", "hp_max": 22, "ac_estimate": 16, "passive": {"perception": 13}, "spells": [1, 2]}) == "Rogue 3, Halfling · 22 hit points · AC about 16 · passive Perception 13 · 2 spells"
     assert pp.sheet_line({}) == "" == pp.sheet_line(None)
 
@@ -77,4 +83,4 @@ def test_player_assignment_tells_about_the_selected_player(db, app):
     row = lambda name: next(r for r in range(w.table.rowCount()) if w.table.item(r, PLAYER).text() == name)
     w.table.selectRow(row("Samuel")); text = w.about.text()
     assert "Plays Thorn" in text and "no D&amp;D Beyond sheet is linked yet" in text and "learned from 1 transcript(s), 2 minutes" in text
-    w.table.selectRow(row("Pat")); assert "not learned yet" in w.about.text() and "3 session(s)" in w.about.text()
+    w.table.selectRow(row("Pat")); assert "not learned yet" in w.about.text() and "3 of 3 session(s)" in w.about.text()

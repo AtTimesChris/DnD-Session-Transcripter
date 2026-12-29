@@ -460,12 +460,27 @@ class CampaignDictionaryDialog(QDialog):
             have.add(c["name"].casefold()); added+=1
         QMessageBox.information(self,"D&D Beyond spells & items",f"Added {added} name(s) to the list. Press Save to keep them.")
 
+    def _import_character_file(self,sheet):
+        new=self.db.save_character_snapshot(self.campaign_id,sheet["id"],sheet["url"],sheet["summary"],sheet["payload"],when=sheet["day"]+"T12:00:00+00:00")
+        names=self.ddb_names(); who=names.get(sheet["id"]); added=""
+        if not who:
+            row=next((r for r in range(self.table.rowCount()) if self._text(r,C_NAME).casefold()==sheet["name"].casefold() and not self._text(r,C_URL)),None)
+            who=sheet["name"]; added=" Press Save to keep the link with this sheet."
+            if row is None: self._append(who,"","Character","Character file",True,sheet["url"])
+            else: self.table.item(row,C_URL).setText(sheet["url"])
+        QMessageBox.information(self,"Character imported",f"{who}: "+(f"the sheet of {self._pretty_date(sheet['day'])} is kept in Character history." if new else "this sheet was kept already.")+added)
+
     def import_sheet(self):
         path,_=QFileDialog.getOpenFileName(self,"Import a character sheet","","Character sheets (*.pdf *.json);;PDF files (*.pdf);;JSON files (*.json)")
         if not path:return
         p=Path(path); text=""
         try:
             if p.suffix.lower()==".json":
+                from . import character_files
+                try: sheet=character_files.read(p)   # v2.135: a file Character history saved: the whole sheet comes back, not only the name
+                except ValueError: sheet=None
+                if sheet:
+                    self._import_character_file(sheet); return
                 data=json.loads(p.read_text(encoding="utf-8-sig"))
                 def find_name(obj):
                     if isinstance(obj,dict):

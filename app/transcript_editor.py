@@ -2670,7 +2670,7 @@ class TranscriptEditor(QDialog):
         """{name casefolded: speaker id} for {name} markup: player, nicknames, character (and its first word),
         the speaker label and id, and "DM" when there is one DM. A name shared by several speaker ids goes to the
         one with the most lines."""
-        pc=self.name_db.player_characters(self.campaign_id) if (self.name_db is not None and self.campaign_id and hasattr(self.name_db,"player_characters")) else {}
+        pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id']) if (self.name_db is not None and self.campaign_id and hasattr(self.name_db,"player_characters")) else {}
         counts={}
         for x in self.segments: counts[x.get('speaker_id') or ""]=counts.get(x.get('speaker_id') or "",0)+1
         cands={}
@@ -2691,7 +2691,7 @@ class TranscriptEditor(QDialog):
 
     def _speaker_people(self):
         """v2.51: one entry per speaker id for initials in {name} markup (markup_split.initials_lookup)."""
-        pc=self.name_db.player_characters(self.campaign_id) if (self.name_db is not None and self.campaign_id and hasattr(self.name_db,"player_characters")) else {}
+        pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id']) if (self.name_db is not None and self.campaign_id and hasattr(self.name_db,"player_characters")) else {}
         counts={}
         for x in self.segments: counts[x.get('speaker_id') or ""]=counts.get(x.get('speaker_id') or "",0)+1
         people=[]
@@ -3921,7 +3921,7 @@ class TranscriptEditor(QDialog):
         try:   # v2.73: to credit in-character quotes to the character
             rec=db.get_recording(self.run["recording_id"]) if hasattr(db,"get_recording") else None
             camp=(rec["campaign_id"] if rec is not None and "campaign_id" in rec.keys() else None)
-            characters=db.player_characters(camp) if camp and hasattr(db,"player_characters") else {}
+            characters=db.player_characters(camp,self.run['recording_id']) if camp and hasattr(db,"player_characters") else {}
         except Exception:
             characters={}
         win=QuotesDialog(db,self.run["recording_id"],self.run.get("id",""),lines,self._who,names=list(self.vocabulary_terms or []),dm=dm,play=self._play_range,
@@ -4014,7 +4014,7 @@ class TranscriptEditor(QDialog):
         """v2.83: what the What happened window works from, read from the editor as it is now."""
         db,camp=self.name_db,self.campaign_id
         current=self._read_rows(); mapping=self._values_raw(current)[2]
-        pc={str(k).casefold():v for k,v in (db.player_characters(camp) if camp and hasattr(db,"player_characters") else {}).items() if v}
+        pc={str(k).casefold():v for k,v in (db.player_characters(camp,self.run['recording_id']) if camp and hasattr(db,"player_characters") else {}).items() if v}
         def character(sid):
             m=mapping.get(sid) if isinstance(mapping.get(sid),dict) else {}
             if (m.get("role") or "") not in ("Player","Guest"): return ""
@@ -4203,7 +4203,7 @@ class TranscriptEditor(QDialog):
         def character_of(sid):
             m=self.speaker_map.get(sid,{}) or {}
             player=(m.get("player") or "").strip()
-            return self.name_db.player_characters(self.campaign_id).get(player) or (m.get("character") or "").strip()
+            return self.name_db.player_characters(self.campaign_id,self.run['recording_id']).get(player) or (m.get("character") or "").strip()
         def lookup(sid):
             if role(sid)=="DM": return ("",None,"DM")
             character=character_of(sid)
@@ -4214,7 +4214,7 @@ class TranscriptEditor(QDialog):
             # v2.43: only the people in THIS session's speaker map (any role but DM: a guest or someone in the
             # background can roll for someone too), shown as their character when one is set. It used to list
             # everyone ever saved under Players and characters, so every saved player appeared in every session.
-            pc=self.name_db.player_characters(self.campaign_id)
+            pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id'])
             names=[]
             for k,m in self.speaker_map.items():
                 if not str(k).startswith("_") and isinstance(m,dict) and (m.get("player") or "").strip() and (m.get("role") or "")!="DM":
@@ -4223,7 +4223,7 @@ class TranscriptEditor(QDialog):
             return sorted(dict.fromkeys(names),key=str.casefold)
         def spoken_names():
             # v2.40: names said at the table -> the person a roll is credited to (character if set, else player)
-            pc=self.name_db.player_characters(self.campaign_id); out={}
+            pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id']); out={}
             for k,m in self.speaker_map.items():
                 if str(k).startswith("_") or not isinstance(m,dict) or (m.get("role") or "")=="DM": continue
                 p=(m.get("player") or "").strip()
@@ -4242,7 +4242,7 @@ class TranscriptEditor(QDialog):
         found={}   # v2.124: for the phone page: the rolls are only looked for again when the lines or the people changed (0.8 s for every roll saved)
         def data():
             if first_data: return first_data.pop()
-            now=(getattr(self,"_edit_version",0),self._rows_version,json.dumps(self.speaker_map,sort_keys=True,default=str),sorted(self.name_db.player_characters(self.campaign_id).items()))
+            now=(getattr(self,"_edit_version",0),self._rows_version,json.dumps(self.speaker_map,sort_keys=True,default=str),sorted(self.name_db.player_characters(self.campaign_id,self.run['recording_id']).items()))
             if for_phone and found.get("as")==now: return dict(found["data"])
             d=find_all()
             if for_phone: found.update({"as":now,"data":d})
@@ -4250,7 +4250,7 @@ class TranscriptEditor(QDialog):
         def find_all():
             rows=self._read_rows()
             events=find_rolls(rows,people=spoken_names(),dm=dm_ids)
-            pc=self.name_db.player_characters(self.campaign_id)
+            pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id'])
             names=[c for c in pc.values() if c]+list(pc)
             taken=find_damage_taken(rows,names)
             for t in taken:

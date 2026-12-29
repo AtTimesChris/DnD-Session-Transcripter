@@ -296,6 +296,15 @@ CREATE TABLE IF NOT EXISTS people (
     PRIMARY KEY(campaign_id, player)
 );
 
+-- v2.135: who was in which session with which character, only where you set it by hand (people.attendance works out the rest).
+CREATE TABLE IF NOT EXISTS session_cast (
+    recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    player TEXT NOT NULL COLLATE NOCASE,
+    here INTEGER NOT NULL DEFAULT 1,
+    character_name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(recording_id, player)
+);
+
 -- v2.39: the roll finder's results per transcript version (for session and campaign player stats), and the
 -- corrections the user made in it (pass / fail, who took damage).
 CREATE TABLE IF NOT EXISTS roll_log (
@@ -1292,22 +1301,26 @@ class Database:
                 "INSERT OR REPLACE INTO campaign_mishearings(id,campaign_id,heard_text,intended_text,source_session,status,created_at) VALUES(?,?,?,?,?,?,?)",
                 (str(uuid.uuid4()), campaign_id, heard, intended, "name review", "Candidate" if accept else "Rejected", stamp))
 
-    def save_character_snapshot(self, campaign_id, ddb_id, url, summary, payload=None):
+    def save_character_snapshot(self, campaign_id, ddb_id, url, summary, payload=None, when=None):
         """Store one refresh. An identical summary to the latest one is not stored twice (returns False).
         payload (v2.81): the whole character data as D&D Beyond sent it, kept compressed beside the summary; on an
-        unchanged refresh it replaces the latest row's copy, so the newest data is always kept."""
+        unchanged refresh it replaces the latest row's copy, so the newest data is always kept.
+        when (v2.135): the moment a saved file is from; a sheet kept already, at any time, is not stored again."""
         import zlib
         blob = zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"), 9) if payload is not None else None
         latest = self.character_snapshots(campaign_id, ddb_id, limit=1)
         body = json.dumps(summary, ensure_ascii=False, sort_keys=True)
-        if latest and json.dumps(latest[0]["summary"], ensure_ascii=False, sort_keys=True) == body:
+        if latest and not when and json.dumps(latest[0]["summary"], ensure_ascii=False, sort_keys=True) == body:
             with self.conn:   # same sheet: keep when it was first seen, note when it was last checked
                 self.conn.execute("UPDATE character_snapshots SET last_checked=? WHERE id=?", (now_iso(), latest[0]["id"]))
                 if blob is not None:
                     self.conn.execute("UPDATE character_snapshots SET payload_z=? WHERE id=?", (blob, latest[0]["id"]))
             return False
+        if when and any(json.dumps(s["summary"], ensure_ascii=False, sort_keys=True) == body or (s["has_payload"] and self.character_payload(s["id"]) == payload)
+                        for s in self.character_snapshots(campaign_id, ddb_id)):   # the data too: a later version of the program reads more from the same sheet
+            return False
         with self.conn:
-            stamp = now_iso()
+            stamp = when or now_iso()
             self.conn.execute("INSERT INTO character_snapshots(id,campaign_id,ddb_id,character_name,url,fetched_at,last_checked,summary_json,payload_z) VALUES(?,?,?,?,?,?,?,?,?)",
                               (str(uuid.uuid4()), campaign_id, str(ddb_id), summary.get("name", ""), url or "", stamp, stamp, body, blob))
         return True
@@ -1626,10 +1639,35 @@ class Database:
                         "version": self.meta_get(f"roll_log_version|{run['id']}"), "edited": last[0] if last else None})
         return out
 
-    def player_characters(self, campaign_id):
-        """{player: character name} for a campaign (v2.37)."""
-        return {r["player"]: r["character_name"] for r in
-                self.conn.execute("SELECT player, character_name FROM player_characters WHERE campaign_id=?", (campaign_id,))}
+    def player_characters(self, campaign_id, recording_id=None):
+        """{player: character name} for a campaign (v2.37); with recording_id (v2.135) as you set it for that session."""
+        out = {r["player"]: r["character_name"] for r in
+               self.conn.execute("SELECT player, character_name FROM player_characters WHERE campaign_id=?", (campaign_id,))}
+        if recording_id:
+            names = {p.casefold(): p for p in out}
+            for who, character in self.conn.execute("SELECT player, character_name FROM session_cast WHERE recording_id=? AND here=1 AND character_name<>''", (recording_id,)):
+                out[names.get(who.casefold(), who)] = character
+        return out
+
+    def session_cast(self, campaign_id):
+        """v2.135: {(recording id, player casefolded): (was there, character)} as set by hand."""
+        return {(r[0], r[1].casefold()): (bool(r[2]), r[3]) for r in self.conn.execute(
+            "SELECT s.recording_id, s.player, s.here, s.character_name FROM session_cast s JOIN recordings r ON r.id=s.recording_id WHERE r.campaign_id=?", (campaign_id,))}
+
+    def save_session_cast(self, rows):
+        """rows: {(recording id, player): (was there, character), or None for what the program works out itself}."""
+        with self.conn:
+            for (rec, player), value in rows.items():
+                self.conn.execute("DELETE FROM session_cast WHERE recording_id=? AND player=?", (rec, player))
+                if value is not None:
+                    self.conn.execute("INSERT INTO session_cast(recording_id,player,here,character_name) VALUES(?,?,?,?)", (rec, player, int(value[0]), value[1]))
+
+    def link_character_sheet(self, campaign_id, character, url):
+        """v2.135: this character's D&D Beyond sheet; a name that is not in Campaign names yet is added."""
+        with self.conn:
+            if not self.conn.execute("UPDATE campaign_dictionary SET source_url=? WHERE campaign_id=? AND canonical_name=? COLLATE NOCASE", (url, campaign_id, character)).rowcount:
+                self.conn.execute("INSERT INTO campaign_dictionary(id,campaign_id,canonical_name,category,source,approved_for_whisper,source_url,created_at) VALUES(?,?,?,'Character','Character file',1,?,?)",
+                                  (str(uuid.uuid4()), campaign_id, character, url, now_iso()))
 
     def save_player_characters(self, campaign_id, mapping):
         with self.conn:
@@ -1659,20 +1697,23 @@ class Database:
         return out
 
     def sessions_played(self, campaign_id):
-        """[(session title, day or "", speaker map)] of the newest transcript of every session, in the order played (v2.92)."""
+        """[{"id", "title", "day", "maps"}] of every session in the order played (v2.92); maps: the speaker maps of its transcripts, newest first."""
         from .session_list import parse_day, shown_title
         out = []
         for rec in self.recordings(campaign_id):
-            run = self.conn.execute("SELECT speaker_map_json FROM transcript_runs WHERE recording_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (rec["id"],)).fetchone()
-            try:
-                mapping = json.loads(run[0] or "{}") if run else {}
-            except ValueError:
-                mapping = {}
+            maps = []
+            for run in self.conn.execute("SELECT speaker_map_json FROM transcript_runs WHERE recording_id=? ORDER BY created_at DESC, rowid DESC", (rec["id"],)):
+                try:
+                    mapping = json.loads(run[0] or "{}")
+                except ValueError:
+                    continue
+                if isinstance(mapping, dict):
+                    maps.append(mapping)
             keys = rec.keys()
             title = shown_title(rec["display_title"] if "display_title" in keys else "", rec["filename"])
             day = parse_day((rec["played_on"] if "played_on" in keys else "") or "") or ""
-            out.append((title, str(day or ""), mapping if isinstance(mapping, dict) else {}))
-        return sorted(out, key=lambda x: (x[1] or "9999", x[0].casefold()))
+            out.append({"id": rec["id"], "title": title, "day": str(day or ""), "maps": maps})
+        return sorted(out, key=lambda x: (x["day"] or "9999", x["title"].casefold()))
 
     def voice_counts(self, campaign_id, every_campaign=True):
         """[(person, role, voice samples, seconds, transcripts)] of the voices learned (from every campaign: voices are shared by name)."""

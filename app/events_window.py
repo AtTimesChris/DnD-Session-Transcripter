@@ -22,7 +22,7 @@ class EventsDialog(QDialog):
         super().__init__(parent)
         self.db, self.recording_id, self.selected_span, self.roll_rows = db, recording_id, selected_span, roll_rows
         self.play, self.go_to_time = play, go_to_time
-        self.setWindowTitle("Events" + (f": {session}" if session else "")); self.resize(900, 560)
+        self.setWindowTitle("Events" + (f": {session}" if session else "")); from .window_state import fit_screen; fit_screen(self, 900, 560)
         lay = QVBoxLayout(self)
         intro = QLabel("An event is a stretch of the session with a title (\"The fight at the brewery\"). In the Obsidian session "
                        "note each event is a heading with the quotes and rolls inside it. Select lines in the editor, then "

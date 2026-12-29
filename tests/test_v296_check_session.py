@@ -49,6 +49,7 @@ def test_the_window_counts_goes_there_and_remembers(ed, monkeypatch):   # noqa: 
 
 
 def test_the_button_is_in_the_check_group(ed):   # noqa: F811
+    ed.resize(1450, 900); __import__("PySide6.QtWidgets").QtWidgets.QApplication.processEvents()   # v2.136: in a small window it is behind Tools
     assert "✔ Check session" in [b.text() for b in ed.findChildren(QPushButton)] and ed.check_btn.isVisibleTo(ed)
 
 

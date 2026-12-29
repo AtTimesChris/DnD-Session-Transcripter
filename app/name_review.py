@@ -51,6 +51,15 @@ def lowercase_vocabulary(texts):
     return {w for w, n in lower.items() if n > capital.get(w, 0)}
 
 
+def lower_counts(texts):
+    """v2.136: {word: how often it is written in lower case} in these texts (sound_names: what is an ordinary word)."""
+    out = {}
+    for text in texts:
+        for w, n in _case_counts(str(text or ""))[0].items():
+            out[w] = out.get(w, 0) + n
+    return out
+
+
 _CASE_CACHE = {}
 _SENTENCE_END_CHARS = set('.?!…:;"“”')
 

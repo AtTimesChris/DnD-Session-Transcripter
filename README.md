@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.135
+# Local SessionKeeper — v2.136
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,13 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.135 (current)
+## v2.136 (current)
 
-- The main window lists the players of the selected campaign with their characters and levels. Double-click one to change who plays whom; right-click for Character history and Import character file.
-- Sessions are counted properly in Player Assignment: the players and the DM count as there in every session. A name with no role chosen, a missing character or a misspelt one no longer makes sessions drop out or appear as another character. The column Voice learned now says that its number is about transcripts a voice was learned from.
-- New: Player Assignment, Who was in which session…: a table where you say who was not there, or which character somebody played that evening. The roll finder of that session follows it.
-- When a player gets another character, the program asks from which session on. The sessions before keep the old character.
-- New: Import character file…, for a file written by Character history, Save full character file…. The whole sheet comes back without D&D Beyond, with its own day, so an old file never replaces a newer sheet.
+- The editor's Show list opens with the nine choices of most use, and the speakers. More choices… in the list (or ⋯ More, Show list: every choice) brings the others back; it is remembered. Nothing was removed.
+- Small windows: in the editor the tools and the volume fold behind one button, Tools, and the commands under the lines move into their three menus, so about three more lines fit. The roll finder and the main window use shorter buttons and fewer lines. All of it goes back by itself in a larger window. Windows that opened larger than the screen now fit it.
+- Correct names also offers words that only sound like a name, spell or item (“rare frost” for Ray of Frost). They come after the other suggestions, are never ticked for you, and Tick all shown leaves them alone. A check box switches them off.
+- The score of the roll finder: a list of rolls made from the transcript text no longer counts where you ticked the rolls yourself, so no roll counts twice. The finder itself did not change.
 
 ## v2.124
 

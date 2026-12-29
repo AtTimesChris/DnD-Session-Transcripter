@@ -433,6 +433,7 @@ class MainWindow(QMainWindow):
         tone(self.offline_label, "ok")
         header.addWidget(self.offline_label)
         root.addLayout(header)
+        self._header_widgets = (title, subtitle, self.offline_label)   # v2.136: away while the window is small
 
         splitter = QSplitter(Qt.Horizontal)
         root.addWidget(splitter, 1)
@@ -719,8 +720,16 @@ class MainWindow(QMainWindow):
         self.setStatusBar(QStatusBar())
         self.statusBar().showMessage("Ready")
         self._build_menus()
+        from .small_window import SmallWindow
+        self._small_watch = SmallWindow(self, self._set_small, tall=700)
         from PySide6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence("Ctrl+Shift+F"), self, activated=self.search_transcripts)   # v2.65
+
+    def _set_small(self, on):
+        """v2.136: no title line and a shorter button while the window is small: more room for the sessions."""
+        for w in self._header_widgets:
+            w.setVisible(not on)
+        self.queue_diarize_btn.setText("🗣 Speakers" if on else "🗣 Identify / re-check speakers")
 
     def refresh_campaigns(self, select_id=None):
         self.campaign_list.blockSignals(True)

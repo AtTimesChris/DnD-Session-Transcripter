@@ -473,6 +473,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
         buttons.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         srow = QHBoxLayout(); srow.setSpacing(12); srow.addWidget(self.status, 1); srow.addWidget(self.sheets); srow.addWidget(buttons)
         layout.addLayout(srow)   # v2.83: one line (it was three)
+        # v2.136: a small window: shorter buttons, and the progress in words in the bar's tooltip
+        from .small_window import SmallWindow
+        self._small, self._small_texts = False, [(self.play_on, self.play_on.text(), "▶ Play 30 s"), (pause_btn, pause_btn.text(), "⏯ Pause"), (go, go.text(), "Go to line"),
+                                                 (self.next_btn, self.next_btn.text(), "To check ▶ (U)"), (self.unsure_btn, self.unsure_btn.text(), "Unsure ▶ (⇧U)")]
+        self._small_watch = SmallWindow(self, self._set_small)
         self._edits = {}; self._speaker_edits = {}
         self.status.setTextFormat(Qt.RichText); self.status.linkActivated.connect(self._count_clicked)   # v2.84
         self.status.setToolTip("Click a count to show only those rows. Show → All rows shows everything again.")
@@ -3407,6 +3412,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
         super().showEvent(event)
         self._refit_rows()
 
+    def _set_small(self, on):
+        self._small = on; self.progress.setVisible(not on)
+        for b, long, short in self._small_texts:
+            b.setText(short if on else long)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refit_rows()
@@ -5047,7 +5057,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 from .coverage import covered_total
                 pct = int(round(100 * covered_total(covered) / length))
                 text += f" · {pct}% of the session checked"
-            self.progress.setText(text)
+            self.progress.setText(text); self.progress_bar.setToolTip(text + "\n\nHow much of the session you have checked (ticked rows and stretches with no rolls).")
             self._progress_figures = (pct, done, len(top))   # v2.66: saved when the window closes, for the main window
             if hasattr(self, "progress_bar"):   # v2.65: the same share as a bar, and in the window title
                 self.progress_bar.setValue(max(0, min(100, pct)))
@@ -5981,7 +5991,7 @@ class SessionSummaryDialog(QDialog):
         self.rows, self.fmt_time, self.go = rows or [], fmt_time or (lambda s: f"{s:.0f} s"), go
         self.dm_label, self.open_row, self._wanted = dm_label, open_row, None
         self.setWindowTitle(title)
-        self.resize(1000, 360)
+        from .window_state import fit_screen; fit_screen(self, 1000, 360)
         layout = QVBoxLayout(self)
         tip = QLabel("Counted from the roll finder rows (your Pass / fail and Who corrections included). Damage dealt only adds up "
                      "totals that were said; dice without a total are counted separately. The DM's attacks are counted under the "
@@ -6487,7 +6497,7 @@ class SessionSummaryDialog(QDialog):
             who, (key, label) = table.item(r, 0).data(Qt.UserRole), self._stat_keys[c - 1]
             shown_who = table.item(r, 0).text()
         found = stat_rows(getattr(self, "counted", self.rows), who, key)   # v2.97: only ticked ones when only those are counted
-        dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {summary_label(label)} ({len(found)})"); dlg.resize(1000, 420)
+        dlg = QDialog(self); dlg.setWindowTitle(f"{shown_who}: {summary_label(label)} ({len(found)})"); from .window_state import fit_screen; fit_screen(dlg, 1000, 420)
         lay = QVBoxLayout(dlg)
         many = any(x.get("session") for x in found)
         heads = (["Session"] if many else []) + ["Time", "Roll", "Number", "Pass / fail", "What was said", "Note"]
@@ -6558,7 +6568,7 @@ class CorrectionsDialog(QDialog):
         super().__init__(parent)
         from PySide6.QtWidgets import QTreeWidget
         self.fmt_time, self.go = fmt_time, go
-        self.setWindowTitle("What you corrected"); self.resize(980, 600)
+        self.setWindowTitle("What you corrected"); from .window_state import fit_screen; fit_screen(self, 980, 600)
         lay = QVBoxLayout(self)
         self.head = QLabel(); self.head.setWordWrap(True); lay.addWidget(self.head)
         self.tree = QTreeWidget(); self.tree.setHeaderLabels(["Time", "Who", "Asked for", "Was → now", "Said", "Note"])
@@ -6634,7 +6644,7 @@ class YourChangesDialog(QDialog):
             else:
                 at[k] = [it]; self.together.append(at[k])
         self.setWindowTitle(f"Your changes ({len(items)})")
-        self.resize(1100, 520)
+        from .window_state import fit_screen; fit_screen(self, 1100, 520)
         lay = QVBoxLayout(self)
         tip = QLabel("Every choice you made in this transcript's roll finder, newest first. Tick any made by accident (a list "
                      "changed while scrolling, for example) and press Undo ticked: the row goes back to the finder's own guess. "

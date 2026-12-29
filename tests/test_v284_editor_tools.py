@@ -54,11 +54,11 @@ MENUS = {
     "lines_btn": ["Split at | …", "Bookmark this line", "Bookmarks…", "Tick Reviewed to the next speaker change", "Next line to check", "Mark roll at line…", "Remove duplicates…"],
     "speakers_btn": ["Add speaker", "Merge IDs…", "Undo merge", "Remove speaker…", "Save voiceprints", "Forget remembered initials", "Reset…"],
     "transcript_btn": ["Alternatives…", "Show audit history", "Restore raw"],
-    "more_btn": ["◀ Previous same speaker", "Events… (titled stretches of the session)", "Quests…", "Underline words Whisper was unsure of"]}
+    "more_btn": ["◀ Previous same speaker", "Events… (titled stretches of the session)", "Quests…", "Underline words Whisper was unsure of", "Show list: every choice"]}
 
 
 def items(ed, name):
-    return [a for a in getattr(ed, name).menu().actions() if not a.isSeparator()]
+    return [a for a in getattr(ed, name).menu().actions() if not a.isSeparator() and (a.isVisible() or name == "more_btn")]   # v2.136: some are only there in a small window
 
 
 def test_every_command_is_there_once_with_its_tooltip(make, app):

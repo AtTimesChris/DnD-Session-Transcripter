@@ -13,12 +13,14 @@ KEYS = {"all", "speaker_ids", "unassigned", "role:Guest", "role:Background", "ro
 def test_every_choice_once_and_what_matters_first():
     keys = [k for _h, rows in show_list.GROUPS for k, _l, _t in rows]
     assert len(keys) == len(set(keys)) and set(keys) == KEYS
-    assert keys[0] == "all" and keys[2:4] == ["voice_key", "readings_key"] and keys[-1] == "heard"
+    assert keys[0] == "all" and keys[2:5] == ["voice_key", "readings_key", "check:first"]   # v2.136: those Reviewed for the speaker moved up, to the short list
 
 
 def test_headings_are_read_not_chosen(ed):   # noqa: F811
     f = ed.speaker_filter; heads = [i for i in range(f.count()) if f.itemData(i) is None]
-    assert [f.itemText(i) for i in heads] == [h for h, _r in show_list.GROUPS if h] + [show_list.SPEAKERS]
+    names = [h for h, _r in show_list.GROUPS if h]; names.insert(show_list.SHORT - 1, show_list.MORE)
+    assert [f.itemText(i) for i in heads] == names + [show_list.SPEAKERS]
+    ed._show_every_choice(True)
     assert all(not f.model().item(i).flags() & (Qt.ItemIsEnabled | Qt.ItemIsSelectable) for i in heads)
     f.setCurrentIndex(0); f.setFocus(); seen = []
     for _ in range(f.count()):

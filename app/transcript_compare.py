@@ -50,7 +50,7 @@ class TranscriptComparisonDialog(QDialog):
         self.names = list(names or [])   # v2.77 (N8): campaign names, to count how often each version spells them right
         self._segments = {}
         self.setWindowTitle("Compare Whisper transcript versions")
-        self.resize(1500, 860)
+        from .window_state import fit_screen; fit_screen(self, 1500, 860)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
 

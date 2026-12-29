@@ -58,7 +58,7 @@ class NewNamesDialog(QDialog):
 
     def __init__(self, found, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("New names"); self.resize(900, 520); lay = QVBoxLayout(self)
+        self.setWindowTitle("New names"); from .window_state import fit_screen; fit_screen(self, 900, 520); lay = QVBoxLayout(self)
         tip = QLabel("Names in the points that Campaign names does not have. The spelling may be the transcript's: double-click a name to correct it. Untick what is "
                      "not a name, or is another spelling of one you have. Names used twice or more are ticked.")
         tip.setWordWrap(True); tone(tip, "dim"); lay.addWidget(tip)

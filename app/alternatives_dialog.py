@@ -73,7 +73,7 @@ class AlternativesDialog(QDialog):
         self.padding = padding
         self._play_end = end
         self.setWindowTitle(f"Alternatives · {fmt_time(start)[:8]}–{fmt_time(end)[:8]}")
-        self.resize(1150, 800)
+        from .window_state import fit_screen; fit_screen(self, 1150, 800)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         intro = QLabel("The same stretch transcribed several ways. Highlighted words differ from the transcript; grey lines are "

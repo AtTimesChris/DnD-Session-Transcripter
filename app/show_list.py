@@ -1,10 +1,13 @@
 """v2.100: what the editor's Show list offers, in groups with a heading. Qt-free.
 
 GROUPS: (heading, ((key, label, tooltip), ...)). The key is what the editor filters by and what the activity log says: never change one.
-The group without a heading comes first; the speakers of the session follow under SPEAKERS."""
+The group without a heading comes first; the speakers of the session follow under SPEAKERS.
+v2.136: the first SHORT groups are the list as it opens; the others come with "More choices"."""
 
 SHORT_LINE_SECONDS = 1.5   # v2.51: most speaker mistakes are on lines shorter than this (measured on reviewed sessions)
 SPEAKERS = "One speaker"
+SHORT = 3
+MORE, FEWER = "▸ More choices…", "▾ Fewer choices"
 # v2.106: how "next line" goes through a list. WALKED: every line shown that is not Reviewed yet, in order. TICKED: lists whose lines may be ticked
 # already, so a tick does not say that you had a look. Everywhere else the words most likely wrong come first (doubt.check_order).
 WALKED = ("voice_key", "voice", "short", "over", "check:rest", "doubt")
@@ -24,6 +27,22 @@ GROUPS = (
         ("readings_key", "⚠ Another reading fits better, and it matters",
          "Start here when a whole session is too much to correct: only the lines of “Another reading fits better” where a number, a name or a game word "
          "differs, or that a roll or a point of What happened rests on. The small words elsewhere change nothing in your notes and stats."),
+        ("check:first", "① Check first (words most likely wrong)",
+         "The third of the lines whose words are most likely wrong. On your Reviewed sessions about half of all the lines you had to correct were among these. "
+         "Only lines not yet Reviewed, from Whisper's own certainty about each word; it says nothing about the speaker (Match voices does). Lines you edited "
+         "are not shown. Ctrl+J walks only these while this is chosen."),
+    )),
+    ("To put right", (
+        ("unassigned", "Unassigned",
+         ""),
+        ("dupes", "⚠ Possible duplicates",
+         ""),
+        ("words", "⚠ Reviewed for the speaker, words probably wrong",
+         "Reviewed lines whose words are still Whisper's and are among the 30% it was least sure of: ticked for the speaker, the words perhaps never checked. "
+         "Alt+J plays the next one; put it right, or press Alt+Enter when the words are right: it leaves the list."),
+        ("heard", "⚠ Reviewed, words as Whisper heard them",
+         "Reviewed lines whose words are still exactly what Whisper heard (punctuation and capitals aside): the speaker was checked, the words may not have "
+         "been. Put a line right, or press ✓ Right, next when its words are right: it leaves the list."),
     )),
     ("Who speaks", (
         ("voice", "⚠ Voice fits nobody well (Match voices)",
@@ -38,8 +57,6 @@ GROUPS = (
          "while this is chosen."),
         ("speaker_ids", "All Speaker_## only",
          ""),
-        ("unassigned", "Unassigned",
-         ""),
         ("role:Unknown", "Unknown speakers",
          ""),
         ("role:Guest", "Guests",
@@ -48,10 +65,6 @@ GROUPS = (
          ""),
     )),
     ("The words", (
-        ("check:first", "① Check first (words most likely wrong)",
-         "The third of the lines whose words are most likely wrong. On your Reviewed sessions about half of all the lines you had to correct were among these. "
-         "Only lines not yet Reviewed, from Whisper's own certainty about each word; it says nothing about the speaker (Match voices does). Lines you edited "
-         "are not shown. Ctrl+J walks only these while this is chosen."),
         ("check:next", "② Check next",
          "The next fifth. With ① that found about three quarters of the lines you had to correct. Only lines not yet Reviewed, from Whisper's own certainty "
          "about each word; it says nothing about the speaker (Match voices does). Lines you edited are not shown. Ctrl+J walks only these while this is chosen."),
@@ -68,8 +81,6 @@ GROUPS = (
          ""),
     )),
     ("Lines there twice", (
-        ("dupes", "⚠ Possible duplicates",
-         ""),
         ("loops", "⚠ Repeating text (possible Whisper loop)",
          "Lines that repeat the same words over and over, and (v2.75) lines that say the same words as a line up to 20 seconds before them. Only shown: nothing "
          "is removed."),
@@ -88,13 +99,5 @@ GROUPS = (
          "Lines whose Said as column shows this, set by you or guessed (grey)."),
         ("talk:chat", "😂 Joking / off topic",
          "Lines whose Said as column shows this, set by you or guessed (grey)."),
-    )),
-    ("Reviewed: were the words checked too?", (
-        ("words", "⚠ Reviewed for the speaker, words probably wrong",
-         "Reviewed lines whose words are still Whisper's and are among the 30% it was least sure of: ticked for the speaker, the words perhaps never checked. "
-         "Alt+J plays the next one; put it right, or press Alt+Enter when the words are right: it leaves the list."),
-        ("heard", "⚠ Reviewed, words as Whisper heard them",
-         "Reviewed lines whose words are still exactly what Whisper heard (punctuation and capitals aside): the speaker was checked, the words may not have "
-         "been. Put a line right, or press ✓ Right, next when its words are right: it leaves the list."),
     )),
 )

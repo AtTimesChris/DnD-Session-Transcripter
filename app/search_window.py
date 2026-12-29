@@ -26,7 +26,7 @@ class TranscriptSearchDialog(QDialog):
         self.load_runs, self.open_at = load_runs, open_at
         self.hits, self._runs, self._runs_all = [], None, None
         self.setWindowTitle(f"Search transcripts · {campaign_name}")
-        self.resize(1100, 700)
+        from .window_state import fit_screen; fit_screen(self, 1100, 700)
         lay = QVBoxLayout(self)
         tip = QLabel('Words in every transcript of this campaign. All the words must be on the line, in any order; put '
                      '"words in quotes" to find them together. Case and accents are ignored. Double-click a line (or press '

@@ -11,7 +11,7 @@ class ReferenceTermReviewDialog(QDialog):
     def __init__(self, source_name, terms, parent=None, ticked=None, names=None):
         super().__init__(parent)
         self.setWindowTitle(f"Book names · {source_name}")
-        self.resize(640, 680)
+        from .window_state import fit_screen; fit_screen(self, 640, 680)
         self.names = set(names if names is not None else terms)
         layout = QVBoxLayout(self)
         info = QLabel(

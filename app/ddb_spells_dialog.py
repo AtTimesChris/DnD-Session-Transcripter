@@ -20,7 +20,7 @@ class SpellsItemsDialog(QDialog):
         self.rows = rows
         known = {e.casefold() for e in existing}
         self.setWindowTitle("D&D Beyond spells, items and feats")
-        self.resize(1100, 640)
+        from .window_state import fit_screen; fit_screen(self, 1100, 640)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         who = sorted({w for r in rows for w in str(r.get("who") or "").split(", ") if w})

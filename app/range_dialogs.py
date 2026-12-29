@@ -130,7 +130,7 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         self.play, self.fmt_time, self.speaker_label, self.is_playing = play, fmt_time, speaker_label, is_playing
         self._init_playback(pause)
         self.setWindowTitle("Compare and merge re-transcribed range" + ("s" if len(self.ranges) > 1 else ""))
-        self.resize(1300, 700)
+        from .window_state import fit_screen; fit_screen(self, 1300, 700)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         where = (f"{fmt_time(start)} – {fmt_time(end)}" if len(self.ranges) == 1 else f"{len(self.ranges)} ranges")
@@ -483,7 +483,7 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
                 continue
         self.chosen, self.ranges, self.ticked = None, [], set()
         self.setWindowTitle("Suggested ranges to re-transcribe")
-        self.resize(1180, 640)
+        from .window_state import fit_screen; fit_screen(self, 1180, 640)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         intro = QLabel("Places where Whisper may have missed or garbled speech. Listen first; if it sounds wrong, tick it (or several) "

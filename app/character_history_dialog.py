@@ -29,7 +29,7 @@ class CharacterHistoryDialog(QDialog):
                 except Exception: pass
         self.names = names
         self.setWindowTitle("Character history (D&D Beyond refreshes)")
-        self.resize(1150, 650)
+        from .window_state import fit_screen; fit_screen(self, 1150, 650)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         intro = QLabel("Each time a character is refreshed from D&D Beyond (Refresh selected D&D Beyond, or D&D Beyond spells & items) "

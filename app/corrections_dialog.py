@@ -157,7 +157,7 @@ class ImportClipsDialog(QDialog):
         super().__init__(parent)
         self.rows = rows
         self.setWindowTitle("Choose clips to carry over")
-        self.resize(1000, 600)
+        from .window_state import fit_screen; fit_screen(self, 1000, 600)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         note = QLabel("Tick the clips whose TEXT and timestamps should replace the new transcript. Clips you edited are ticked "

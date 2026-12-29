@@ -651,6 +651,8 @@ class TranscriptEditor(QDialog):
                          "edited have lost Whisper's word list, so they show none.")
         doubt.toggled.connect(self.set_underline_doubt)
         more.aboutToShow.connect(lambda: [ (a.setEnabled(b.isEnabled()), a.setText(b.text())) for a,b in self._more_actions])
+        every=more.addAction("Show list: every choice"); every.setCheckable(True); every.setToolTip("The Show list opens with the choices of most use. On: all of them. The same as More choices… in the list.")
+        every.toggled.connect(lambda on: self._show_every_choice(on)); self._every_action=every   # v2.136
         self.more_btn.setMenu(more)
         from .flow_layout import FlowLayout   # v2.72: these rows wrap when the window is narrow
         self.transport=FlowLayout(spacing=6)
@@ -698,13 +700,19 @@ class TranscriptEditor(QDialog):
         filter_row=FlowLayout(spacing=6); filter_row.addWidget(tag("Show"))
         self.speaker_filter=QComboBox(); self.speaker_filter.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); self.speaker_filter.setMinimumContentsLength(18)   # v2.72: not as wide as its longest entry
         from . import show_list   # v2.100: the choices, their tips and their headings
-        for heading,choices in show_list.GROUPS:
+        self._filter_extra=[]   # v2.136: the rows that come with "More choices"
+        for number,(heading,choices) in enumerate(show_list.GROUPS):
+            first=self.speaker_filter.count()
+            if number==show_list.SHORT: self._filter_heading(show_list.MORE); self._filter_more=first; first+=1
             if heading: self._filter_heading(heading)
             for key,label,tip in choices:
                 self.speaker_filter.addItem(label,key)
                 if tip: self.speaker_filter.setItemData(self.speaker_filter.count()-1,tip,Qt.ToolTipRole)
+            if number>=show_list.SHORT: self._filter_extra+=range(first,self.speaker_filter.count())
         self._filter_heading(show_list.SPEAKERS)
         self._fixed_filters=self.speaker_filter.count(); self.speaker_filter.setMaxVisibleItems(40)   # all of them without scrolling
+        self.speaker_filter.view().viewport().installEventFilter(self)   # a click on More choices opens the rest and keeps the list open
+        from .window_state import get_value as _kept; self._show_every_choice(str(_kept("editor/show_every_choice","false")).lower()=="true",keep=False)
         self.speaker_filter.currentIndexChanged.connect(self.apply_speaker_filter)
         filter_row.addWidget(self.speaker_filter)
         self.play_shown_btn=QPushButton("▶ Play shown"); self.play_shown_btn.setToolTip(self.play_filtered_btn.toolTip()+" ■ stops it.")   # v2.83: was only under ⋯ More
@@ -719,7 +727,10 @@ class TranscriptEditor(QDialog):
         for b in (self.undo_btn,self.redo_btn,self.find_toggle_btn): filter_row.addWidget(b)
         # v2.83: how it sounds, on this row: on the playback row they made it wrap onto a second one
         filter_row.addSpacing(6); filter_row.addWidget(tag("Speed")); filter_row.addWidget(self.speed_slider); filter_row.addWidget(self.speed_label)
-        filter_row.addWidget(QLabel("🔊")); filter_row.addWidget(self.volume_slider); filter_row.addWidget(self.volume_label); filter_row.addWidget(self.boost_combo)
+        self.volume_sign=QLabel("🔊"); filter_row.addWidget(self.volume_sign); filter_row.addWidget(self.volume_slider); filter_row.addWidget(self.volume_label); filter_row.addWidget(self.boost_combo)
+        self.small_tools_btn=QPushButton("▸ Tools"); self.small_tools_btn.setCheckable(True); self.small_tools_btn.setAutoDefault(False); self.small_tools_btn.hide()   # v2.136: only in a small window
+        self.small_tools_btn.setToolTip("This window is small, so the tools (Check session, Roll finder, What happened …) and the volume are folded away to leave room for the lines. Press to show or hide them.")
+        self.small_tools_btn.toggled.connect(self._small_tools); self.transport.insertWidget(self.transport.indexOf(self.more_btn)+1,self.small_tools_btn)
         self.filter_row=filter_row
         filter_row.addStretch(); root.addLayout(filter_row)
         # v2.67: the review tools with where you are in each, and the window toggles, on one line
@@ -991,6 +1002,18 @@ class TranscriptEditor(QDialog):
         self._render_segments()
         self._load_history()
         self._update_coverage()
+        # v2.136: a small window: the tools behind one button, the commands under the lines in their three menus
+        from PySide6.QtGui import QAction
+        from .small_window import Folded,SmallWindow
+        self._small=False; self._lower_buttons=Folded([*self.action_btns,self.panel_btn]); self._small_actions=[]
+        items=[self.tools_row.itemAt(i).widget() for i in range(self.tools_row.count())]
+        self._tools_folded=Folded([w for w in items if w is not None]+[self.volume_sign,self.volume_slider,self.volume_label,self.boost_combo])
+        for btn,buttons in ((self.lines_btn,self.action_btns[0:4]),(self.speakers_btn,(self.panel_btn,*self.action_btns[4:6])),(self.transcript_btn,self.action_btns[6:9])):
+            menu=btn.menu(); before=menu.actions()[0]; line=menu.insertSeparator(before); line.setVisible(False); self._small_actions.append((line,None))
+            for b in buttons:
+                act=QAction(b.text(),menu); act.setToolTip(b.toolTip()); act.triggered.connect(lambda _=False,b=b: b.click()); act.setVisible(False); menu.insertAction(line,act); self._small_actions.append((act,b))
+            menu.aboutToShow.connect(lambda: [(a.setText(b.text()),a.setEnabled(b.isEnabled())) for a,b in self._small_actions if b is not None])
+        self._small_watch=SmallWindow(self,self._set_small)
         from .window_state import get_value
         try: self._panel_height=int(get_value("editor/speakers_height",0)) or None
         except (TypeError,ValueError): self._panel_height=None
@@ -1677,6 +1700,19 @@ class TranscriptEditor(QDialog):
         item.setFlags(Qt.NoItemFlags); font=item.font(); font.setBold(True); item.setFont(font)
         from .theme import palette_link; from PySide6.QtGui import QBrush,QColor; item.setForeground(QBrush(QColor(palette_link())))
 
+    def _show_every_choice(self,on,keep=True):
+        """v2.136: the Show list with every choice, or only the ones of most use. A choice made elsewhere (Check session) works either way."""
+        from .show_list import FEWER,MORE
+        self._every_choice=on; model,view=self.speaker_filter.model(),self.speaker_filter.view()
+        for row in self._filter_extra:
+            view.setRowHidden(row,not on)
+            if self.speaker_filter.itemData(row) is not None: model.item(row).setFlags(Qt.ItemIsEnabled|Qt.ItemIsSelectable if on else Qt.NoItemFlags)   # the arrow keys pass over what is not in sight
+        self.speaker_filter.setItemText(self._filter_more,FEWER if on else MORE)
+        if hasattr(self,"_every_action"): self._every_action.blockSignals(True); self._every_action.setChecked(on); self._every_action.blockSignals(False)
+        if keep:
+            from .window_state import set_value
+            set_value("editor/show_every_choice","true" if on else "false")
+
     def _refresh_filter_speakers(self):
         current=self.speaker_filter.currentData() if hasattr(self,"speaker_filter") else "all"
         self.speaker_filter.blockSignals(True)
@@ -2147,6 +2183,22 @@ class TranscriptEditor(QDialog):
     def _keep_line_in_sight(self):
         row=self.table.currentRow()
         if row>=0: self.table.scrollTo(self.table.model().index(row,3))
+
+    def _set_small(self,on):
+        """v2.136: the window became small (more room for the lines) or large again."""
+        from .window_state import get_value
+        self._small=on; self.small_tools_btn.setVisible(on)
+        for act,_b in self._small_actions: act.setVisible(on)
+        self._lower_buttons.fold(on)
+        if on: self.small_tools_btn.setChecked(str(get_value("editor/small_tools","false")).lower()=="true")
+        self._tools_folded.fold(on and not self.small_tools_btn.isChecked())
+        self.small_tools_btn.setText("▾ Tools" if self.small_tools_btn.isChecked() else "▸ Tools")
+        QTimer.singleShot(0,self._fit_lower)
+
+    def _small_tools(self,on):
+        from .window_state import set_value
+        set_value("editor/small_tools","true" if on else "false"); self.small_tools_btn.setText("▾ Tools" if on else "▸ Tools")
+        self._tools_folded.fold(self._small and not on)
 
     def _panel_dragged(self, *_):
         from .window_state import set_value
@@ -2824,6 +2876,12 @@ class TranscriptEditor(QDialog):
         works as before (a new line in the text)."""
         try:
             from PySide6.QtCore import QEvent
+            if event.type() in (QEvent.MouseButtonPress,QEvent.MouseButtonRelease) and hasattr(self,"_filter_more") and obj is self.speaker_filter.view().viewport():   # v2.136
+                if self.speaker_filter.view().indexAt(event.position().toPoint()).row()==self._filter_more:
+                    if event.type()==QEvent.MouseButtonRelease:
+                        self._show_every_choice(not self._every_choice); self.speaker_filter.hidePopup(); QTimer.singleShot(0,self.speaker_filter.showPopup)   # opened again: as tall as what is in it now
+                    return True
+                return False
             # v2.84.1: rows are built just before they come into sight, when their box does not have the column's width yet: the
             # text wraps more, the row is made for that and stayed too tall. Fitted again whenever the box changes width.
             if event.type()==QEvent.Resize and isinstance(obj,QPlainTextEdit) and event.size().width()!=event.oldSize().width():
@@ -3002,7 +3060,15 @@ class TranscriptEditor(QDialog):
             if hasattr(db,fn):
                 try: known|=set(getattr(db,fn)(self.campaign_id))
                 except Exception: pass
-        return segs,lower,NameIndex(rows,accepted,rejected,sorted(people,key=str.casefold),book_names=books,known_words=known)
+        index=NameIndex(rows,accepted,rejected,sorted(people,key=str.casefold),book_names=books,known_words=known)
+        from .name_review import lower_counts   # v2.136: for the words that only sound like a name (sound_names)
+        index.lower_counts=lower_counts(texts+[s['text'] for s in segs]); index.sheet_names=[]
+        if hasattr(db,'character_snapshots'):
+            from .other_readings import sheet_names
+            newest={}
+            for snap in db.character_snapshots(self.campaign_id): newest.setdefault(snap['ddb_id'],snap)
+            index.sheet_names=sorted({n for snap in newest.values() for n in sheet_names(snap['summary']) if ' ' in n})   # one word ("Staff") is an ordinary word too often
+        return segs,lower,index
 
     @_log_if_slow()
     def _apply_name_corrections(self,chosen):

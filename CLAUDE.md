@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.135)
+# CLAUDE.md (current: v2.136)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -60,6 +60,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Roll finder: rows are of three types (`roll`, `taken`, `line`); only `roll` / `taken` reach the roll log and stats.
   Choices live in `roll_overrides` by line key; detection changes are re-scored with `roll_eval.py` before keeping.
   Details: docs/DESIGN_NOTES "Roll finder: how it is built".
+- `small_window.SmallWindow(window, change)` tells a window when it is small (under 1150 x 760); a new row of buttons in the editor or roll finder must be folded or
+  shortened there too. First sizes of windows go through `window_state.fit_screen`.
 - A tick must never change a figure: a kept Who that equals the finder's (`who_auto`) is not a choice (`_yours`), and a plain tick does not rebuild (`_show_ticks`); set `_behind` when a choice needs it.
 - `roll_finder.RESULTS_SINCE`: raise it to the new version with every change of what is found or counted, so the Campaign summary offers to work old figures out again.
 - Whisper settings (prompt = campaign names only, hotwords off, punctuation hint, faster-whisper 1.2.1) and book-name

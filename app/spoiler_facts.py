@@ -11,7 +11,7 @@ class SpoilerFactsDialog(QDialog):
         self.db = db
         self.campaign_id = campaign_id
         self.setWindowTitle("Spoiler-aware campaign facts")
-        self.resize(1000, 600)
+        from .window_state import fit_screen; fit_screen(self, 1000, 600)
         layout = QVBoxLayout(self)
         note = QLabel(
             "Facts are tracked individually. Encountering an NPC does not reveal their hidden identity or backstory. "

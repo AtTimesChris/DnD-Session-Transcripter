@@ -146,15 +146,17 @@ def _twin(row, pool, used):
     return None
 
 
-def score(answers, rows, start, end, characters=None):
+def score(answers, rows, start, end, characters=None, heard=()):
     """answers: [{t, also, who, kind, total, outcome, nat, check}] (kind 'npc' is listed only). rows: the roll
     finder's rows ({type, start, kind, check, result{total}, player, character, outcome}).
+    heard (v2.136): stretches [[start, end]] that count nothing here; answers and rows there are still matched, so their neighbours are judged as before.
     -> {"counts": {class: n}, "by_kind": {kind: {found, missed}}, "items": [(class, time, text)]}."""
+    skip = lambda t: any(a - 2 <= t <= b + 2 for a, b in heard)
     inside = [a for a in answers if start <= a["t"] <= end]
     real = [a for a in inside if a["kind"] != "npc"]
     npc = [a for a in inside if a["kind"] == "npc"]
     pool = [r for r in rows if r.get("type") == "roll" and start - NEAR <= float(r.get("start") or 0) <= end + NEAR]
-    inside_it = lambda r: start - 2 <= float(r.get("start") or 0) <= end + 2
+    inside_it = lambda r: start - 2 <= float(r.get("start") or 0) <= end + 2 and not skip(float(r.get("start") or 0))
     used, matched = set(), {}
     # best pairs first: same family, then same total, then nearest
     pairs = []
@@ -182,9 +184,12 @@ def score(answers, rows, start, end, characters=None):
     hidden = folded(pool)
     # v2.86: a checked stretch can be 2 seconds long and a row starts at its ask, 3 seconds before: such a row can be the answer's,
     # but outside the stretch nothing was checked, so it never counts as "not a roll"
-    counted = [r for ri, r in enumerate(pool) if ri in used or inside_it(r)]
-    counts["answers"] = len(real); counts["rows"] = len(counted); counts["rows shown"] = sum(id(r) not in hidden for r in counted)
+    away = {matched[ai] for ai, a in enumerate(real) if ai in matched and skip(a["t"])}
+    counted = [r for ri, r in enumerate(pool) if (ri in used and ri not in away) or inside_it(r)]
+    counts["answers"] = sum(not skip(a["t"]) for a in real); counts["rows"] = len(counted); counts["rows shown"] = sum(id(r) not in hidden for r in counted)
     for ai, a in enumerate(real):
+        if skip(a["t"]):
+            continue
         k = by_kind.setdefault(a["kind"], {"found": 0, "missed": 0})
         label = f"{a['who']} {a['kind']} {a.get('total') if a.get('total') is not None else ''}".strip()
         if ai not in matched:
@@ -353,7 +358,7 @@ def score_stretches(answers, rows, characters=None):
     """score() over each checked stretch of an answers file, added together (same shape as score())."""
     total = None
     for a, b in answers.get("stretches") or ([[answers["start"], answers["end"]]] if answers.get("start") is not None else []):
-        part = score(answers.get("rolls") or [], rows, a, b, characters)
+        part = score(answers.get("rolls") or [], rows, a, b, characters, answers.get("heard") or ())
         if total is None:
             total = part; continue
         for k, v in part["counts"].items():
@@ -363,6 +368,19 @@ def score_stretches(answers, rows, characters=None):
             slot["found"] += v["found"]; slot["missed"] += v["missed"]
         total["items"] += part["items"]
     return total or {"counts": {}, "by_kind": {}, "items": []}
+
+
+def not_heard_yet(answers, checked):
+    """v2.136: a list made from the transcript text alone ("checked": false) counts only where you have not listened: the stretches you ticked Checked in the
+    same transcript (checked: that answers file) are taken out of it. -> the answers with those stretches as "heard" (see score), or None when nothing is left."""
+    if answers.get("checked") or answers.get("start") is None or not checked or checked.get("use") is False:
+        return answers
+    start, end = float(answers["start"]), float(answers["end"]); left, heard = [[start, end]], []
+    for a, b in checked.get("stretches") or []:
+        if b > start and a < end:
+            heard.append([a, b])
+        left = [part for x, y in left for part in ([[x, y]] if b <= x or a >= y else [[x, a], [b, y]]) if part[1] - part[0] > 2 * NEAR]
+    return dict(answers, heard=heard) if left else None
 
 
 def finder_rows(rows):
@@ -396,6 +414,14 @@ def score_all(code_dir=".", db_path="data/localsessionkeeper.sqlite3", answers_d
             out(f"{os.path.basename(f)}: not read ({exc})"); continue
         if answers.get("use") is False:   # v2.77 (N52): you said No to scoring this session's ticked rows
             out(f"{answers.get('name') or os.path.basename(f)}: ticked rows not used for the score (your choice)"); continue
+        if not answers.get("checked"):
+            yours = os.path.join(answers_dir, "checked", f"{answers.get('run')}.json")
+            try:
+                answers = not_heard_yet(answers, json.load(open(yours, encoding="utf-8")) if os.path.exists(yours) else None)
+            except (ValueError, OSError):
+                pass   # your ticks cannot be read: the list counts whole, as before
+            if answers is None:
+                out(f"{os.path.basename(f)}: you have checked all of it, so only your own ticks count"); continue
         row = db.conn.execute("select t.*, rec.campaign_id cid from transcript_runs t join recordings rec on rec.id=t.recording_id "
                               "where t.id=?", (answers.get("run"),)).fetchone()
         if not row:
@@ -451,9 +477,11 @@ def kind_lines(kinds):
 
 
 def worse_than(saved, now):
-    """v2.74: True when fewer rolls are found in total than in the saved counts (the check RUN_TESTS.bat makes)."""
-    total = lambda r: int((r.get("TOTAL") or {}).get("found", 0))
-    return total(now) < total(saved)
+    """v2.74: True when a smaller share of the rolls is found than in the saved counts (the check RUN_TESTS.bat makes)."""
+    a, b = ((r.get("TOTAL") or {}) for r in (saved, now))
+    if a.get("answers") and b.get("answers"):   # v2.136: the share, as there are more or fewer answers when you tick rolls
+        return b.get("found", 0) * a["answers"] < a.get("found", 0) * b["answers"]
+    return int(b.get("found", 0)) < int(a.get("found", 0))
 
 
 def history(folder):

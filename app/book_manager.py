@@ -648,7 +648,7 @@ class DdbReviewDialog(QDialog):
         from PySide6.QtWidgets import QComboBox, QCheckBox
         self.found, self.categories = found, categories
         self.setWindowTitle("D&D Beyond details")
-        self.resize(1250, 520)
+        from .window_state import fit_screen; fit_screen(self, 1250, 520)
         layout = QVBoxLayout(self)
         tip = QLabel("Matched by the book's file name in D&D Beyond's public catalogue. A year in the name picks the edition "
                      "(2024 or later = the 2024 book); a file that is one part of a book is matched to the whole book (“part "

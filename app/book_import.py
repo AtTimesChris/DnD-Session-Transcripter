@@ -30,7 +30,7 @@ class BookImportDialog(QDialog):
         self.categories = categories
         self.existing = {os.path.normcase(str(Path(p).resolve())) for p in existing}
         self.setWindowTitle(f"Import books ({len(paths)})")
-        self.resize(1350, 620)
+        from .window_state import fit_screen; fit_screen(self, 1350, 620)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         layout = QVBoxLayout(self)
         tip = QLabel("Check each book's title, D&D Beyond match and category, untick any you do not want, then press Import. "

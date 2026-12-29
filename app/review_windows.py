@@ -31,7 +31,7 @@ class DuplicateReviewDialog(QDialog):
         self.segments, self.play = segments, play
         self.groups = group_pairs(segments, pairs)
         self.setWindowTitle(f"Review possible duplicates ({len(self.groups)})")
-        self.resize(1300, 680)
+        from .window_state import fit_screen; fit_screen(self, 1300, 680)
         lay = QVBoxLayout(self)
         tip = QLabel("One row per line A with the lines it repeats (B). Listen with ▶, then choose what to remove and the kept "
                      "line's times: own (nothing changes), the earlier start, the later end, both, or line up by words (each "
@@ -173,7 +173,7 @@ class UnknownSpeakersDialog(QDialog):
         self.segments, self.speaker_ids, self.play, self.label, self.fmt = segments, list(speaker_ids), play, speaker_label, fmt_time
         self._changes = {}
         self.setWindowTitle("Unknown speakers")
-        self.resize(1150, 680)
+        from .window_state import fit_screen; fit_screen(self, 1150, 680)
         lay = QVBoxLayout(self)
         tip = QLabel("Speakers with no player set, and lines with no speaker. Pick one on the left, listen to its lines and give "
                      "them to the right speaker: one by one in the list, or all shown with the button. Reviewed lines are only "
@@ -316,7 +316,7 @@ class VoiceMatchDialog(QDialog):
         self.choose, self.label, self.fmt, self.play = choose, label, fmt_time, play
         self.people = [(str(n), str(i)) for n, i in people]
         self.by_hand, self.unticked = {}, set()   # {edit_id: (player, speaker id)}; kept while the lists above change
-        self.setWindowTitle("Match voices"); self.resize(1000, 640)
+        self.setWindowTitle("Match voices"); from .window_state import fit_screen; fit_screen(self, 1000, 640)
         lay = QVBoxLayout(self)
         tip = QLabel(summary + " Below are the lines that would get another speaker. Untick a line to leave it as it is; Space or a "
                      "double-click plays it. Reviewed lines are never changed, the lines are not ticked Reviewed, and one Ctrl+Z "
@@ -473,7 +473,7 @@ class MissedSpeechDialog(QDialog):
     def __init__(self, heard, label, fmt_time, play=None, parent=None, counts=None):
         super().__init__(parent)
         self.heard, self.label, self.fmt, self.play, self.counts = list(heard), label, fmt_time, play, dict(counts or {})
-        self.setWindowTitle("Missed speech"); self.resize(980, 600)
+        self.setWindowTitle("Missed speech"); from .window_state import fit_screen; fit_screen(self, 980, 600)
         lay = QVBoxLayout(self)
         tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
                      "about two thirds of the ticked lines were speech that belonged in it; the words are often only partly right. Space or a "

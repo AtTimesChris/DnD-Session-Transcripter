@@ -23,6 +23,8 @@ def _why(s):
         if s["kind"] == "possible":   # v2.47: one word of a longer name differs ("House of Illusions")
             return f"Possible: one word differs ({s['score']:.0%}) · {where}"
         return f"Book name ({s['score']:.0%} close) · {where}"
+    if s["kind"] == "sound":   # v2.136
+        return f"Sounds like it ({s['score']:.0%})"
     return (f"Split name ({s['score']:.0%} close)" if s["kind"] == "split" else f"Near miss ({s['score']:.0%} close)")
 
 
@@ -86,7 +88,11 @@ class NameReviewDialog(QDialog):
                                   "decides how close it must be, and the highest level wins: the adventure you are running first, "
                                   "then the rules books. Books set to Off are never used. A longer name from the Campaign book with one "
                                   "word different (“House of Illusions”) is offered as Possible.")
-        for w in (self.hide_known, self.use_books):
+        self.by_sound = QCheckBox("Also words that only sound like a name")
+        self.by_sound.setChecked(True); self.by_sound.setVisible(hasattr(index, "lower_counts"))
+        self.by_sound.setToolTip("Ordinary words that sound like a campaign name, or like a spell or item on a character sheet (“rare frost” for Ray of Frost). They come after the other suggestions, on lines "
+                                 "not yet Reviewed. About 4 in 10 are right, so listen first: “Tick all shown” leaves them alone.")
+        for w in (self.hide_known, self.use_books, self.by_sound):
             w.toggled.connect(lambda *_: self._scan()); opts.addWidget(w)
         opts.addStretch(); layout.addLayout(opts)
 
@@ -177,6 +183,12 @@ class NameReviewDialog(QDialog):
             self.suggestions, self.skipped = find_suggestions(self.segments, self.index, self.lower_vocab, self.threshold.value(),
                                                               skip_known=bool(hide and hide.isChecked()),
                                                               use_books=bool(books and books.isChecked()), include_reviewed=True)
+            by_sound = getattr(self, "by_sound", None)
+            if by_sound is not None and by_sound.isChecked() and hasattr(self.index, "lower_counts"):
+                from . import sound_names
+                heard = sound_names.find(self.segments, self.index, self.index.lower_counts, self.index.sheet_names, self.suggestions)
+                at = next((i for i, s in enumerate(self.suggestions) if s.get("reviewed")), len(self.suggestions))
+                self.suggestions[at:at] = heard   # before the Reviewed lines, which stay last
         finally:
             QApplication.restoreOverrideCursor()
         self.table.setRowCount(0)
@@ -278,6 +290,8 @@ class NameReviewDialog(QDialog):
                 continue
             if state == Qt.Checked and self.suggestions[r].get("reviewed"):
                 continue   # v2.60: a Reviewed line is ticked only one at a time, by you
+            if state == Qt.Checked and self.suggestions[r]["kind"] == "sound":
+                continue   # v2.136: only a sound-alike: listen first
             self.table.item(r, 0).setCheckState(state)
 
     def _choice(self, r):

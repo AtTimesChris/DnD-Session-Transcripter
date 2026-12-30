@@ -513,7 +513,7 @@ class BookManagerDialog(QDialog):
         if not rows:
             return
         from .reference_library import term_review
-        from .background import run_blocking_in_thread
+        from .background import run_blocking_in_thread, step
 
         # the database is read here (SQLite connections belong to the thread that made them); only the finding runs off it
         texts = {s["id"]: self.db.reference_content(s["id"]) for s in rows}
@@ -521,7 +521,8 @@ class BookManagerDialog(QDialog):
 
         def work():
             out = []
-            for s in rows:
+            for n, s in enumerate(rows, 1):
+                step(f"{n} of {len(rows)}: {s['source_name']}")
                 terms, names = term_review(texts[s["id"]])
                 before = befores[s["id"]]
                 unticked = {t for t, on in before.items() if not on}

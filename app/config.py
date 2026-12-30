@@ -6,7 +6,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.148.4"
+APP_VERSION = "2.150"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -83,6 +83,10 @@ def let_this_program_save(tell=None) -> None:
     """Called by main.py only. Without it (tests, checks, any script that opens a window) save_config writes nothing."""
     global _program, _tell
     _program, _tell = True, tell or _tell
+
+def is_the_program() -> bool:
+    """False in tests, checks and scripts: they must not touch your settings or your backup folder."""
+    return _program and os.environ.get("QT_QPA_PLATFORM", "").split(":")[0] not in ("offscreen", "minimal")
 
 def _folder(config: dict) -> str:
     return os.path.normcase((app_root() / str(config.get("data_dir") or "data")).expanduser().resolve())

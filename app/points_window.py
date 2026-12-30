@@ -10,12 +10,13 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
-                               QCompleter, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QStyledItemDelegate,
+                               QCompleter, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from .session_points import fuller_names
 from .points_text import ICON, KIND_NAMES, clock, doubts, packed, parse_points, points_text, request_text, seconds_of, words_said
 from .session_points import merge, recap_text, settle_names, suggest, with_who
+from .background import WorkBar
 from .theme import tone
 
 TIME, KIND, WHO, TEXT, STATE = range(5)
@@ -531,8 +532,7 @@ class PointsDialog(QDialog):
     def _work(self, worker, title, done):
         """The worker on its own thread, with a window that shows how far it is and a Stop button."""
         thread = QThread(self); worker.moveToThread(thread)
-        bar = QProgressDialog("Starting…", "Stop", 0, 0, self); bar.setWindowTitle(title); bar.setMinimumDuration(0)
-        bar.setAutoClose(False); bar.setAutoReset(False); bar.setWindowModality(Qt.NonModal)
+        bar = WorkBar(title, self, "Starting…"); bar.setWindowModality(Qt.NonModal)
         bar.canceled.connect(worker.stop, Qt.DirectConnection)   # at once: the worker's own thread is busy waiting for the model
         worker.progress.connect(self._ai_progress); worker.finished.connect(done); worker.failed.connect(self._ai_failed)
         thread.started.connect(worker.run)
@@ -543,14 +543,14 @@ class PointsDialog(QDialog):
 
     def _ai_progress(self, i, n, text):
         if self._thread is not None:
-            self._bar.setMaximum(n); self._bar.setValue(i); self._bar.setLabelText(text)
+            self._bar.say(text)
 
     def _ai_end(self):
         bar, thread = self._bar, self._thread
         self._thread = None
         if self._recap_win is not None:
             self._recap_win.setEnabled(True)
-        bar.blockSignals(True); bar.reset(); bar.close(); bar.deleteLater()
+        bar.end()
         thread.quit(); thread.wait(5000)
 
     def _ai_done(self, data):

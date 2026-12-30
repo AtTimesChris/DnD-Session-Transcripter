@@ -29,22 +29,46 @@ def running():
     return any(not getattr(m, "reads_lines", False) for m in _UP)
 
 
+_TURN = threading.RLock()   # v2.149: held by the run that has the graphics card (a 10 GB card holds one large model)
+
+
 def card_in_use():
-    """Whether a transcription, speaker or voice run is going on: a recap waits for it."""
+    """Whether a transcription, speaker or voice run is going on, in the main window or in any editor: everything else waits for it."""
     return bool(_JOBS)
 
 
+def _told_to_stop(worker):
+    return any(e is not None and hasattr(e, "is_set") and e.is_set() for e in (getattr(worker, n, None) for n in ("_stop", "_stop_event", "_cancel")))
+
+
+def _never_began(worker):
+    """Stopped while it waited for its turn: said in the worker's own way."""
+    if hasattr(worker, "cancelled"):
+        worker.cancelled.emit(worker.run_id)
+    elif hasattr(worker, "recording_id") and hasattr(worker, "checkpoint_path"):   # a transcription
+        worker.failed.emit(worker.recording_id, "Stopped before it began.")
+    else:
+        worker.failed.emit("Stopped.")
+
+
 def goes_first(run):
-    """For the run() of a transcription or speaker worker: a recap being written is stopped, so its 6 GB of the graphics card are free."""
+    """For the run() of a transcription, speaker or voice worker. One at a time (v2.149): a second one waits here until the first is done, whichever
+    window started it. And a recap being written is stopped, so its 6 GB of the graphics card are free."""
     @functools.wraps(run)
     def first(self, *a, **k):
+        said = False
+        while not _TURN.acquire(timeout=0.2):   # a run inside a run has it already
+            if _told_to_stop(self):
+                _never_began(self); return None
+            if not said and hasattr(self, "progress"):
+                said = True; self.progress.emit("Waiting for the graphics card: another run is using it…")
         _JOBS.append(self)
         try:
             for model in list(_UP):
                 model.gave_way = True; model.stop(wait=10)
             return run(self, *a, **k)
         finally:
-            _JOBS.remove(self)
+            _JOBS.remove(self); _TURN.release()
     return first
 
 

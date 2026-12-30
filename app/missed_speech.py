@@ -172,6 +172,27 @@ def is_little(text):
     return bool(_LITTLE.match(str(text or "")))
 
 
+def with_ids(heard):
+    """v2.149: every stretch with an "id" of its own, the same each time it is read; the parts of a split one get their own."""
+    out, seen = [], set()
+    for h in heard:
+        first = of = h.get("id") or f"{float(h['start']):.2f}|{h.get('group') or ''}|{h['text']}"
+        n = 1
+        while of in seen:
+            n += 1; of = f"{first}/{n}"
+        seen.add(of); out.append(dict(h, id=of))
+    return out
+
+
+def together(base, mine, now):
+    """What the open list saves. base: the ids it began with; mine: its list; now: what is stored at this moment. What was heard meanwhile (a new
+    listen) stays, and what was judged meanwhile (on the phone) does not come back. -> the list, by time"""
+    mine, now = with_ids(mine), with_ids(now)
+    stored, here = {h["id"] for h in now}, {h["id"] for h in mine}
+    return sorted([h for h in mine if h["id"] not in base or h["id"] in stored]
+                  + [h for h in now if h["id"] not in base and h["id"] not in here], key=lambda h: h["start"])
+
+
 def still_missing(heard, segments):
     """Lines kept from an earlier listen that nothing has been written over since."""
     open_spans = spans([(h["start"], h["end"], "") for h in heard], segments, least=0.0)
@@ -206,7 +227,9 @@ def split_parts(h, parts, together=False):
     from .markup_split import split_by_parts
     base = {k: v for k, v in h.items() if k != "beside"}
     lines = [dict(base, text=t, words=[]) for t, _w in parts] if together else split_by_parts(base, [t for t, _w in parts])
-    return [dict(x, text=" ".join(t.split()), who=who or x.get("who") or "", little=False, pair=True) for x, (t, who) in zip(lines, parts)]
+    out = [dict(x, text=" ".join(t.split()), who=who or x.get("who") or "", little=False, pair=True) for x, (t, who) in zip(lines, parts)]
+    # each part its own id from the start (v2.150): numbered by place, the second became the first when the phone had taken that one off
+    return [dict(x, id=f"{h['id']}~{n}") for n, x in enumerate(out, 1)] if h.get("id") else out
 
 
 def new_lines(chosen, speakers):

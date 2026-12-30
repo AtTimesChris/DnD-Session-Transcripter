@@ -2,10 +2,11 @@
 import json
 
 from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from . import session_check as sc
 from .activity_log import result
+from .background import saying
 from .theme import tone
 
 
@@ -31,13 +32,11 @@ class SessionCheckWindow(QDialog):
         from .window_state import finish; finish(self)
 
     def refresh(self):
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.steps = sc.steps(dict(self.count(), good=self.get_good()))
+            with saying("Counting what is left to do in this session…", self, key="what is left"):
+                self.steps = sc.steps(dict(self.count(), good=self.get_good()))
         except ValueError:
             self.head.setText("A line has a time that cannot be read. Put it right in the editor, then press Count again."); return
-        finally:
-            QApplication.restoreOverrideCursor()
         self.head.setText(sc.summary(self.steps))
         if self.counted is not None: self.counted(self.steps)
         for n, s in enumerate(self.steps):

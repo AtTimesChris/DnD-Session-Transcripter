@@ -171,20 +171,21 @@ class NameReviewDialog(QDialog):
                 pass
         hide = getattr(self, "hide_known", None)
         books = getattr(self, "use_books", None)
-        from PySide6.QtWidgets import QApplication
-        QApplication.setOverrideCursor(Qt.WaitCursor)   # v2.60: a long transcript takes a few seconds
-        try:
-            self.suggestions, self.skipped = find_suggestions(self.segments, self.index, self.lower_vocab, self.threshold.value(),
-                                                              skip_known=bool(hide and hide.isChecked()),
-                                                              use_books=bool(books and books.isChecked()), include_reviewed=True)
-            by_sound = getattr(self, "by_sound", None)
-            if by_sound is not None and by_sound.isChecked() and hasattr(self.index, "lower_counts"):
+        by_sound = getattr(self, "by_sound", None)
+        sounds = by_sound is not None and by_sound.isChecked() and hasattr(self.index, "lower_counts")
+        threshold, hidden, in_books = self.threshold.value(), bool(hide and hide.isChecked()), bool(books and books.isChecked())   # read here: the search is on a thread
+
+        def search():
+            found, skipped = find_suggestions(self.segments, self.index, self.lower_vocab, threshold, skip_known=hidden, use_books=in_books, include_reviewed=True,
+                                              step=lambda n, of: step(f"Spelling: line {n} of {of}"))
+            if sounds:
                 from . import sound_names
-                heard = sound_names.find(self.segments, self.index, self.index.lower_counts, self.index.sheet_names, self.suggestions)
-                at = next((i for i, s in enumerate(self.suggestions) if s.get("reviewed")), len(self.suggestions))
-                self.suggestions[at:at] = heard   # before the Reviewed lines, which stay last
-        finally:
-            QApplication.restoreOverrideCursor()
+                heard = sound_names.find(self.segments, self.index, self.index.lower_counts, self.index.sheet_names, found, step=lambda n, of: step(f"Sound: line {n} of {of}"))
+                at = next((i for i, s in enumerate(found) if s.get("reviewed")), len(found))
+                found[at:at] = heard   # before the Reviewed lines, which stay last
+            return found, skipped
+        from .background import run_blocking_in_thread, step   # v2.150: it took 5 to 10 seconds behind a waiting pointer
+        self.suggestions, self.skipped = run_blocking_in_thread(search, parent=self if self.isVisible() else self.parentWidget(), label="Searching the transcript for names…")
         self.table.setRowCount(0)
         self.table._anchor = None
         self.table.setRowCount(len(self.suggestions))

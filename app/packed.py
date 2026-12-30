@@ -40,7 +40,7 @@ def _sound(conn):
     return conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
 
 
-def pack_copies(db_path, backups_dir, usage=shutil.disk_usage):
+def pack_copies(db_path, backups_dir, usage=shutil.disk_usage, step=lambda text: None):
     """Pack every copy that is not packed yet. First a whole copy of the database goes to the backups folder and is checked; then all
     copies are packed in one go (all or none), each unpacked again and compared; then the file is made smaller.
     -> {"copies", "before", "after" (bytes of the file), "backup"}. Raises, with the database as it was, when anything is not right."""
@@ -54,6 +54,7 @@ def pack_copies(db_path, backups_dir, usage=shutil.disk_usage):
     try:
         backup = backups_dir / f"{db_path.stem}_before_packing_{time.strftime('%Y-%m-%d_%H%M%S')}.sqlite3"
         copy = sqlite3.connect(backup)
+        step("step 1 of 4: a backup of the database")
         try:
             conn.backup(copy)
             count = "SELECT COUNT(*) FROM transcript_edit_history"
@@ -65,13 +66,16 @@ def pack_copies(db_path, backups_dir, usage=shutil.disk_usage):
         conn.execute("BEGIN IMMEDIATE")
         try:
             ids = [r[0] for r in conn.execute("SELECT id FROM transcript_edit_history WHERE typeof(segments_json)='text' ORDER BY rowid")]
-            for cid in ids:
+            for n, cid in enumerate(ids, 1):
+                if n % 20 == 1:
+                    step(f"step 2 of 4: packing copy {n} of {len(ids)}")
                 text = conn.execute("SELECT segments_json FROM transcript_edit_history WHERE id=?", (cid,)).fetchone()[0]
                 small = pack(text)
                 if unpack(small) != text:
                     raise ValueError("A copy did not come out of the packing the same. Nothing was changed.")
                 sums[cid] = _sum_of(text)
                 conn.execute("UPDATE transcript_edit_history SET segments_json=? WHERE id=?", (small, cid))
+            step("step 3 of 4: comparing the copies")
             for cid, was in sums.items():   # once more, now as they are in the database
                 if _sum_of(unpack(conn.execute("SELECT segments_json FROM transcript_edit_history WHERE id=?", (cid,)).fetchone()[0])) != was:
                     raise ValueError("A copy in the database is not the same after packing. Nothing was changed.")
@@ -79,6 +83,7 @@ def pack_copies(db_path, backups_dir, usage=shutil.disk_usage):
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        step("step 4 of 4: making the file smaller")
         conn.execute("VACUUM")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         if not _sound(conn):

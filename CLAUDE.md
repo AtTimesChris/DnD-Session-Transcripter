@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.148.4)
+# CLAUDE.md (current: v2.150)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -47,7 +47,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - The phone page (v2.122, docs/PHONE_PAGE_PLAN.md): `phone_server` (HTTP, checks who asks) → `phone_desk` (on the GUI thread, one request at a time) drives the real editor and a roll finder that is not shown (`for_phone`).
   No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`app/roll_form.py`) (`_roll_form(fill=)`), never shown.
   The watcher (v2.145, `phone_door`, a process of its own, no Qt, no database): while it is on, Tailscale leads to it (8764) and it hands the connection through to the page (8765), or asks the open program for the page through
-  `one_copy`'s pipe (`main_window.phone_called`). It reads only `data/phone_door.json`; whoever changes who may use the page must `_tell` it. Tests must set `data_dir` to a folder of their own.
+  `one_copy`'s pipe (`main_window.phone_called`). For the phone it reads only `data/phone_door.json`; whoever changes who may use the page must `_tell` it. Tests must set `data_dir` to a folder of their own.
   On the phone without the PC (v2.146): `WORKER` keeps the page, IndexedDB the sessions taken along (`do_pack`, `/small`); while `S.local` is set, `call()` is answered by `fromKept` and nothing reaches the PC. `_stamp` must give
   the same for the editor's lines and the saved ones. Test this part in headless Edge / Chrome: the app's built-in browser has no service workers.
   Work without the PC (v2.147): a change is an op in the store `work`, played over the copy (`applyWork`) and carried out by `phone_waiting.do_send` through the same `do_...` as a tap. A new `do_...` that
@@ -77,7 +77,15 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   Details: docs/DESIGN_NOTES "Roll finder: how it is built".
 - `small_window.SmallWindow(window, change)` tells a window when it is small (under 1150 x 760); a new row of buttons in the editor or roll finder must be folded or
   shortened there too. First sizes of windows go through `window_state.fit_screen`.
-- A tick must never change a figure: a kept Who that equals the finder's (`who_auto`) is not a choice (`_yours`), and a plain tick does not rebuild (`_show_ticks`); set `_behind` when a choice needs it.
+- A tick must never change a figure: a kept Who that equals the finder's (`who_auto`) is not a choice (`_yours`), and a plain tick does not rebuild (`_show_ticks`); call `_catch_up` when a choice needs it (the rows are worked out again by themselves, v2.148.5). `_fill` keeps a row's boxes while `_boxes_show` is the same.
+- The watcher also makes the backup to the user's folder while the program is closed (v2.150, `watch_backup`, a thread of `phone_door`): reads config.json, only looks whether the program's pipe is there (`is_open`; the word `phone` would switch the page on),
+  `backup_folder.wanted`. `back_up` has a lock between programs. Only the program itself backs up by itself (`config.is_the_program`): never open a main window on the real config for longer than a look.
+- Busy windows (v2.150): only `background.WorkBar` (`say(text)`, `end()`), `run_blocking_in_thread` (inside the work `step("3 of 12: name")`) and `saying(...)` for work on the window's own thread (a question that may come up inside it goes in `with asking():`). `busy.Pace` works out the time from "n of m" or "%" in the text,
+  else from the last times (`data/busy_times.json`); write "step 2 of 4" for unequal steps. No `QProgressDialog` or wait cursor elsewhere (a test looks).
+- Kills and falls: list them from `stats_more.happened(rows)`; the initiative order comes from the roll finder's rows (`place`, `order_of`).
+- One large model at a time on the graphics card (10 GB; v2.149): every worker that loads one has `@local_model.goes_first` on its `run()`; before starting one ask `_card_busy()` (main window and editor), never only `_audio_worker_running`.
+- Speed of the editor (v2.149): the whole program has one event filter, `wheel_guard` (another one costs time at every event: hang it there); rows are built and given back inside `_quiet()`; `_names_for_line(wait=False)` while typing (the index is made on a thread).
+- A list kept open beside the program saves only its own changes over what is stored then (`missed_speech.together`, `session_list.marks_together`): the phone may have changed it meanwhile.
 - A slow call goes through `background.run_blocking_in_thread`: a nested event loop, so a window opened meanwhile holds its result back; the busy window (0.3 s, whole program) prevents that (v2.143). Fights are put together in one place, `stats_more.fights` (`_whole`).
 - `roll_finder.RESULTS_SINCE`: raise it to the new version with every change of what is found or counted, so the Campaign summary offers to work old figures out again.
 - Whisper settings (prompt = campaign names only, hotwords off, punctuation hint, faster-whisper 1.2.1) and book-name
@@ -89,6 +97,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 
 ## Documents and releases
 
+- Tidying and testing: `docs/TIDY_RULES.md` (when code counts as unused, what is kept for later, what is written twice); `tools/find_unused.py [--twice]` lists what to check. Prompts for a new chat: `docs/PROMPT_TIDY.md`, `docs/PROMPT_TIDY_OVERNIGHT.md`.
 - Session status, work in progress and what is next: `docs/SESSION_HANDOFF.md`. Design decisions with evidence:
   `docs/DESIGN_NOTES.md`. To do and done: `docs/Implementations.md`. The user's screen tests: `docs/TESTING_CHECKLIST.md` (open items
   at the top, passed versions under "Done"). What changed per version: `CHANGELOG.md` (project root, beside README and CLAUDE.md) (a "Versions at a glance" list,

@@ -12,7 +12,8 @@ from difflib import SequenceMatcher
 
 from .points_text import clock
 from .quotes import _FILLER, _TABLE
-from .stats_more import SKIP, fights
+from .fight_log import damage_to
+from .stats_more import fights, happened
 
 PER_HOUR = 30            # a person writes about 23; a third more finds more of them (Sessions 6 and 8: 81 of 133 instead of 72)
 NEAR = 20.0              # seconds: two points of one person closer than this are one
@@ -133,8 +134,8 @@ _UNSET = ("", "(not set)", "(target not set)", "a target not set")
 def _from_rolls(rows, length, players=()):
     """Fights, who fell, attacks and checks with their result, from the roll finder's rows."""
     from .roll_finder import combat_log
-    rows = [dict(r, character=_party_name(r.get("character") or r.get("player"), players), vs=_party_name(r.get("vs"), players))
-            for r in rows or () if r.get("kind") not in SKIP]
+    rows = [dict(r, character=_party_name(r.get("character") or r.get("player"), players), vs=_party_name(r.get("vs"), players), target=_party_name(r.get("target"), players))
+            for r in happened(rows or ())]
     out, party = [], {p.casefold() for p in players}
     who = lambda r: r.get("character") or ""
     for f in _joined(fights(rows)):
@@ -166,10 +167,11 @@ def _from_rolls(rows, length, players=()):
             elif kind in ("skill", "save", "check") and total and total > 0:
                 out.append(_point(r["start"], r["start"] + 3, "Roll", who(r), f"{who(r)} rolls {total} on {_a(r.get('check'))}"
                                   + {"pass": " and passes", "fail": " and fails"}.get(res, "") + crit + ".", 2.5 + (2.5 if crit else 0) + (0.8 if res in ("pass", "fail") else 0)))
-        elif r.get("kind") == "taken" and r.get("damage") and who(r):
-            out.append(_point(r["start"], r["start"] + 3, "Fight", who(r), f"{who(r)} takes {r['damage']} damage" + (f" from {r['vs']}" if r.get("vs") else "") + ".", 2.5 + min(2.5, r["damage"] / 8)))
         elif r.get("kind") == "healing" and who(r) and (r.get("damage") or r.get("total")):
             out.append(_point(r["start"], r["start"] + 3, "Did", who(r), f"{who(r)} heals" + (f" {r['vs']}" if r.get("vs") else "") + f" for {r.get('damage') or r.get('total')}.", 4.5))
+    for t, name, n, r in damage_to(rows, players):   # v2.150: also said by the DM; it read fields these rows do not have, so no hit on the party was ever listed
+        by = r.get("vs") or r.get("npc")
+        out.append(_point(t, t + 3, "Fight", name, f"{name} takes {n} damage" + (f" from {by}" if by else "") + ".", 2.5 + min(2.5, n / 8)))
     return [p for p in out if not length or p["start"] <= length]
 
 

@@ -324,7 +324,7 @@ class CampaignDictionaryDialog(QDialog):
         from . import ddb_auth
         from .ddb_import import fetch_character_payload, fetch_party_inventory, character_id_from_url
         from .ddb_character import summarize, changes, attach_party, campaign_of
-        from .background import run_blocking_in_thread
+        from .background import run_blocking_in_thread, step
         connected = ddb_auth.has_session()
         called = {}   # url -> the names typed here (read now: the table belongs to this thread)
         for r in range(self.table.rowCount()):
@@ -337,7 +337,8 @@ class CampaignDictionaryDialog(QDialog):
                 try: token = ddb_auth.account_token()   # one short-lived token for the whole batch
                 except Exception as exc: note = f"Connected account not used: {exc}"
             parties, missed = {}, {}   # v2.50.2: each campaign's party inventory is read once
-            for url in urls:
+            for n, url in enumerate(urls, 1):
+                step(f"{n} of {len(urls)}: {(called.get(url) or [''])[0] or 'character'}")
                 try:
                     payload = fetch_character_payload(url, token)
                 except Exception as exc:

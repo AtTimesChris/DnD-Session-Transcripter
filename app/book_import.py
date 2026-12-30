@@ -84,11 +84,12 @@ class BookImportDialog(QDialog):
 
     # ---- reading and looking up ----
     def _read_all(self):
-        from .background import run_blocking_in_thread
+        from .background import run_blocking_in_thread, step
 
         def work():
             out = []
-            for row in self.rows:
+            for n, row in enumerate(self.rows, 1):
+                step(f"{n} of {len(self.rows)}: {Path(row['path']).name}")
                 try:
                     out.append(read_book(row["path"]))
                 except Exception as exc:

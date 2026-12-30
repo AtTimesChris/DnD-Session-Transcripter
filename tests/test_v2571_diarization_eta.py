@@ -4,7 +4,7 @@ import json
 import logging
 
 import pytest
-from PySide6.QtWidgets import QApplication, QProgressDialog
+from PySide6.QtWidgets import QApplication
 
 from app.diarization_progress import DiarizationProgress, clock, load_rates, save_rates
 
@@ -104,7 +104,8 @@ def test_progress_window_fills_and_shows_time_left(app, tmp_path):
     db = Database(str(tmp_path / "probe.sqlite3")); db.create_campaign("Probe")
     w = MainWindow(db, cfg, logging.getLogger("probe"))
     try:
-        w.diarization_progress = QProgressDialog("Starting speaker identification…", "Stop", 0, 0, w)
+        from app.background import WorkBar
+        w.diarization_progress = WorkBar("Identifying speakers", w, "Starting speaker identification…")
         worker = DiarizationWorker("run", "rec", "nowhere.wav", "[]", "token")
         worker.progress_detail.connect(w.on_diarization_progress_detail)
         worker.progress_detail.emit("Identifying speakers · step 1 of 2, finding when people speak · about 3:00 remaining", 42.0)

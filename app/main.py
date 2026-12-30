@@ -51,6 +51,8 @@ def main():
                                 "Two copies at once can overwrite each other's work. Wait a moment and try again, or end the old one in Task Manager "
                                 "first.\n\nOpen a second copy anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
+    from . import busy
+    busy.remember_in(f"{config['data_dir']}/busy_times.json")   # v2.150: how long each step takes on this PC, for the busy windows
     db_path = f"{config['data_dir']}/localsessionkeeper.sqlite3"
     note = ""
     try:   # v2.82 (N153): before this version can change any table

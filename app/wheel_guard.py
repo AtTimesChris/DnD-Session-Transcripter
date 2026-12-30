@@ -40,10 +40,21 @@ def widen(box):
             box.move(max(screen.left(), screen.right() - want), box.y())
 
 
+_LOOKED_AT = frozenset({QEvent.MouseMove, QEvent.Show, QEvent.Wheel, QEvent.ToolTip, QEvent.Leave, QEvent.MouseButtonPress} | set(WATCHED))
+
+
 class WheelGuard(QObject):
+    """The one filter that sees every event of the program (v2.149; there were two). Thousands come by with one turn of the wheel over a list full
+    of boxes, so what is of no use here goes on at once. `tooltips`: the main window's tooltips.WrappedToolTips, asked from here."""
     _last_pointer = None
+    tooltips = None
 
     def eventFilter(self, obj, event):
+        if event.type() not in _LOOKED_AT:
+            return False
+        return (self.tooltips is not None and self.tooltips.eventFilter(obj, event)) or self._look(obj, event)
+
+    def _look(self, obj, event):
         if event.type() == QEvent.MouseMove:   # v2.50.3: pointing at a choice marks it, and the wheel goes on from there
             view = _open_list(obj)
             if view is not None and obj is view.viewport():

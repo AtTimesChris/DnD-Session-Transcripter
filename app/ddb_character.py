@@ -165,6 +165,68 @@ def ability_scores(data, mods=None):
     return scores
 
 
+# v2.149: what somebody set by hand on the sheet itself ("characterValues"): number of the setting -> what it is
+_SKILL_IDS = {2: "athletics", 3: "acrobatics", 4: "sleight-of-hand", 5: "stealth", 6: "arcana", 7: "history", 8: "investigation", 9: "nature", 10: "religion",
+              11: "animal-handling", 12: "insight", 13: "medicine", 14: "perception", 15: "survival", 16: "deception", 17: "intimidation", 18: "performance", 19: "persuasion"}
+_BY_HAND = {1: "", 2: "half", 3: "proficient", 4: "expertise"}   # the four choices of a skill's or save's proficiency
+
+
+def set_by_hand(data):
+    """{"skill": {slug: (proficiency or None, bonus)}, "save": {ability id: (...)}}: changed on the character sheet by its player."""
+    out = {"skill": {}, "save": {}}
+    for v in data.get("characterValues") or []:
+        kind, number = v.get("typeId"), v.get("value")
+        if kind not in (24, 25, 26, 39, 40, 41) or isinstance(number, bool) or not isinstance(number, (int, float)):
+            continue
+        try:
+            of = int(v.get("valueId"))
+        except (TypeError, ValueError):
+            continue
+        group, key = ("skill", _SKILL_IDS.get(of)) if kind < 30 else ("save", of if of in STATS else None)
+        if key is None:
+            continue
+        level, bonus = out[group].get(key, (None, 0))
+        out[group][key] = (_BY_HAND.get(int(number), level), bonus) if kind in (26, 41) else (level, bonus + int(number))
+    return out
+
+
+def background_feats(data):
+    """v2.149: the feats a CUSTOM background gives through the book background it borrows its features from (Criminal: Alert). D&D Beyond names them
+    there only: not among the character's feats, and not in its own Initiative. [] for a book background: its feats are among the feats."""
+    b = data.get("background") or {}
+    own = b.get("customBackground") or {}
+    if not b.get("hasCustomBackground"):
+        return []
+    book = own.get("featuresBackground") or {}
+    names = [str(f.get("name") or "").strip() for f in book.get("grantedFeats") or [] if isinstance(f, dict)]
+    if book.get("featureIsFeat"):
+        names.append(str(book.get("featureName") or "").strip())
+    plain = lambda n: re.sub(r"\s*\(.*?\)", "", n).casefold().strip()
+    have = {plain(str((f.get("definition") or {}).get("name") or "")) for f in data.get("feats") or []}
+    out = {}
+    for n in names:
+        if n and plain(n) not in have and not re.search(r"ability score", n, re.I):
+            out.setdefault(plain(n), n)
+    return list(out.values())
+
+
+def with_background(summary, payload, own=False):
+    """v2.149: a summary kept before the background's feats were read, as it would be now. own: `payload` is this summary's own whole sheet, so its skills
+    and saves are read afresh too (a druid's Wisdom in Arcana and Nature was left out). Else it is the newest one of this character, and only the
+    background's feat counts: what it wears now says nothing about then (v2.150)."""
+    if not summary or "background_feats" in summary or not payload or "initiative" not in summary:
+        return summary
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if own:
+        now = summarize(payload)
+        return dict(summary, **{k: now[k] for k in ("skills", "saves", "passive", "initiative", "check_notes", "feats", "background_feats")})
+    feats = background_feats(data)
+    out = dict(summary, background_feats=feats)
+    if any(f.casefold() == "alert" for f in feats) and "Alert" not in (summary.get("feats") or []):
+        out["initiative"] = int(summary["initiative"]) + int(summary.get("proficiency_bonus") or proficiency_bonus(int(summary.get("level") or 1)))
+    return out
+
+
 def proficiency_bonus(level):
     return 2 + (max(1, level) - 1) // 4
 
@@ -233,23 +295,35 @@ def checks(data, scores, level, mods=None):
     items = _items(data)
     pb = proficiency_bonus(level)
     has = lambda t, sub: any(m.get("type") == t and m.get("subType") == sub for m in mods)
-    bonus = lambda sub: sum(_val(m) for m in mods if m.get("type") == "bonus" and m.get("subType") == sub)
+    # v2.149: "add your INT modifier to initiative" names the ability and has no number of its own
+    bonus = lambda sub: sum(_val(m) or (_mod(scores[STATS[m["statId"]]]) if m.get("statId") in STATS else 0)
+                            for m in mods if m.get("type") == "bonus" and m.get("subType") == sub)
+    hand = set_by_hand(data)
     half_checks = has("half-proficiency", "ability-checks")   # Jack of All Trades
     saves = {}
     for sid, label in STATS.items():
-        prof = has("proficiency", f"{STAT_NAMES[sid]}-saving-throws")
-        saves[label] = {"bonus": _mod(scores[label]) + (pb if prof else 0) + bonus(f"{STAT_NAMES[sid]}-saving-throws") + bonus("saving-throws"),
+        level_, more = hand["save"].get(sid, (None, 0))
+        if level_ is None:
+            level_ = "proficient" if has("proficiency", f"{STAT_NAMES[sid]}-saving-throws") else ""
+        prof = level_ in ("proficient", "expertise")
+        saves[label] = {"bonus": _mod(scores[label]) + {"expertise": 2 * pb, "proficient": pb, "half": pb // 2, "": 0}[level_] + more + bonus(f"{STAT_NAMES[sid]}-saving-throws") + bonus("saving-throws"),
                         "proficient": prof}
     skills = {}
     for slug, sid in SKILLS.items():
         level_ = "expertise" if has("expertise", slug) else ("proficient" if has("proficiency", slug) else
                                                               ("half" if half_checks or has("half-proficiency", slug) else ""))
+        by_hand, more = hand["skill"].get(slug, (None, 0))
+        level_ = level_ if by_hand is None else by_hand
         add = {"expertise": 2 * pb, "proficient": pb, "half": pb // 2, "": 0}[level_]
-        skills[_title(slug)] = {"bonus": _mod(scores[STATS[sid]]) + add + bonus(slug) + bonus("ability-checks") + bonus("skill-checks"),
+        skills[_title(slug)] = {"bonus": _mod(scores[STATS[sid]]) + add + more + bonus(slug) + bonus("ability-checks") + bonus("skill-checks"),
                                 "stat": STATS[sid], "level": level_}
     passive = {k: 10 + skills[k]["bonus"] + bonus(f"passive-{k.lower()}") for k in ("Perception", "Investigation", "Insight")}
-    initiative = _mod(scores["DEX"]) + bonus("initiative") + (pb if has("proficiency", "initiative") else 0)
+    given = background_feats(data)
+    alert = any(f.casefold() == "alert" for f in given)
+    initiative = _mod(scores["DEX"]) + bonus("initiative") + (pb if alert or has("proficiency", "initiative") else 0)
     notes = []
+    if alert:
+        notes.append(f"Initiative has your proficiency bonus (+{pb}) from Alert, the feat of the custom background. D&D Beyond's own sheet leaves it out")
     for m in mods:
         if m.get("type") in ("advantage", "disadvantage"):
             notes.append(f"{m['type'].title()} on {_title(m.get('subType') or '')}{_restricted(m)} — {_source_name(m, items)}")
@@ -257,7 +331,7 @@ def checks(data, scores, level, mods=None):
         if c.get("name"):
             notes.append(f"Custom: {c['name']}" + (f" — {c.get('notes') or c.get('description')}" if (c.get("notes") or c.get("description")) else ""))
     return {"proficiency_bonus": pb, "saves": saves, "skills": skills, "passive": passive, "initiative": initiative,
-            "check_notes": notes}
+            "check_notes": notes, "background_feats": given}
 
 
 def proficiencies(mods):
@@ -440,7 +514,7 @@ def _feat_names(data):
         d = f.get("definition") or {}
         if d.get("name") and not any(t.get("tagName") == "__INITIAL_ASI" for t in d.get("categories") or []):
             out.add(str(d["name"]))
-    return sorted(out, key=str.casefold)
+    return sorted(out | {f"{n} (from the background)" for n in background_feats(data)}, key=str.casefold)
 
 
 def _uses(data):
@@ -599,7 +673,7 @@ def summarize(payload):
             "spells": sorted(r["name"] for r in rows if r["category"] == "Spell"),
             "items": sorted(r["name"] for r in rows if r["category"] in ("Item", GEAR)),
             "magic_items": sorted(r["name"] for r in rows if r["category"] == "Item"),
-            "feats": sorted(r["name"] for r in rows if r["category"] == "Feat"), "backup": backup_parts(payload)}
+            "feats": sorted([r["name"] for r in rows if r["category"] == "Feat"] + background_feats(data)), "backup": backup_parts(payload)}
 
 
 def _signed(n):

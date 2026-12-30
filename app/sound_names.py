@@ -89,7 +89,7 @@ def _same_word(heard, name):
     return a.rstrip("s") == b.rstrip("s") or (a.startswith(b) and len(a) - len(b) <= 3) or (b.startswith(a) and len(b) - len(a) <= 2)
 
 
-def find(segments, index, lower_counts, sheet=(), taken=()):
+def find(segments, index, lower_counts, sheet=(), taken=(), step=lambda n, of: None):
     """segments, index: as name_review.find_suggestions. lower_counts: {word: how often the campaign's transcripts have it in lower case}. sheet: names on
     the character sheets. taken: the suggestions made already (nothing is offered twice for the same words). -> suggestions of kind "sound"; Reviewed
     lines are left alone."""
@@ -108,6 +108,8 @@ def find(segments, index, lower_counts, sheet=(), taken=()):
         busy.setdefault(t["edit_id"], []).append((t["offset"], t["offset"] + t["length"]))
     rows = [s for s in segments if not s.get("speaker_confirmed")]
     for r, seg in enumerate(rows):
+        if r % 100 == 0:
+            step(r + 1, len(rows))
         text = str(seg.get("text") or ""); words = [(m.group(0), m.start(), m.end()) for m in _WORD.finditer(text)]
         for i in range(len(words)):
             for n in range(1, 5):

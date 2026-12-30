@@ -36,7 +36,8 @@ def events_markdown(events, quotes=(), roll_rows=()):
     """The Events part of the session note: one '### Title (from–to)' per event with what happened inside it."""
     if not events:
         return ""
-    counted = [r for r in roll_rows or () if r.get("kind") in ("roll", "damage", "dm_attack", "taken")]
+    from .stats_more import happened
+    counted, struck = [r for r in roll_rows or () if r.get("kind") in ("roll", "damage", "dm_attack", "taken")], [r for r in happened(roll_rows or ()) if not r.get("contest")]
     out = []
     for e in sorted(events, key=lambda e: float(e["start"])):
         out.append(f"### {e['title']} ({clock(e['start'])}–{clock(e['end'])})")
@@ -46,8 +47,8 @@ def events_markdown(events, quotes=(), roll_rows=()):
         if rolls:
             nat20 = sum(1 for r in rolls if r.get("nat") == 20)
             nat1 = sum(1 for r in rolls if r.get("nat") == 1)
-            downs = sum(1 for r in rolls if r.get("effect") in ("down", "died"))
-            kills = sum(1 for r in rolls if r.get("effect") == "killed")
+            downs = sum(1 for r in inside(struck, e) if r.get("effect") in ("down", "died"))   # v2.150: also on the DM's damage and on a number said again
+            kills = sum(1 for r in inside(struck, e) if r.get("effect") == "killed")
             bits = [f"{len(rolls)} roll(s)"] + [t for t, n in ((f"{nat20} natural 20", nat20), (f"{nat1} natural 1", nat1),
                                                                (f"{kills} kill(s)", kills), (f"{downs} down", downs)) if n]
             out.append("- " + " · ".join(bits))

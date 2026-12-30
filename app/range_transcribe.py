@@ -188,7 +188,7 @@ class RangeTranscriptionWorker(QObject):
                 raw.append({"start": seg.start, "end": seg.end, "text": seg.text,
                             "words": [{"start": w.start, "end": w.end, "word": w.word, "probability": w.probability}
                                       for w in (seg.words or [])]})
-                self.progress.emit(f"{label}… {self._clock(offset + seg.end)}")
+                self.progress.emit(f"{label}… {self._percent(seg.end, samples)}")
             versions.append({"label": var["label"], "about": var.get("about", ""), "segments": shift_segments(raw, offset),
                              "settings": {"model_name": self.model_size, "beam_size": options["beam_size"],
                                           "temperature": options.get("temperature", 0.0),
@@ -301,11 +301,12 @@ class RangeTranscriptionWorker(QObject):
                 raw.append({"start": seg.start, "end": seg.end, "text": seg.text,
                             "words": [{"start": w.start, "end": w.end, "word": w.word, "probability": w.probability}
                                       for w in (seg.words or [])]})
-                self.progress.emit(f"{label}… {self._clock(offset + seg.end)}")
+                self.progress.emit(f"{label}… {self._percent(seg.end, samples)}")
             out.append({"clip_start": a, "clip_end": b, "segments": shift_segments(raw, offset)})
         return out
 
     @staticmethod
-    def _clock(seconds):
-        from .clock import clock
-        return clock(seconds)
+    def _percent(end, samples):
+        """How far into the piece it is listening to."""
+        return f"{min(99, round(100 * end * SAMPLE_RATE / max(1, len(samples))))}%"
+

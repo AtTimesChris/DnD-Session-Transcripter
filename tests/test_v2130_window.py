@@ -15,7 +15,7 @@ SEGS = [seg(10, DM, "Give me a stealth check."), seg(14, "s1", "Fifteen."), seg(
 
 def test_the_more_menu_does_what_the_buttons_did(app):
     d = _dialog(SEGS, {}); acts = {a.text(): a for a in d.more_menu.actions() if a.text()}
-    assert {"✓ No rolls up to here", "Your changes…", "What you corrected…", "↻ Look again", "Players and characters…", "Campaign summary…", "Open all", "Close all", "Group under attacks", "ⓘ Help"} <= set(acts)
+    assert {"✓ No rolls up to here", "Your changes…", "What you corrected…", "↻ Look again", "Player Assignment…", "Campaign summary…", "Open all", "Close all", "Group under attacks", "ⓘ Help"} <= set(acts)
     acts["Group under attacks"].trigger(); assert not d.group.isChecked(); d.group.setChecked(True); assert acts["Group under attacks"].isChecked()
     acts["Open all"].trigger(); assert d._expanded; acts["Close all"].trigger(); assert not d._expanded
     d.close()

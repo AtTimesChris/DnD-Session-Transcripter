@@ -5,8 +5,9 @@
     Current Transcriptions\\<campaign>\\<session>.txt   the newest transcript of every session, to read without the program
 
 Each backup stands alone on purpose: with only the differences kept, one bad file would spoil every later backup.
-How long they stay: the newest 7, the last one of each of the past 8 weeks, and the last one of every month for good. The rule only
+How long they stay: the newest 7, the last one of each of the past 7 days and 8 weeks, and the last one of every month for good. The rule only
 ever touches files with this program's own backup name; copies moved here from this PC, and anything else in the folder, stay."""
+import contextlib
 import hashlib
 import json
 import re
@@ -22,8 +23,9 @@ from .transcript_search import speaker_name
 from .clock import clock as _clock
 
 BACKUP, SETTINGS, TEXTS = "Backup", "Settings", "Current Transcriptions"
-KEEP_NEWEST, KEEP_WEEKS = 7, 8
-RULE = (f"Kept there: the newest {KEEP_NEWEST} backups, the last one of each of the past {KEEP_WEEKS} weeks, and the last one of every month "
+KEEP_NEWEST, KEEP_DAYS, KEEP_WEEKS = 7, 7, 8
+APART, QUIET = timedelta(hours=3), timedelta(minutes=5)   # the watcher: time between two backups, and since the last change to the database
+RULE = (f"Kept there: the newest {KEEP_NEWEST} backups, the last one of each of the past {KEEP_DAYS} days and {KEEP_WEEKS} weeks, and the last one of every month "
         "for good. Older ones in between are removed. Nothing else in the folder is ever removed.")
 TEXT_MARK = "Local SessionKeeper · current transcript"
 _OURS = re.compile(r"localsessionkeeper_(\d{4}-\d\d-\d\d_\d{4})\.zip")
@@ -41,15 +43,31 @@ def made_at(path):
 
 def backups(folder):
     """[(time, path)] of the regular backups, newest first."""
-    found = [(made_at(p), p) for p in (Path(folder) / BACKUP).glob("localsessionkeeper_*.zip")]
-    return sorted(((t, p) for t, p in found if t), reverse=True)
+    return sorted(((t, p) for t, p, _size in _all(folder) if not _blank(_size, folder)), reverse=True)
+
+
+def _all(folder):
+    return [(made_at(p), p, p.stat().st_size) for p in (Path(folder) / BACKUP).glob("localsessionkeeper_*.zip") if made_at(p)]
+
+
+def _blank(size, folder):
+    """v2.150: a backup of an empty database (a test window on the real settings made three in Dec 2026) says nothing about yours: it is not
+    "today's backup", takes no place in the rule, and is left for you to delete."""
+    return size < 100_000 and max((s for _t, _p, s in _all(folder)), default=0) > 5_000_000
+
+
+def blank_ones(folder):
+    return sorted(p for _t, p, size in _all(folder) if _blank(size, folder))
 
 
 def to_keep(times, now):
     """Which of these times stay (see RULE)."""
     times = sorted(set(times), reverse=True)
-    keep, weeks, months = set(times[:KEEP_NEWEST]), set(), set()
+    keep, days, weeks, months = set(times[:KEEP_NEWEST]), set(), set(), set()
     for t in times:
+        if t.date() not in days and t >= now - timedelta(days=KEEP_DAYS):
+            keep.add(t)
+        days.add(t.date())
         week, month = tuple(t.isocalendar())[:2], (t.year, t.month)
         if week not in weeks and t >= now - timedelta(weeks=KEEP_WEEKS):
             keep.add(t)
@@ -59,10 +77,35 @@ def to_keep(times, now):
     return keep
 
 
-def due(folder, now=None):
+def _last(db_path, folder):
+    """The newest backup that counts, as a list of one or none. Of a database that is small itself (a new start with the same folder) a small one counts."""
+    small = db_path is not None and Path(db_path).stat().st_size < 5_000_000
+    return sorted(((t, p) for t, p, _size in _all(folder)), reverse=True)[:1] if small else backups(folder)[:1]
+
+
+def due(folder, now=None, db_path=None):
     """True when no backup was made today."""
-    last = backups(folder)[:1]
+    last = _last(db_path, folder)
     return not last or last[0][0].date() < (now or datetime.now()).date()
+
+
+def changed_at(db_path):
+    """When something was last written to the database (its -wal file holds the newest part; an empty one is made by only reading)."""
+    return datetime.fromtimestamp(max(p.stat().st_mtime for p in (Path(db_path), Path(f"{db_path}-wal")) if p.is_file() and p.stat().st_size))
+
+
+def behind(db_path, folder):
+    """True when something was written after the newest backup."""
+    last = _last(db_path, folder)
+    return not last or last[0][0] + timedelta(minutes=1) < changed_at(db_path)
+
+
+def wanted(db_path, folder, now=None):
+    """v2.150, for the watcher, with the program closed: True when there is work that no backup has yet. The program's own daily one is made at its
+    start, so that evening's work is not in it."""
+    now = now or datetime.now()
+    newest = max((t for t, _p, _size in _all(folder)), default=None)   # of any size: whatever is wrong, never one at every look
+    return now - changed_at(db_path) >= QUIET and (newest is None or now - newest >= APART) and behind(db_path, folder)
 
 
 def _digest(stream):
@@ -161,17 +204,49 @@ def _whole(folder):
 _ONE = threading.Lock()
 
 
-def back_up(*args, **kwargs):
-    """One backup now (_back_up); never two at once: the daily one and Back up now use the same work file."""
+class Busy(OSError):
+    """A backup is being made already, here or by the watcher."""
+
+
+@contextlib.contextmanager
+def _turn(work_dir):
+    """v2.150: never two at once, also not in two programs (the watcher is one of its own). Windows gives the lock back when a program ends."""
+    busy = Busy("A backup is being made already. Try again in a few minutes.")
     if not _ONE.acquire(blocking=False):
-        raise OSError("A backup is being made already. Try again in a few minutes.")
+        raise busy
     try:
-        return _back_up(*args, **kwargs)
+        Path(work_dir).mkdir(parents=True, exist_ok=True)
+        with open(Path(work_dir) / "_for_the_backup_folder.lock", "a+b") as f:
+            f.seek(0)
+            try:
+                _lock(f, True)
+            except OSError:
+                raise busy from None
+            try:
+                yield
+            finally:
+                f.seek(0); _lock(f, False)
     finally:
+        with contextlib.suppress(OSError):   # another program has it: its turn
+            (Path(work_dir) / "_for_the_backup_folder.lock").unlink(missing_ok=True)
         _ONE.release()
 
 
-def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil.disk_usage):
+def _lock(f, on):
+    try:
+        import msvcrt
+    except ImportError:   # not Windows: only the lock inside this program
+        return
+    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
+
+
+def back_up(db_path, folder, work_dir, *args, **kwargs):
+    """One backup now (_back_up); never two at once: the daily one, Back up now and the watcher use the same work file."""
+    with _turn(work_dir):
+        return _back_up(db_path, folder, work_dir, *args, **kwargs)
+
+
+def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil.disk_usage, step=lambda text: None):
     """One backup now. -> {"file", "size", "texts", "left", "removed", "kept"}. Raises, with nothing removed, when anything is not right."""
     now, folder, work_dir = now or datetime.now(), _whole(folder), Path(work_dir)
     if not folder.is_dir():
@@ -187,12 +262,16 @@ def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil
     for left_over in (folder / BACKUP).glob("localsessionkeeper_*.zip.part"):   # the program was closed halfway through one
         left_over.unlink(missing_ok=True)
     try:
+        step("step 1 of 4: copying the database")
         copy_db(db_path, local)
         conn = sqlite3.connect(local)
         try:
+            step("step 2 of 4: checking the copy")
             if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise OSError("The copy of the database does not pass its check; no backup was made.")
+            step("step 3 of 4: packing it in the backup folder and reading it back")
             zip_checked(local, target, _INNER)
+            step("step 4 of 4: writing the transcripts as text")
             texts, left = write_texts(conn, folder)
         finally:
             conn.close()

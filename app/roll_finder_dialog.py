@@ -190,6 +190,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         super().__init__(parent)
         from PySide6.QtGui import QKeySequence, QShortcut
         self.ctx, self.fmt_time = ctx, fmt_time
+        self._not_kept = set()   # v2.150: what could not be saved, said once
         self.for_phone = bool(getattr(ctx, "for_phone", False))   # v2.124: never shown: its table is not filled (half a second for every choice)
         self._remember_sheets()
         self.play = ctx.play
@@ -226,8 +227,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                               "just before it (within 90 s). Only with All rows and Any kind.")
         self._expanded = set()
         self.kind = QComboBox(); self.kind.currentIndexChanged.connect(self._fill)
-        players = QPushButton("Players and characters…"); players.clicked.connect(self._players)
-        players.setToolTip("Say which character each player plays in this campaign, so their rolls can be compared with the sheet.")
+        players = QPushButton("Player Assignment…"); players.clicked.connect(self._players)
+        players.setToolTip("Who plays which character, in the campaign and in this session, so their rolls can be compared with the right sheet. The same window as in the main window.")
         summary = QPushButton("Session summary…"); summary.clicked.connect(self._summary)
         summary.setToolTip("Per character: rolls passed and failed, natural 20s and 1s, attacks hit and missed, damage dealt and taken.")
         campaign = QPushButton("Campaign summary…"); campaign.clicked.connect(self._campaign_summary)
@@ -365,7 +366,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._follow_timer, self._editor_timer = QTimer(self), QTimer(self)
         for timer, fn in ((self._follow_timer, self._follow_row), (self._editor_timer, self._follow_line)):
             timer.setSingleShot(True); timer.setInterval(150); timer.timeout.connect(fn)
-        self.table.currentCellChanged.connect(lambda r, *_: (self._show_context(r), self._following and not self._from_editor
+        self.table.currentCellChanged.connect(lambda r, _c, was, _d: (r == was and (self._edits or self._speaker_edits) or self._show_context(r), self._following and not self._from_editor
                                                              and self._follow_timer.start()))
         self.table.itemChanged.connect(self._done_changed)   # v2.54: the ✓ Checked tick
         split.addWidget(self.table)
@@ -522,7 +523,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
     # ---- data ----
     def _reload(self, *_):
         self._sheets_kept.clear()   # v2.121
-        self._party_cache = None   # v2.72: names may have changed (Players and characters)
+        self._party_cache = None   # v2.72: names may have changed (Player Assignment)
         self._seen_version = self.ctx.version() if hasattr(self.ctx, "version") else 0
         if hasattr(self, "banner"):
             self.banner.hide()
@@ -594,9 +595,32 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._old_of, self._aliased = {}, set()
         self.all_rows = self._build_rows()
         self._keep_under_new_keys()
+        key, texts, speakers = (self._current()[1] or {}).get("key"), dict(getattr(self, "_edits", {})), dict(getattr(self, "_speaker_edits", {}))
+        around = getattr(self, "_ctx_before", 10), getattr(self, "_ctx_after", 30)
         self._fill()
         self._save_log()
         self._show_details(self.table.currentRow())   # v2.79: the details pane's boxes follow the rebuilt row
+        if (texts or speakers) and key and (self._current()[1] or {}).get("key") == key:
+            if (self._ctx_before, self._ctx_after) != around:   # v2.150: a corrected line further away, brought in with Earlier or Later
+                self._ctx_before, self._ctx_after = around; self._show_context(self._ctx_row, keep=True)
+            self._still_waiting(texts, speakers)
+        elif texts:
+            from .notices import notify
+            notify("Not applied, because its row is no longer in the list: " + " / ".join(f"“{t}”" for t in texts.values()), self)
+
+    def _still_waiting(self, texts, speakers):
+        """v2.148.5: corrections in the lines panel that wait for Apply, put back after the rows were worked out again (they were lost without a word)."""
+        shown = {s.get("_edit_id"): r for r, s in enumerate(self.ctx_lines)}
+        now = {s.get("_edit_id"): s for s in self.ctx_lines}   # what the line says already is not waiting any more
+        self._edits = {k: v for k, v in texts.items() if k in now and v != str(now[k].get("text", "")).strip()}
+        self._speaker_edits = {k: v for k, v in speakers.items() if k in now and v != (now[k].get("speaker_id", "") or "")}
+        self.ctx_table.blockSignals(True)
+        for eid, text in self._edits.items():
+            self.ctx_table.item(shown[eid], 2).setText(text)
+        for eid, sid in self._speaker_edits.items():
+            self.ctx_table.item(shown[eid], 1).setText(self._ctx_who_label(sid) + " (Apply)")
+        self.ctx_table.blockSignals(False)
+        self.apply_btn.setEnabled(bool(self._edits or self._speaker_edits))
 
     def _alias(self, new, old, by_old):
         """v2.52: the key a row uses. Choices saved under the old key are copied in memory to the new one (nothing is
@@ -1343,7 +1367,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 x["goes_first"] = bool(x["event"].get("goes_first"))
             placed = initiative.in_order(counted, **how)   # v2.132: ties
             for n, (x, why) in enumerate(placed):
-                x["place"], x["tie"] = n, why
+                x["place"], x["tie"], x["order_of"] = n, why, len(self._initiatives) + 1
             self._initiatives.append({"how": how, "ties": list(dict.fromkeys(f"{initiative.number(x)}: {why}" for x, why in placed if why)), "rows": rows, "counted": counted, "others": others, "asks": asks})
 
     @staticmethod
@@ -2322,7 +2346,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "shield": bool(e.get("shield")), "context": (e.get("context") or "")[:300],
                          "vs": x.get("vs", ""), "effect": x.get("effect", ""),
                          "effect_suggest": "" if x.get("effect") else x.get("effect_suggest", ""),   # v2.59: counted in the summary title
-                         "checked": bool(x.get("checked")), "place": x.get("place"), "while_down": bool((r or {}).get("while_down")),   # v2.132
+                         "checked": bool(x.get("checked")), "place": x.get("place"), "order_of": x.get("order_of"), "while_down": bool((r or {}).get("while_down")),   # v2.132
                          # v2.70: the d20 face said ("17 plus 5": 17), for the luck figures
                          "die": ((r or {}).get("die") or (r or {}).get("nat")) if (r or {}).get("kind") == "d20" else None,
                          "die_sheet": _sheet_face(r, x.get("info")),   # v2.72
@@ -2352,11 +2376,20 @@ class RollFinderDialog(QDialog, _RowPlayback):
         return mark_contests(rows, self.overrides)
 
     def _save_log(self):
-        try:
-            self.ctx.save_log(self.log_rows())
-        except Exception:
-            pass
+        self._kept("The rolls of this session", lambda: self.ctx.save_log(self.log_rows()))
         self._save_answers()
+
+    def _kept(self, what, save):
+        """v2.150: a save that fails is in the log and said once while this window is open (nobody was told that the figures were old)."""
+        try:
+            save(); self._not_kept.discard(what)
+        except Exception as exc:
+            import logging
+            logging.getLogger("localsessionkeeper").exception("Roll finder: %s could not be saved", what)
+            if what not in self._not_kept:
+                self._not_kept.add(what)
+                from .notices import notify
+                notify(f"⚠ {what} could not be saved ({exc}). Your choices are kept; the summaries show older figures until it works. See the log.", self)
 
     def _save_answers(self):
         """v2.54: the rows you ticked ✓ Checked, saved as answers (data/roll_answers/checked/<version>.json) for
@@ -2365,15 +2398,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
         save = getattr(self.ctx, "save_answers", None)
         if save is None:
             return
-        try:
+        def work():
             answers = answers_from_checked(getattr(self, "all_rows", []), run_id=str(getattr(self.ctx, "run_id", "") or ""))
             if self._covered():   # v2.64: stretches you marked with no rolls are checked too
                 from .coverage import union
                 answers["stretches"] = union((answers.get("stretches") or []) + self._covered())
                 answers["start"], answers["end"] = answers["stretches"][0][0], answers["stretches"][-1][1]
             save(answers)
-        except Exception:
-            pass
+        self._kept("The list of the rows you ticked", work)
 
     # ---- table ----
     def _fill(self, *_):
@@ -2386,7 +2418,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     low.add(n.casefold()); names.append(n)
         if not hasattr(self, "_target_model"):
             self._target_model = QStringListModel(self)
-        self._target_model.setStringList([""] + names)
+        if self._target_model.stringList() != [""] + names:   # setting it empties every box that uses it: they are all made again then
+            self._target_model.setStringList([""] + names); self._box_of = {}
         want, kind = self.show_filter.currentData(), self.kind.currentData()
         query = self.search.text().strip().casefold() if hasattr(self, "search") else ""
         rows = []
@@ -2451,7 +2484,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         people = self._who_names()
         cancelled = self._cancelled()
         choices = [label for label, _c in check_choices() + DM_CHOICES]
+        before = (getattr(self, "_fill_people", None), getattr(self, "_fill_choices", None))
         self._fill_people, self._fill_choices, self._built = people, choices, set()
+        self._box_of = {} if before != (people, choices) else {i: v for i, v in getattr(self, "_box_of", {}).items() if i < len(rows)}
         rmap = self.ctx.row_map() if hasattr(self.ctx, "row_map") else {}   # edit id -> editor row
         for i, x in enumerate(rows):
             flags = x.get("flags") or []
@@ -2529,6 +2564,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 for c in WIDGET_COLS:   # v2.59: made when the row is opened (_apply_groups)
                     if self.table.cellWidget(i, c) is not None:
                         self.table.removeCellWidget(i, c)
+                self._box_of.pop(i, None)
+                continue
+            if x["type"] != "line" and self._box_of.get(i) == self._boxes_show(x) and self.table.cellWidget(i, C_WHO) is not None:
+                self._built.add(i)   # v2.148.5: its boxes show this already (making all of them again took 4 of the 5 seconds)
+                if x["type"] == "roll":
+                    self.table.item(i, C_CHECK).setText("")
                 continue
             self._row_widgets(i, x)
         self._fit_columns()
@@ -2578,10 +2619,18 @@ class RollFinderDialog(QDialog, _RowPlayback):
                           and x["player"] and x.get("sheet_note") != "DM"})
         text = " · ".join(notes)
         if missing:
-            text += ("\n" if text else "") + "No character set for: " + ", ".join(missing) + " (Players and characters…)."
+            text += ("\n" if text else "") + "No character set for: " + ", ".join(missing) + " (Player Assignment…)."
         n_notes = len(notes) + (1 if missing else 0)
         self.sheets.setText(f"⚠ Character sheets: {n_notes} note(s) to check" if n_notes else "")
         self.sheets.setToolTip(text); self.sheets.setVisible(bool(n_notes))
+
+    @staticmethod
+    def _boxes_show(x):
+        """v2.148.5: all that the boxes of a roll's or damage row are made from: when it is the same, they need not be made again. Every plain
+        value of the row counts, so a new one is not forgotten; of the sheet only the lists they offer."""
+        s = x.get("summary") or {}
+        return (tuple((k, v) for k, v in x.items() if v is None or isinstance(v, (str, int, float, bool))), str(x.get("check")),
+                str([s.get(k) for k in ("weapons", "spells", "items")]) if x["type"] == "roll" else "")
 
     def _row_widgets(self, i, x):
         """The lists and buttons of one row (v2.59: made only when the row is shown; a row folded under its roll
@@ -2698,12 +2747,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
             _set_widget(self.table, i, C_ADV, None)
         _set_widget(self.table, i, C_PLAY, self._listen_button(i))
         self._combat_widgets(i, x)
+        self._box_of[i] = self._boxes_show(x)
         for c in (C_WHO, C_CHECK, C_USED, C_TARGET, C_ADV, C_OUT, C_EFFECT):
-            self._then_the_list(self.table.cellWidget(i, c))
+            self._then_the_list(self.table.cellWidget(i, c), i)
 
-    def _then_the_list(self, box):
+    def _then_the_list(self, box, row=None):
         """v2.121: after a choice the list has the focus again, so the next key is a key and not a letter in the box."""
         for b in [box] if isinstance(box, QComboBox) else box.findChildren(QComboBox) if box is not None else []:
+            touched = lambda *_, i=row: self._box_of.pop(i, None)   # v2.148.5: a box you used is made again: it shows what was kept, not what was typed
+            b.currentIndexChanged.connect(touched); b.activated.connect(touched); b.editTextChanged.connect(touched)
             b.activated.connect(lambda *_: QTimer.singleShot(0, self.table.setFocus))
 
     def _who_names(self):
@@ -4603,7 +4655,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._save_log()
 
     def _set_adv(self, key, value):
-        self._behind = True
+        self._catch_up()
         with self._one_step("Adv / Dis"):   # v2.84.1: Ctrl+Z also gives back the choice it replaced
             self._set_choice(key, "adv", value or "-")   # "-" keeps "none" apart from "not set by you"
         self.overrides = self.ctx.overrides()
@@ -4618,8 +4670,24 @@ class RollFinderDialog(QDialog, _RowPlayback):
         self._set_choice(key, "adv", value or "-")
         self._rebuild()
 
+    def _catch_up(self):
+        """v2.148.5: after Who or Adv the other rows of that roll (its folder, an initiative's order) are worked out again by themselves, not
+        only at the next tick. A moment later: never between a mouse press and its release, or while a list is open (its box is made again)."""
+        from PySide6.QtWidgets import QApplication
+        self._behind = True   # v2.121: a tick, or the phone, that comes first does it
+        if not hasattr(self, "_catch_timer"):
+            self._catch_timer = QTimer(self); self._catch_timer.setSingleShot(True); self._catch_timer.setInterval(150)
+
+            def now():
+                if self._behind and (QApplication.mouseButtons() != Qt.NoButton or QApplication.activePopupWidget() is not None):
+                    self._catch_timer.start()
+                elif self._behind:
+                    self._rebuild()
+            self._catch_timer.timeout.connect(now)
+        self._catch_timer.start()
+
     def _set_who(self, key, text):
-        self._behind = True   # v2.121: the next tick works the rows out again
+        self._catch_up()
         self._set_choice(key, "who", text.strip())
         self.overrides = self.ctx.overrides()
         for x in self.all_rows:
@@ -4647,6 +4715,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
             sids = []
         now = line.get("speaker_id", "") or ""
         if len(sids) != 1 or sids[0] == now:
+            if sids[:1] == [now] and self._speaker_edits.pop(line["_edit_id"], None) is not None:   # v2.148.5: Who set back: nothing to change any more
+                for row, s in enumerate(getattr(self, "ctx_lines", [])):
+                    if s.get("_edit_id") == line["_edit_id"] and self.ctx_table.item(row, 1) is not None:
+                        self.ctx_table.item(row, 1).setText(self._ctx_who_label(now))
+                self.apply_btn.setEnabled(bool(self._edits or self._speaker_edits))
             return
         self._speaker_edits[line["_edit_id"]] = sids[0]
         for row, s in enumerate(getattr(self, "ctx_lines", [])):
@@ -5624,6 +5697,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 return
             if ans == QMessageBox.Apply:
                 self._apply_texts()
+                if self._edits or self._speaker_edits:
+                    return   # v2.149: not applied (a name not known, or No to a Reviewed line): stay open, else the corrections were lost
         # v2.84.1: these windows work on this window's rows: left open, they saved the old rows over a newer roll log
         for name in ("_asks_win", "_possible_win", "_summary_win"):
             win = getattr(self, name, None)
@@ -6760,28 +6835,3 @@ def _key_time(key, line_times=None):
         return float(key.split("|")[1] if key.startswith("taken|") else key.split("|")[0])
     except (ValueError, IndexError):
         return 0.0
-
-
-class PlayerCharactersDialog(QDialog):
-    """players: list of player names; characters: names offered; current: {player: character}."""
-
-    def __init__(self, players, characters, current, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Players and characters")
-        layout = QVBoxLayout(self)
-        tip = QLabel("Which character does each player play in this campaign? Characters with a D&D Beyond link (refreshed at least once) "
-                     "can be compared with their sheet. Leave the DM empty.")
-        tip.setWordWrap(True); layout.addWidget(tip)
-        grid = QGridLayout(); self.boxes = {}
-        for i, p in enumerate(players):
-            box = QComboBox(); box.setEditable(True); box.addItem("")
-            for c in characters:
-                box.addItem(c)
-            box.setCurrentText(current.get(p, ""))
-            grid.addWidget(QLabel(p), i, 0); grid.addWidget(box, i, 1); self.boxes[p] = box
-        layout.addLayout(grid)
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
-
-    def mapping(self):
-        return {p: b.currentText().strip() for p, b in self.boxes.items()}

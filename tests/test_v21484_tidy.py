@@ -9,7 +9,6 @@ from app.clock import clock, long_clock
 
 def test_times_are_written_the_same_everywhere():
     from app import backup_folder, compare_logic, events, name_review_dialog, obsidian, play_bar, points_text, quotes, search_window, transcript_compare
-    from app.range_transcribe import RangeTranscriptionWorker
     for s, short, long in ((0, "0:00:00", "00:00:00"), (None, "0:00:00", "00:00:00"), (-3, "0:00:00", "00:00:00"), (59.9, "0:00:59", "00:00:59"), (3723.4, "1:02:03", "01:02:03"), (36000, "10:00:00", "10:00:00")):
         assert clock(s) == short and long_clock(s) == long
         for one in (backup_folder._clock, events.clock, name_review_dialog._clock, points_text.clock, quotes.clock, search_window.fmt_time):
@@ -17,7 +16,6 @@ def test_times_are_written_the_same_everywhere():
         for one in (compare_logic._hms, obsidian._clock, transcript_compare._clock):
             assert one(s) == long
         assert play_bar.clock((s or 0) * 1000) == short
-        assert RangeTranscriptionWorker._clock(s or 0) == short
 
 
 @pytest.mark.parametrize("wanted, card, there", [("cuda", True, True), ("cuda", False, False), ("cpu", True, False)])
@@ -83,8 +81,11 @@ def test_a_natural_20_without_a_total_is_in_the_fights_order():
     rows = [row(1, "Bo", 17, place=3), row(2, "Ann", nat=20, place=0), row(3, "Cy", 24, place=1), row(4, "Dee", 17, place=2), row(5, "Eve")]
     order, missing = initiative(rows, 0, 100, ["Ann", "Bo", "Cy", "Dee", "Eve"])
     assert order == [("Ann", 20), ("Cy", 24), ("Dee", 17), ("Bo", 17)] and missing == ["Eve"]
-    # the total somebody said is not replaced by the die they name after it, and does replace the die named before it
-    assert initiative([row(1, "Bo", 17), row(2, "Bo", nat=12), row(3, "Ann", nat=20), row(4, "Ann", 23), row(5, "Cy", 24), row(6, "Cy", nat=20)], 0, 100, [])[0] == [("Cy", 24), ("Ann", 23), ("Bo", 17)]
+    # the total somebody said is not replaced by the die they name after it, and does replace the die named before it (v2.150: settled by the roll finder, for both)
+    from app.initiative import settle
+    said = lambda t, who, total=None, nat=None: {"start": t, "character": who, "result": {"total": total, "nat": nat, "text": ""}, "event": {}, "info": {}}
+    counted, others, _asks = settle([said(1, "Bo", 17), said(2, "Bo", nat=12), said(3, "Ann", nat=20), said(4, "Ann", 23), said(5, "Cy", 24), said(6, "Cy", nat=20), said(7, "Dee", nat=20)])
+    assert [(x["character"], x["result"]["total"]) for x in counted] == [("Bo", 17), ("Ann", 23), ("Cy", 24), ("Dee", None)] and len(others) == 3
 
 
 def test_roll_for_something_is_no_misheard_four():

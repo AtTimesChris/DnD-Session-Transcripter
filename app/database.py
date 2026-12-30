@@ -575,6 +575,11 @@ class Database:
                 (name.strip(), game_system.strip(), description.strip(), now_iso(), cid)
             )
 
+    def campaign_contents(self, cid):
+        """v2.149: what goes with a campaign: {"sessions", "versions", "reviewed"}."""
+        runs = [r for rec in self.recordings(cid) for r in self.transcript_runs(rec["id"])]
+        return {"sessions": len(self.recordings(cid)), "versions": len(runs), "reviewed": sum(int(r["reviewed_count"] or 0) for r in runs)}
+
     def delete_campaign(self, cid):
         with self.conn:
             self.conn.execute("DELETE FROM campaigns WHERE id=?", (cid,))
@@ -672,6 +677,16 @@ class Database:
     def update_processing_task(self, task_id, stage, error=''):
         with self.conn:
             self.conn.execute("UPDATE processing_tasks SET stage=?,last_error=?,updated_at=? WHERE id=?",(stage,error,now_iso(),task_id))
+
+    def skip_identify_after(self, task_id, why):
+        """v2.149: "Both": the transcription did not finish, so the Identify speakers queued after it would run on the version before it. -> how many set aside."""
+        t = self.conn.execute("SELECT * FROM processing_tasks WHERE id=?", (task_id,)).fetchone()
+        if t is None or t["task_type"] != "transcribe":
+            return 0
+        with self.conn:
+            return self.conn.execute("UPDATE processing_tasks SET stage='Failed',last_error=?,updated_at=? WHERE recording_id=? AND task_type='diarize' AND stage='Queued' "
+                                     "AND (created_at>? OR created_at=? AND rowid>(SELECT rowid FROM processing_tasks WHERE id=?))",
+                                     (why, now_iso(), t["recording_id"], t["created_at"], t["created_at"], task_id)).rowcount
 
     def move_processing_task(self, task_id, direction):
         if direction not in {-1, 1}: raise ValueError("Direction must be -1 or 1.")
@@ -818,9 +833,30 @@ class Database:
             run["edit_history"] = self._unpacked(self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=?", (r["id"],)))
             run["diarization_turns"] = self.diarization_turns(r["id"])
             run["name_review_run_skips"] = self.name_review_run_skips(r["id"])
+            run.update(self._rows_of("run_id", r["id"], ("transcript_edit_events", "transcript_edit_history", "diarization_turns", "name_review_run_skips")))
+            run["settings"] = self._meta_of(r["id"])
             runs.append(run)
-        return {"recording": dict(rec), "transcript_runs": runs, "session_points": self.session_points(recording_id), "recap": self.meta_get(f"recap|{recording_id}"),
+        more = self._rows_of("recording_id", recording_id, ("transcript_runs", "transcripts", "session_points"))
+        return {"recording": dict(rec), **more, "settings": self._meta_of(recording_id), "transcript_runs": runs, "session_points": self.session_points(recording_id), "recap": self.meta_get(f"recap|{recording_id}"),
                 "transcripts": [dict(x) for x in self.conn.execute("SELECT * FROM transcripts WHERE recording_id=?", (recording_id,))]}
+
+    def _rows_of(self, column, value, but=()):
+        """v2.149: {table: its rows} of every table with this column (roll_log, roll_overrides, session_cast, quotes, ...), so a table made later is in
+        the backup too. Bytes are written as base64."""
+        import base64
+        plain = lambda v: {"base64": base64.b64encode(v).decode("ascii")} if isinstance(v, bytes) else v
+        out = {}
+        for (table,) in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
+            if table in but or column not in {c[1] for c in self.conn.execute(f'PRAGMA table_info("{table}")')}:
+                continue
+            rows = [{k: plain(r[k]) for k in r.keys()} for r in self.conn.execute(f'SELECT * FROM "{table}" WHERE {column}=?', (value,))]
+            if rows:
+                out[table] = rows
+        return out
+
+    def _meta_of(self, id_):
+        """What app_metadata keeps for one recording or version ("missed_speech|<id>", "gaps_checked|<id>", ...)."""
+        return {r[0]: r[1] for r in self.conn.execute("SELECT key,value FROM app_metadata WHERE instr(key, ?) > 0", (id_,))}
 
     def delete_recording(self, recording_id):
         """Remove one recording and everything stored for it: transcript versions, edit history, jobs, tasks,

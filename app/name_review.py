@@ -340,7 +340,7 @@ def sound_key(word):
 
 
 def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, skip_known=False, use_books=False,
-                     include_reviewed=False):
+                     include_reviewed=False, step=lambda n, of: None):
     """segments: dicts with _edit_id, start, speaker_id, text, speaker_confirmed.
     v2.46: skip_known: a word spelled exactly like a known name (index.known_words) is not offered. use_books: when no
     campaign name is close, a book name close enough for its level (LEVEL_THRESHOLD) is offered (kind 'book', with 'book').
@@ -389,7 +389,9 @@ def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, 
     patterns = [(heard, canonical, re.compile(r"(?<![\w'’])" + re.escape(heard) + r"(?![\w])", re.IGNORECASE),
                  heard.casefold() if heard.isascii() else None) for heard, canonical in index.known_patterns]
 
-    for seg in segments:
+    for at, seg in enumerate(segments):
+        if at % 100 == 0:
+            step(at + 1, len(segments))
         text = str(seg.get("text", "") or "")
         if not text.strip():
             continue

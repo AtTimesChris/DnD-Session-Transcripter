@@ -52,7 +52,7 @@ def _next_key(body):
     return str(key) if key else ""
 
 
-def fetch(campaign_id, get_token, known=(), get=_get, wait=time.sleep, clock=time.monotonic, pages=PAGES):
+def fetch(campaign_id, get_token, known=(), get=_get, wait=time.sleep, clock=time.monotonic, pages=PAGES, step=lambda text: None):
     """The log's rolls, newest first, until it ends or a whole page is known already (known: ids of rolls kept before).
     -> {"rolls", "messages", "pages", "ended": "end" / "known" / "limit"}"""
     known, seen, rolls, messages, last, ended = set(known), set(), [], 0, "", "limit"
@@ -62,6 +62,7 @@ def fetch(campaign_id, get_token, known=(), get=_get, wait=time.sleep, clock=tim
     base = LOG_URL.format(game=int(campaign_id), user=user_id_of(token))
     n = 0
     for n in range(1, pages + 1):
+        step(f"page {n}, {len(rolls)} rolls so far")
         if clock() - since > RENEW:
             token, since = get_token(), clock()
         try:

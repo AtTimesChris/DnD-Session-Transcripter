@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 
 from . import backup_folder as bf
 from .activity_log import result
-from .background import run_blocking_in_thread
+from .background import run_blocking_in_thread, step
 from .cleanup import size_text
 from .theme import tone
 
@@ -32,8 +32,9 @@ class BackupWindow(QDialog):
         self.folder = QLineEdit(str(config.get("backup_folder") or "")); self.folder.setPlaceholderText("Choose a folder (the program makes its own folders inside)")
         self.browse_btn = QPushButton("Browse…"); self.browse_btn.clicked.connect(self._browse)
         row.addWidget(self.folder, 1); row.addWidget(self.browse_btn); layout.addLayout(row)
-        self.daily = QCheckBox("Once a day by itself, in the background, when the program is open"); self.daily.setChecked(bool(config.get("backup_folder_daily", True)))
+        self.daily = QCheckBox("By itself: once a day when the program is open, and after your work when it is closed"); self.daily.setChecked(bool(config.get("backup_folder_daily", True)))
         layout.addWidget(self.daily)
+        self.closed = tone(QLabel(), "dim"); self.closed.setWordWrap(True); layout.addWidget(self.closed)
         rule = tone(QLabel(bf.RULE), "dim"); rule.setWordWrap(True); layout.addWidget(rule)
         self.there = QLabel(); self.there.setWordWrap(True); layout.addWidget(self.there)
         row = QHBoxLayout()
@@ -111,7 +112,11 @@ class BackupWindow(QDialog):
         else:
             text = (f"{len(found)} backup(s) there, {size_text(sum(p.stat().st_size for _t, p in found))}. "
                     f"Newest: {found[0][0]:%d %b %Y %H:%M}. Oldest: {found[-1][0]:%d %b %Y}.")
+        blank = bf.blank_ones(folder) if folder else []
+        if blank:
+            text += f"\n⚠ {len(blank)} file(s) there hold an empty database and count for nothing; you can delete them: {', '.join(p.name for p in blank[:4])}."
         self.there.setText(text)
+        self.closed.setText(self._while_closed())
         self.copies.clear()
         for n, (path, size, when) in enumerate(bf.copies_here(self.config.get("backups_dir", "backups"))):
             from datetime import datetime
@@ -119,6 +124,20 @@ class BackupWindow(QDialog):
             item.setData(Qt.UserRole, str(path)); item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable); item.setCheckState(Qt.Unchecked if n == 0 else Qt.Checked)
             self.copies.addItem(item)
         self.now_btn.setEnabled(bool(folder)); self.move_btn.setEnabled(bool(folder) and self.copies.count() > 0)
+
+    def _while_closed(self):
+        """v2.150: what the watcher does and did."""
+        from datetime import datetime
+        from . import phone_door, watch_backup
+        data = self.config.get("data_dir") or Path(self.db_path).parent
+        if not phone_door.read(phone_door.settings_file(data)).get("on"):
+            return "While the program is closed: only when the watcher runs. It is off now; File → Work from your phone…, “Let the phone's link switch this on by itself”, starts it."
+        text, last = "While the program is closed, the watcher makes one when there is work that no backup has yet, at least 3 hours after the last.", watch_backup.report(data)
+        try:
+            when = f"{datetime.fromisoformat(last['at']):%d %b %Y %H:%M}"
+        except (KeyError, ValueError):
+            return text
+        return text + (f" Its last try, {when}, did not work: {last['failed']} It tries again by itself." if last.get("failed") else f" Its last one: {when}, {last.get('file')}.")
 
     def _work(self, *args, **kwargs):
         """One job at a time: the note that blocks the window comes after 0.3 s, and Back up now could be pressed before it."""
@@ -139,8 +158,7 @@ class BackupWindow(QDialog):
         if not folder:
             return
         try:
-            done = self._work(bf.back_up, self.db_path, folder, self.config.get("backups_dir", "backups"), self.config_path,
-                                          parent=self, label="Making the backup and reading it back…")
+            done = self._work(lambda: bf.back_up(self.db_path, folder, self.config.get("backups_dir", "backups"), self.config_path, step=step), parent=self, label="Making the backup and reading it back…")
         except Exception as exc:
             QMessageBox.warning(self, "Backup folder", f"No backup was made: {exc}"); self.refresh(); return
         result("Backup made", size_text(done["size"]), f"{done['texts']} transcript texts", f"{len(done['removed'])} older removed")

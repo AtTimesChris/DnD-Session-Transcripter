@@ -135,7 +135,7 @@ class VoiceMatchWorker(QObject):
             _free()
 
 
-def talk_over_in(recordings_dir, recordings, token="", device="cuda", load=None):
+def talk_over_in(recordings_dir, recordings, token="", device="cuda", load=None, step=lambda text: None):
     """{recording: spans} of where people talk at once, for recordings whose prepared audio is on this PC (about 7 s each).
     Whatever goes wrong leaves a recording out: Match voices then works without it. load: gives samples -> spans (tests)."""
     recordings = [r for r in recordings if (Path(recordings_dir) / "processed_audio" / f"{r}.wav").is_file()]
@@ -143,11 +143,13 @@ def talk_over_in(recordings_dir, recordings, token="", device="cuda", load=None)
         return {}
     out, w = {}, VoiceMatchWorker(recordings_dir, "", "", {}, [], [], {}, token, device)
     try:
+        step("loading the voice model")
         if load:
             w.find_overlaps = load()
         else:
             w._load()
-        for rec in recordings:
+        for n, rec in enumerate(recordings, 1):
+            step(f"recording {n} of {len(recordings)}")
             samples = w._samples(rec)
             if samples is not None and len(samples):
                 out[rec] = w.find_overlaps(samples)

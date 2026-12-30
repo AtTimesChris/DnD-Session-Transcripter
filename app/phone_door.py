@@ -1,8 +1,9 @@
 """v2.145: the watcher: a small program of its own (Qt-free) that waits for the phone while Local SessionKeeper is closed or its page is off.
 
 Tailscale leads the phone's link here. Is the program's page on, then the connection is handed through to it as it is. Is it off, then the phone
-gets a small page that switches it on; is the program closed, that page has one button, Start. Nothing else can be asked of it: it does not open the
-database, reads no session and runs one fixed command. Who may ask is decided as in phone_server: your Tailscale account, and the chosen device or a
+gets a small page that switches it on; is the program closed, that page has one button, Start. Nothing else can be asked of it: for the phone it does not
+open the database, reads no session and runs one fixed command. Beside that, and out of the phone's reach, it makes the backup to your folder while the
+program is closed (watch_backup, v2.150). Who may ask is decided as in phone_server: your Tailscale account, and the chosen device or a
 paired phone. Off until switched on in File, Work from your phone; then Windows starts it.
 
 What it knows is in data/phone_door.json, written by the program only: on, key, device, phones (fingerprints), pipe, root, logs."""
@@ -349,6 +350,8 @@ def main(argv):
     except OSError as exc:
         log.warning("Phone link: not started, it may run already (%s)", exc); return 1
     threading.Thread(target=door.lead_here, daemon=True).start()
+    from .watch_backup import Keeper
+    threading.Thread(target=Keeper(told.get("root") or ".", told.get("pipe") or "").run, daemon=True, name="backup").start()
     try:
         door._http.serve_forever(poll_interval=1.0)   # a phone is answered at once; this is only how soon it stops
     finally:

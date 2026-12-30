@@ -1,13 +1,14 @@
-import json, uuid, copy, re, bisect, time, math, datetime, inspect
+import json, uuid, copy, re, bisect, time, math, datetime, inspect, contextlib, threading
 from difflib import SequenceMatcher
 from pathlib import Path
-from PySide6.QtCore import Qt, QUrl, QTimer, QThread, Signal, QProcess
+from PySide6.QtCore import QEvent, Qt, QUrl, QTimer, QThread, Signal, QProcess
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QPushButton, QHeaderView, QLineEdit, QMessageBox, QComboBox, QInputDialog, QCheckBox, QPlainTextEdit, QSplitter, QListWidget,
     QListWidgetItem, QAbstractItemView, QTabWidget, QGridLayout, QSlider, QWidget)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
+from .background import WorkBar, asking, run_blocking_in_thread, saying, step
 from .run_import import possible_duplicates
 from .quality import looks_repetitive
 from .compare_logic import split_sentence_candidates, split_context_indexes, heard_words_index, words_as_heard
@@ -25,9 +26,10 @@ from .theme import speaker_colour, speaker_symbol, contrast_text
 from PySide6.QtWidgets import QProgressBar, QApplication
 # v2.48: at most this many rows keep their six widgets; past it, rows far off screen give them back (down to KEEP).
 # Qt checks every row that has widgets each time the view moves, so without a limit scrolling got slower the longer you
-# worked (Witchlight 07: 49 ms a page with 300 built rows, 1.2 s with 2,100).
-MAX_BUILT_ROWS = 240
-KEEP_BUILT_ROWS = 160
+# worked (Witchlight 07: 49 ms a page with 300 built rows, 1.2 s with 2,100). v2.149: fewer (was 240 / 160), and a few given
+# back at a time: building one is cheap now (see _quiet), and every built row is moved with each step of the wheel.
+MAX_BUILT_ROWS = 125
+KEEP_BUILT_ROWS = 105
 from .show_list import SHORT_LINE_SECONDS   # v2.51: under this a line is short
 REVIEWED_TINT = "QPlainTextEdit{background-color: rgba(88,166,255,0.13);}"   # v2.47: faint blue, readable on light and dark
 
@@ -199,7 +201,9 @@ class TranscriptEditor(QDialog):
         if self.draft_path.is_file():
             try:
                 draft = json.loads(self.draft_path.read_text(encoding="utf-8"))
-                if QMessageBox.question(self, "Recover transcript draft", "An autosaved draft exists for this transcript. Recover the draft instead of the last saved version?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+                with asking():   # the note "Opening the transcript editor" waits
+                    recover = QMessageBox.question(self, "Recover transcript draft", "An autosaved draft exists for this transcript. Recover the draft instead of the last saved version?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                if recover == QMessageBox.Yes:
                     run = dict(run); run["segments_json"] = json.dumps(draft.get("segments", []), ensure_ascii=False); run["speaker_map_json"] = json.dumps(draft.get("speaker_map", {}), ensure_ascii=False); self.run = run; self._draft_recovered = True; self._dirty = True
             except Exception:
                 pass
@@ -436,10 +440,15 @@ class TranscriptEditor(QDialog):
         """Why voices cannot be compared now, or ""."""
         if not self.audio_path or not Path(self.audio_path).is_file(): return "the recording file is not available, so its voices cannot be compared"
         if getattr(self,"_range_thread",None) is not None: return "another run is still going or stopping. Try again when it has finished"
-        owner=self.parent()
-        if owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running():
-            return "a transcription or speaker identification is running in the main window. Wait for it to finish so they do not compete for the graphics card"
+        if self._card_busy():
+            return "a transcription, speaker identification or other listening is going on in another window. Wait for it to finish: the graphics card holds one large model at a time"
         return ""
+
+    def _card_busy(self):
+        """v2.149: a run of the main window, or of any editor (local_model.card_in_use)."""
+        from .local_model import card_in_use
+        owner=self.parent()
+        return card_in_use() or bool(owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running())
 
     def _voice_learning(self,current):
         """The Reviewed lines to learn the voices from (line_voice.learning_lines), and the settings of this campaign."""
@@ -454,7 +463,6 @@ class TranscriptEditor(QDialog):
     def _start_voices(self,title,lines,learned,finished,failed):
         """VoiceMatchWorker on its thread, with a Stop window. The database is read here, before it starts."""
         from . import line_voice as lv
-        from PySide6.QtWidgets import QProgressDialog
         from .voice_match_worker import VoiceMatchWorker
         cfg,own,others,rec=learned["cfg"],learned["own"],learned["others"],self.run["recording_id"]
         known={k:lv.unpack(v) for k,v in self.name_db.line_voices(learned["recs"]).items()}
@@ -466,9 +474,9 @@ class TranscriptEditor(QDialog):
         worker=VoiceMatchWorker(cfg.get("recordings_dir","recordings"),rec,self.audio_path,lines,own,others,known,token,cfg.get("diarization_device","cpu"),
                                 overlaps=self.name_db.overlaps(rec))
         thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
+        progress=WorkBar(title,self)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
-        worker.progress.connect(progress.setLabelText)
+        worker.progress.connect(progress.say)
         worker.finished.connect(finished); worker.failed.connect(failed)
         self._range_progress=progress
         thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
@@ -1676,11 +1684,6 @@ class TranscriptEditor(QDialog):
     def done(self, result):
         # Every way of closing (Save & close, Close, the window's X, Esc) ends here.
         # If the edits cannot be saved, keep the editor open instead of losing them.
-        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win","_check_win","_times_win"):
-            w=getattr(self,attr,None)
-            if w is not None:
-                try: w.close()   # v2.45/v2.46: the windows beside the editor close with it (the roll finder saves its log)
-                except Exception: pass
         if getattr(self,"_range_thread",None) is not None:
             # A QThread destroyed while running crashes the app (v2.29 lesson): wait for the range run.
             if (self.listening or {}).get("state")=="on":   # v2.126: started from the phone: it has no window with Stop
@@ -1690,6 +1693,13 @@ class TranscriptEditor(QDialog):
             QMessageBox.information(self,"Re-transcribe range","A range is still being re-transcribed. Press Stop in its progress window, "
                                     "wait for it to finish, then close the editor.")
             return
+        for attr in ("_roll_finder","_name_review","_alternatives","_quotes_win","_suggest_dlg","_voice_win","_points_win","_missed_win","_check_win","_times_win"):
+            w=getattr(self,attr,None)
+            if w is not None:
+                try:
+                    w.close()   # v2.45/v2.46: the windows beside the editor close with it (the roll finder saves its log)
+                    if w.isVisible(): return   # v2.149: it stays open (Cancel, or corrections it could not apply): so does the editor
+                except Exception: pass
         if hasattr(self,"readings_btn") and self.readings_btn.isChecked():
             self.readings_btn.setChecked(False)   # v2.90: what it heard is kept; its thread ends by itself, the window does not wait for it (main.py does at the end)
         try:
@@ -2315,11 +2325,19 @@ class TranscriptEditor(QDialog):
         item=self.table.item(row,0)
         return self._staged.get(item.data(Qt.UserRole)) if item is not None else None
 
+    @contextlib.contextmanager
+    def _quiet(self):
+        """v2.149: a placeholder is put in or taken out without telling the table: each time it was told, it looked at every widget again
+        (2 to 3 ms each: half of every step of the wheel). The row is drawn by its widgets, or off the screen."""
+        model=self.table.model(); before=model.blockSignals(True)
+        try: yield
+        finally: model.blockSignals(before)
+
     def _ensure_row(self,row):
         seg=self._staged_segment(row)
         if seg is None: return
         self._staged.pop(seg['_edit_id'],None)
-        self.table.takeItem(row,0); self.table.takeItem(row,3)
+        with self._quiet(): self.table.takeItem(row,0); self.table.takeItem(row,3)
         self._make_row_widgets(row,seg)
         self._built_since_trim=getattr(self,"_built_since_trim",0)+1
 
@@ -2365,7 +2383,7 @@ class TranscriptEditor(QDialog):
         marker=QTableWidgetItem(fmt_time(seg.get('start',0))); marker.setData(Qt.UserRole,seg['_edit_id'])
         marker.setFlags(Qt.ItemIsEnabled|Qt.ItemIsSelectable)
         preview=QTableWidgetItem(str(seg.get('text',''))); preview.setFlags(Qt.ItemIsEnabled|Qt.ItemIsSelectable)
-        self.table.setItem(row,0,marker); self.table.setItem(row,3,preview)
+        with self._quiet(): self.table.setItem(row,0,marker); self.table.setItem(row,3,preview)
 
     def _schedule_visible_rows(self,*_):
         timer=getattr(self,"_visible_timer",None)
@@ -2377,7 +2395,7 @@ class TranscriptEditor(QDialog):
             self._scroll_last=now
         except RuntimeError: pass
 
-    PREBUILD_AHEAD=70    # lines built ahead of the screen while the editor is idle
+    PREBUILD_AHEAD=30    # lines built ahead of the screen while the editor is idle
     PREBUILD_BATCH=3     # at a time, so typing and scrolling are never held up
 
     def _prebuild_some(self):
@@ -2393,14 +2411,10 @@ class TranscriptEditor(QDialog):
             gap=self._spare_rows(bottom-top+1)+1
             r=(bottom+gap) if step>0 else (top-gap)
             built=0; looked=0
-            self.table.setUpdatesEnabled(False)
-            try:
-                while 0<=r<n and built<self.PREBUILD_BATCH and looked<self.PREBUILD_AHEAD:
-                    if self.table.cellWidget(r,0) is None and not self.table.isRowHidden(r):
-                        self._ensure_row(r); built+=1
-                    r+=step; looked+=1
-            finally:
-                self.table.setUpdatesEnabled(True)
+            while 0<=r<n and built<self.PREBUILD_BATCH and looked<self.PREBUILD_AHEAD:   # off the screen: nothing to draw again
+                if self.table.cellWidget(r,0) is None and not self.table.isRowHidden(r):
+                    self._ensure_row(r); built+=1
+                r+=step; looked+=1
             self._prebuild_left-=max(built,1)
             if built and self._prebuild_left>0: self._prebuild_timer.start()
         except (RuntimeError, AttributeError):
@@ -2419,13 +2433,14 @@ class TranscriptEditor(QDialog):
         bottom=self.table.rowAt(max(0,self.table.viewport().height()-1))
         if bottom<0: bottom=min(n-1,top+40)
         if margin is None: margin=self._spare_rows(bottom-top+1)
-        self.table.setUpdatesEnabled(False)
-        try:
-            for r in range(max(0,top-margin),min(n-1,bottom+margin)+1):
-                if not self.table.isRowHidden(r): self._ensure_row(r)
-            self._trim_built_rows(top,bottom,margin)   # v2.48: keep the number of rows with widgets small
-        finally:
-            self.table.setUpdatesEnabled(True)
+        todo=[r for r in range(max(0,top-margin),min(n-1,bottom+margin)+1) if self.table.cellWidget(r,0) is None and not self.table.isRowHidden(r)]
+        if todo:   # v2.149: else the whole table was drawn again for nothing
+            self.table.setUpdatesEnabled(False)
+            try:
+                for r in todo: self._ensure_row(r)
+                self._trim_built_rows(top,bottom,margin)   # v2.48: keep the number of rows with widgets small
+            finally:
+                self.table.setUpdatesEnabled(True)
         timer=getattr(self,"_prebuild_timer",None)   # v2.72: then, when idle, the lines beyond the screen
         if timer is not None:
             self._prebuild_left=self.PREBUILD_AHEAD; timer.start()
@@ -2901,11 +2916,13 @@ class TranscriptEditor(QDialog):
             event.accept(); return
         super().keyPressEvent(event)
 
+    _LOOKED_AT=frozenset((QEvent.MouseButtonPress,QEvent.MouseButtonRelease,QEvent.Resize,QEvent.ShortcutOverride,QEvent.KeyPress))
+
     def eventFilter(self,obj,event):
         """v2.44: Enter (without Shift) in a line that has | or {name} splits that line (v2.83: without asking). Elsewhere Enter
         works as before (a new line in the text)."""
+        if event.type() not in self._LOOKED_AT: return False   # v2.149: every box on the list comes by here with every event
         try:
-            from PySide6.QtCore import QEvent
             if event.type() in (QEvent.MouseButtonPress,QEvent.MouseButtonRelease) and hasattr(self,"_filter_more") and obj is self.speaker_filter.view().viewport():   # v2.136
                 if self.speaker_filter.view().indexAt(event.position().toPoint()).row()==self._filter_more:
                     if event.type()==QEvent.MouseButtonRelease:
@@ -3073,9 +3090,7 @@ class TranscriptEditor(QDialog):
             open_nr.showNormal(); open_nr.raise_(); open_nr.activateWindow(); return
         from .name_review_dialog import NameReviewDialog
         # v2.60: a long transcript takes a few seconds to search: say so, with a busy pointer
-        self._notify("Searching the transcript for names…"); QApplication.setOverrideCursor(Qt.WaitCursor); QApplication.processEvents()
-        try: return self._open_name_review(only_ids)
-        finally: QApplication.restoreOverrideCursor()
+        return self._open_name_review(only_ids)
 
     def _open_name_review(self,only_ids):
         from .name_review_dialog import NameReviewDialog
@@ -3083,7 +3098,8 @@ class TranscriptEditor(QDialog):
         if not rows and not accepted:
             QMessageBox.information(self,"Correct names","This campaign has no names yet. Add them in Campaign names and terminology first."); return
         run_skips=self.name_db.name_review_run_skips(self.run['id']) if hasattr(self.name_db,'name_review_run_skips') else []
-        segs,lower,index=self._prepare_name_review(rows,accepted,list(rejected)+run_skips,texts)
+        with saying("Correct names: reading the names of the campaign and its books…",self,key="names prepared"):
+            segs,lower,index=self._prepare_name_review(rows,accepted,list(rejected)+run_skips,texts)
         if only_ids is not None:
             wanted=set(only_ids); segs=[x for x in segs if x.get('_edit_id') in wanted]
         record=lambda heard,intended,accept: self.name_db.record_name_review_decision(self.campaign_id,heard,intended,accept)
@@ -3112,7 +3128,7 @@ class TranscriptEditor(QDialog):
         dlg.accepted.connect(applied)
         self._name_review=dlg
         dlg.finished.connect(lambda *_: setattr(self,"_name_review",None))
-        dlg.finished.connect(lambda *_: setattr(self,"_line_names",None))   # v2.77: the suggestions read your new choices
+        dlg.finished.connect(lambda *_: self._names_again())   # v2.77: the suggestions read your new choices
         dlg.setModal(False); dlg.show()
 
     @_log_if_slow()
@@ -3198,7 +3214,7 @@ class TranscriptEditor(QDialog):
                 if self.logger: self.logger.exception("Suggested ranges failed")
                 QMessageBox.warning(self,"Suggested ranges",f"Could not check the transcript: {exc}"); return []
         tried=getattr(self,"_ranges_tried",set())
-        from .session_list import GAPS_CHECKED_KEY, GAP_PROGRESS_KEY, read_json
+        from .session_list import GAPS_CHECKED_KEY, GAP_PROGRESS_KEY, gap_counts, marks_together, read_json
         db=self.name_db if hasattr(self.name_db,"meta_get") else None
         marked=read_json(db.meta_get(GAPS_CHECKED_KEY.format(self.run["id"])),[]) if db else []
         dlg=SuggestedRangesDialog(compute,fmt_time,self._play_range,self._pause_or_resume_clip,tried,checked,getattr(self,"_suggest_loose",False),self,
@@ -3213,8 +3229,9 @@ class TranscriptEditor(QDialog):
             self._suggest_loose=dlg.loose.isChecked()
             if db:   # v2.66: the rows marked checked, and the gaps count for the main window's Gaps checked column
                 try:
-                    done,total=dlg.gap_counts()
-                    db.meta_set(GAPS_CHECKED_KEY.format(self.run["id"]),json.dumps(dlg.checked_entries()))
+                    marks=marks_together(marked,dlg.checked_entries(),read_json(db.meta_get(GAPS_CHECKED_KEY.format(self.run["id"])),[]))   # v2.149: the phone's ticks stay
+                    done,total=gap_counts(dlg.ranges,marks)
+                    db.meta_set(GAPS_CHECKED_KEY.format(self.run["id"]),json.dumps(marks))
                     db.meta_set(GAP_PROGRESS_KEY.format(self.run["id"]),json.dumps({"checked":done,"total":total}))
                     self._main_window_refresh()
                 except Exception:
@@ -3277,16 +3294,15 @@ class TranscriptEditor(QDialog):
         v=setup.values(); self._range_request=v
         if preset: self._ranges_tried=getattr(self,"_ranges_tried",set())|set(preset)
         clips=[(max(0.0,a-v["padding"]),b+v["padding"]) for a,b in v["ranges"]]
-        from PySide6.QtWidgets import QProgressDialog
         from .range_transcribe import RangeTranscriptionWorker
         worker=RangeTranscriptionWorker(self.run['recording_id'],self.audio_path,cfg.get("recordings_dir","recordings"),
                                         max(0.0,v["start"]-v["padding"]),v["end"]+v["padding"],settings["model"],settings["device"],
                                         settings["compute"],v["vad_threshold"],v["beam_size"],v["style_hint"],clips=clips,
                                         language=cfg.get("whisper_language","en"))   # v2.66: no German from a short clip
         thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle("Re-transcribe range"); progress.setMinimumDuration(0)
+        progress=WorkBar("Re-transcribe range",self)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
-        worker.progress.connect(progress.setLabelText)
+        worker.progress.connect(progress.say)
         # Bound methods of this window (not lambdas) so the results are handled on the GUI thread.
         worker.finished.connect(self._range_finished)
         worker.failed.connect(self._range_failed)
@@ -3304,17 +3320,15 @@ class TranscriptEditor(QDialog):
             QMessageBox.information(self,title,"The recording file is not available, so Whisper cannot run on it."); return False
         if getattr(self,"_range_thread",None) is not None:
             QMessageBox.information(self,title,"Another run is still going or stopping. Try again when it has finished."); return False
-        owner=self.parent()
-        if owner is not None and hasattr(owner,"_audio_worker_running") and owner._audio_worker_running():
-            QMessageBox.information(self,title,"A transcription or speaker identification is running in the main window. "
-                                    "Wait for it to finish so they do not compete for the graphics card."); return False
+        if self._card_busy():
+            QMessageBox.information(self,title,"A transcription, speaker identification or other listening is going on in another window. "
+                                    "Wait for it to finish: the graphics card holds one large model at a time."); return False
         return True
 
     def _listen_to(self,title,clips,options,finished,followup=None):
         """v2.83 (one way for Listen again for numbers and Missed speech): Whisper on many short clips, with a Stop window."""
         from .config import load_config
         from .campaign_settings import settings_for
-        from PySide6.QtWidgets import QProgressDialog
         from .range_transcribe import RangeTranscriptionWorker
         cfg=settings_for(load_config(),self.name_db,self.campaign_id)
         worker=RangeTranscriptionWorker(self.run['recording_id'],self.audio_path,cfg.get("recordings_dir","recordings"),clips[0][0],clips[-1][1],
@@ -3322,9 +3336,9 @@ class TranscriptEditor(QDialog):
                                         0,options["beam_size"],False,clips=clips,language=cfg.get("whisper_language","en"),
                                         options=options,followup=followup,what="Listening to piece")
         thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
+        progress=WorkBar(title,self)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
-        worker.progress.connect(progress.setLabelText)
+        worker.progress.connect(progress.say)
         worker.finished.connect(finished)
         worker.failed.connect(self._range_failed)
         self._range_progress=progress
@@ -3356,7 +3370,10 @@ class TranscriptEditor(QDialog):
 
     # ---- v2.83 (C5): speech with no line -------------------------------------------------------------------------------
     def _missed_kept(self):
-        try: return json.loads(self.name_db.meta_get(f"missed_speech|{self.run['id']}") or "null")
+        from .missed_speech import with_ids
+        try:
+            kept=json.loads(self.name_db.meta_get(f"missed_speech|{self.run['id']}") or "null")
+            return None if kept is None else with_ids(kept)
         except Exception: return None
 
     def missed_speech(self,listen=False):
@@ -3396,7 +3413,7 @@ class TranscriptEditor(QDialog):
         from . import missed_speech as ms
         from .activity_log import result as log_result
         data=json.loads(payload); found,current=self._missed_request; self._missed_request=None
-        heard=ms.heard_lines(found,data.get("clips") or [],current)+[h for h in self._missed_kept() or [] if h.get("over")]
+        heard=ms.with_ids(ms.heard_lines(found,data.get("clips") or [],current)+[h for h in self._missed_kept() or [] if h.get("over")])
         self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(heard))
         log_result("Missed speech",f"{len(found)} stretches",f"{len(heard)} with words",f"{data.get('settings',{}).get('seconds')} s")
         return heard
@@ -3518,6 +3535,10 @@ class TranscriptEditor(QDialog):
         old=getattr(self,"_missed_win",None)
         if old is not None: old.close()
         from . import choice_memory as cm, missed_speech as ms
+        heard=ms.with_ids(heard); base={h["id"] for h in self._missed_kept() or []}
+        def keep(left):   # v2.149: with what the phone or a new listen changed while the list was open
+            left=ms.with_ids(left)
+            self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(ms.together(base,left,self._missed_kept() or []))); base.update(h["id"] for h in left)
         try: current=self._read_rows(); heard=[dict(h,under=ms.under(h,current)) for h in heard]
         except Exception: pass   # a time half typed: no ⚠ then
         def counts():
@@ -3527,7 +3548,7 @@ class TranscriptEditor(QDialog):
         dlg.who_says.connect(self._who_says_missed)
         dlg.judged.connect(lambda added,off: self.name_db.meta_set(cm.KEY,json.dumps(cm.learn(counts(),added,off))))
         dlg.add.connect(self._add_missed); dlg.add_match.connect(self._add_and_match)
-        dlg.dropped.connect(lambda left: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(left)))
+        dlg.dropped.connect(keep)
         dlg.finished.connect(lambda *_: self._update_tool_counts())
         dlg.listen_again.connect(lambda: self.missed_speech(listen=True))
         dlg.second_voices.connect(self.second_voices)
@@ -3540,7 +3561,6 @@ class TranscriptEditor(QDialog):
         from . import dicow
         from .config import load_config
         from .campaign_settings import settings_for
-        from PySide6.QtWidgets import QProgressDialog
         from .talk_over_worker import TalkOverWorker
         title="Second voices"
         if self.name_db is None or not hasattr(self.name_db,"recording_turns"): return
@@ -3559,9 +3579,9 @@ class TranscriptEditor(QDialog):
         except Exception: pass
         worker=TalkOverWorker(cfg.get("recordings_dir","recordings"),rec,self.audio_path,[dict(s) for s in current],turns,token,cfg.get("diarization_device","cpu"),download=not there)
         thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle(title); progress.setMinimumDuration(0)
+        progress=WorkBar(title,self)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
-        worker.progress.connect(progress.setLabelText)
+        worker.progress.connect(progress.say)
         worker.finished.connect(self._second_voices_done); worker.failed.connect(self._second_voices_failed)
         self._range_progress=progress; self._range_thread,self._range_worker=thread,worker
         thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
@@ -3577,7 +3597,7 @@ class TranscriptEditor(QDialog):
         from .activity_log import result as log_result
         self._range_stop_ui()
         self.name_db.save_recording_turns(self.run["recording_id"],data.get("turns"))
-        kept=sorted([h for h in self._missed_kept() or [] if not h.get("over")]+data["heard"],key=lambda h:h["start"])
+        kept=ms.with_ids(sorted([h for h in self._missed_kept() or [] if not h.get("over")]+data["heard"],key=lambda h:h["start"]))
         if kept: self.name_db.meta_set(f"missed_speech|{self.run['id']}",json.dumps(kept))
         log_result("Second voices",f"{data['pieces']} pieces",f"{len(data['heard'])} offered",f"{data['seconds']} s")
         self._update_tool_counts()
@@ -3758,7 +3778,6 @@ class TranscriptEditor(QDialog):
     def _fetch_ddb_log(self,parent):
         """Read the log on your click; new rolls are kept in the database. -> what to say, or None (already told why not)."""
         from . import ddb_auth, ddb_log
-        from .background import run_blocking_in_thread
         title="D&D Beyond log"; self._ddb_people=found=self.name_db.ddb_campaign(self.campaign_id)
         if not ddb_auth.has_session():
             QMessageBox.information(parent,title,"No D&D Beyond account is connected. Main window → Campaign names → D&D Beyond account, then try again."); return None
@@ -3766,7 +3785,7 @@ class TranscriptEditor(QDialog):
             QMessageBox.information(parent,title,"The campaign's number on D&D Beyond is not known yet: refresh one character of this campaign in Campaign names, then try again."); return None
         whole=f"ddb_log_whole|{self.campaign_id}"   # once read to its end, a later reading stops at the first page that is known
         known={r["id"] for r in self.name_db.ddb_rolls(self.campaign_id)} if self.name_db.meta_get(whole) else set()
-        try: got=run_blocking_in_thread(ddb_log.fetch,found[0],ddb_auth.account_token,known,parent=parent,label="Reading the game log of your campaign on D&D Beyond…")
+        try: got=run_blocking_in_thread(lambda: ddb_log.fetch(found[0],ddb_auth.account_token,known,step=step),parent=parent,label="Reading the game log of your campaign on D&D Beyond…")
         except Exception as exc:
             self.logger.warning("D&D Beyond log not read: %s",exc) if getattr(self,"logger",None) else None
             QMessageBox.warning(parent,title,f"The log could not be read: {exc}"); return None
@@ -3820,16 +3839,15 @@ class TranscriptEditor(QDialog):
         v={"start":start,"end":end,"ranges":[(start,end)],"padding":pad,"vad_threshold":cfg.get("whisper_vad_threshold",0.4),
            "beam_size":5,"style_hint":cfg.get("whisper_style_hint",True),"alternatives":True}
         self._range_request=v
-        from PySide6.QtWidgets import QProgressDialog
         worker=RangeTranscriptionWorker(self.run['recording_id'],self.audio_path,cfg.get("recordings_dir","recordings"),
                                         max(0.0,start-pad),end+pad,cfg.get("whisper_model","large-v3"),cfg.get("whisper_device","cpu"),
                                         cfg.get("whisper_compute_type","int8"),v["vad_threshold"],5,v["style_hint"],
                                         clips=[(max(0.0,start-pad),end+pad)],variants=ALTERNATIVES,names_prompt=names,
                                         language=cfg.get("whisper_language","en"))
         thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle("Alternatives"); progress.setMinimumDuration(0)
+        progress=WorkBar("Alternatives",self)
         progress.canceled.connect(lambda w=worker: self._range_cancel(w))
-        worker.progress.connect(progress.setLabelText)
+        worker.progress.connect(progress.say)
         worker.finished.connect(self._alternatives_finished)
         worker.failed.connect(self._range_failed)
         self._range_progress=progress
@@ -3875,7 +3893,7 @@ class TranscriptEditor(QDialog):
 
     def _range_stop_ui(self):
         p=getattr(self,"_range_progress",None)
-        if p is not None: p.close(); self._range_progress=None
+        if p is not None: p.end(); self._range_progress=None
         if getattr(self,"_range_thread",None) is not None: self._range_thread.quit()
 
     def _range_finished(self,payload):
@@ -4044,25 +4062,12 @@ class TranscriptEditor(QDialog):
         player=(m.get("player") or "").strip()
         return player or ("DM" if (m.get("role") or "")=="DM" else (sid.replace("SPEAKER_","Speaker ") if sid else "no speaker"))
 
-    def _edit_player_characters(self):
-        from .roll_finder_dialog import PlayerCharactersDialog
-        # v2.50: players and guests only (someone mapped as Background in this session was listed too)
-        players=sorted({(m.get("player") or "").strip() for k,m in self.speaker_map.items()
-                        if not str(k).startswith("_") and isinstance(m,dict) and (m.get("player") or "").strip()
-                        and (m.get("role") or "Player") in ("Player","Guest")},key=str.casefold)
-        current=self.name_db.player_characters(self.campaign_id)
-        # v2.46: only the players in this session's speaker map (two players were listed in one session because they
-        # were saved for a later one); the others' characters are kept as they are
-        if not players:
-            QMessageBox.information(self,"Players and characters","Map the speakers to players in this editor first (Speaker-to-player mapping)."); return False
-        entries=self.name_db.campaign_dictionary_entries(self.campaign_id)
-        characters=sorted({e["canonical_name"] for e in entries if "dndbeyond.com" in (e["source_url"] or "")},key=str.casefold)
-        characters+=sorted({e["canonical_name"] for e in entries if (e["category"] or "").startswith("Character")} - set(characters),key=str.casefold)
-        dlg=PlayerCharactersDialog(players,characters,current,self)
-        if dlg.exec()!=QDialog.Accepted: return False
-        merged=dict(current); merged.update(dlg.mapping())
-        self.name_db.save_player_characters(self.campaign_id,merged)
-        return True
+    def _player_assignment(self):
+        """v2.150: from the roll finder: Player Assignment, the one place for who plays whom, over the window it was asked from. True when saved."""
+        show=getattr(self.parent(),"manage_people",None)
+        if show is None:
+            QMessageBox.information(self,"Player Assignment","Open this transcript from the main window to change who plays whom."); return False
+        return bool(show(campaign_id=self.campaign_id,over=QApplication.activeWindow()))
 
     def _edit_line_from_roll_finder(self,edit_id):
         """v2.46: double-click "What was said" in the roll finder: rewrite that line here (one Ctrl+Z undoes it)."""
@@ -4367,13 +4372,11 @@ class TranscriptEditor(QDialog):
         win=self._summary_alone()
         if win is not None: win.showNormal(); win.raise_(); win.activateWindow(); return
         from .notices import hushed
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            with hushed(): finder=self.roll_finder(quiet=True)
+            with saying("Session summary: finding the rolls of this session…",self,key=f"summary|{self.run['id']}"),hushed(): finder=self.roll_finder(quiet=True)
         except Exception as e:
             if self.logger: self.logger.exception("Session summary could not be opened")
             self._notify(f"The Session summary could not be opened: {e}"); return
-        finally: QApplication.restoreOverrideCursor()
         if finder is None: self._notify("No checks or rolls were found in this transcript, so there are no figures yet."); return
         self._summary_finder=finder
         def in_finder(do):   # after the double-click is over: opening the roll finder closes this summary
@@ -4397,6 +4400,12 @@ class TranscriptEditor(QDialog):
         if finder is not None: do(finder)
 
     def roll_finder(self,quiet=False):
+        """The window, or None (_roll_finder_window). v2.150: with a note while it is worked out."""
+        there=getattr(self,"_roll_finder",None)
+        with saying("Roll finder: finding the rolls of this session…",self,key=f"rolls|{self.run['id']}",quiet=quiet or there is not None and there.isVisible()):
+            return self._roll_finder_window(quiet)
+
+    def _roll_finder_window(self,quiet=False):
         """quiet (v2.111): the window is built and its rows saved, but it is not shown (main_window.work_out_rolls). -> the window, or None."""
         # v2.45: the roll finder stays open beside the editor; pressing the button again brings it to the front
         open_rf=getattr(self,"_roll_finder",None)
@@ -4405,7 +4414,8 @@ class TranscriptEditor(QDialog):
             open_rf.showNormal(); open_rf.raise_(); open_rf.activateWindow(); return
         """v2.37 / v2.39: rolls, pass / fail, damage; lines can be corrected from the window; results kept per version."""
         if self.name_db is None or not self.campaign_id:
-            QMessageBox.information(self,"Roll finder","Open this transcript from the main window to use the roll finder."); return
+            with asking(): QMessageBox.information(self,"Roll finder","Open this transcript from the main window to use the roll finder.")
+            return
         from .roll_finder import find_rolls, snapshot_for, find_damage_taken
         from .spell_book import spells_from_books
         from .roll_finder_dialog import RollFinderDialog, RollContext
@@ -4415,7 +4425,8 @@ class TranscriptEditor(QDialog):
         try: self._read_rows()
         except Exception as e:
             if quiet: raise
-            self._timestamp_problem(e); return
+            with asking(): self._timestamp_problem(e)
+            return
         rec=self.name_db.get_recording(self.run['recording_id']) if hasattr(self.name_db,"get_recording") else None
         # v2.82: the day it was played, when you set it (the file's date can be a later copy); the level set by hand
         when=str((rec["played_on"] if "played_on" in rec.keys() else "") or rec["file_modified"] or rec["imported_at"] or "") if rec else ""
@@ -4431,10 +4442,11 @@ class TranscriptEditor(QDialog):
                     try: return character_id_from_url(e["source_url"])
                     except Exception: return None
             return None
+        whole_sheets={}
         def sheet_for(character):
             did=ddb_id_for(character)
             if not did: return (None,"no D&D Beyond link for this character in Campaign names")
-            snaps=self.name_db.character_snapshots(self.campaign_id,did)
+            every=snaps=self.name_db.character_snapshots(self.campaign_id,did)
             # prefer versions that recorded the most (party inventory from v2.50.2, weapons from v2.38, skills from v2.35)
             snaps=sheets_at(snaps,session_level)   # v2.82: a sheet of the level this session was played at, when one was kept
             snap,note=snapshot_for([x for x in snaps if "party" in x["summary"]] or [x for x in snaps if "weapons" in x["summary"]] or [x for x in snaps if "skills" in x["summary"]] or snaps,when)
@@ -4444,7 +4456,14 @@ class TranscriptEditor(QDialog):
                 note+="; weapons and damage not recorded yet: refresh the character in Campaign names"
             stale=stale_note(snap["summary"].get("level"),session_level) if snap else ""
             if stale: note+="; ⚠ "+stale
-            return (snap["summary"] if snap else None,note)
+            summary=snap["summary"] if snap else None
+            if summary and "background_feats" not in summary:   # v2.149: kept before a custom background's feat (Alert) was read
+                from .ddb_character import with_background
+                sheet=snap["id"] if snap.get("has_payload") else next((x["id"] for x in every if x.get("has_payload")),None)
+                if sheet not in whole_sheets:
+                    whole_sheets[sheet]=self.name_db.character_payload(sheet) if sheet and hasattr(self.name_db,"character_payload") else None
+                summary=with_background(summary,whole_sheets[sheet],own=sheet==snap["id"])
+            return (summary,note)
         def role(sid):
             return ((self.speaker_map.get(sid,{}) or {}).get("role") or "").strip()
         def character_of(sid):
@@ -4460,7 +4479,7 @@ class TranscriptEditor(QDialog):
         def people():
             # v2.43: only the people in THIS session's speaker map (any role but DM: a guest or someone in the
             # background can roll for someone too), shown as their character when one is set. It used to list
-            # everyone ever saved under Players and characters, so every saved player appeared in every session.
+            # everyone ever saved under Player Assignment, so every saved player appeared in every session.
             pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id'])
             names=[]
             for k,m in self.speaker_map.items():
@@ -4610,7 +4629,7 @@ class TranscriptEditor(QDialog):
                         last_log=last_log if hasattr(self.name_db,"roll_log") else None,
                         stat_blocks=stat_blocks if hasattr(self.name_db,"reference_source_list") else None,creature=creature if hasattr(self.name_db,"reference_source_list") else None,creature_names=creature_names if hasattr(self.name_db,"reference_source_list") else None,
                         version=lambda: getattr(self,"_edit_version",0),
-                        edit_players=self._edit_player_characters,
+                        edit_players=self._player_assignment,
                         listen_numbers=self.listen_for_numbers,heard_numbers=self._heard_numbers,   # v2.82 (C1)
                         ddb_rolls=self._ddb_rolls,ddb_who=self._ddb_who,fetch_ddb=self._fetch_ddb_log,session_day=self._session_day,   # v2.88, v2.93
                         events=lambda: self.name_db.session_events(self.run["recording_id"]) if hasattr(self.name_db,"session_events") and self.run.get("recording_id") else [],   # v2.84: named fights
@@ -4883,7 +4902,6 @@ class TranscriptEditor(QDialog):
         except Exception as e: self._timestamp_problem(e); return
         if not again and QMessageBox.question(self,"Tidy times","Whisper listens for the words of every line, to find the lines whose start or end is wrong. That takes a few minutes for a whole "
                                               "session, and you can go on working here meanwhile. Nothing is changed by it.\n\nStart?",QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)!=QMessageBox.Yes: return
-        from PySide6.QtWidgets import QProgressDialog
         from .campaign_settings import settings_for
         from .config import load_config
         from .line_times_worker import LineTimesWorker
@@ -4891,8 +4909,8 @@ class TranscriptEditor(QDialog):
         worker=LineTimesWorker(cfg.get("recordings_dir","recordings"),self.run["recording_id"],self.audio_path,[dict(s,words=[]) for s in current],
                                cfg.get("whisper_model","large-v3"),cfg.get("whisper_device","cpu"),cfg.get("whisper_compute_type","int8"),cfg.get("whisper_language","en"))
         thread=QThread(self); worker.moveToThread(thread)
-        progress=QProgressDialog("Preparing…","Stop",0,0,self); progress.setWindowTitle("Tidy times"); progress.setWindowModality(Qt.NonModal); progress.setMinimumDuration(0)
-        progress.canceled.connect(lambda w=worker: self._range_cancel(w)); worker.progress.connect(progress.setLabelText)
+        progress=WorkBar("Tidy times",self)
+        progress.canceled.connect(lambda w=worker: self._range_cancel(w)); worker.progress.connect(progress.say)
         worker.finished.connect(self._times_heard); worker.failed.connect(self._times_failed); self._range_progress=progress
         thread.started.connect(worker.run); thread.finished.connect(self._range_thread_done)
         self._range_thread,self._range_worker=thread,worker
@@ -5414,7 +5432,18 @@ class TranscriptEditor(QDialog):
             if active>=0 and not self.table.isRowHidden(active):
                 self._set_playback_row_highlight(active,True)
                 if time.monotonic()>=self._hold_scroll_until:  # just after a reload: keep the user's view
-                    self.table.scrollTo(self.table.model().index(active,0),QAbstractItemView.ScrollHint.EnsureVisible)
+                    self._scroll_with_sound(active)
+
+    LINES_BELOW=2   # v2.149: while it plays, this many lines stay in sight under the one being said
+
+    def _scroll_with_sound(self,row):
+        """The line being said is in sight, with the next two under it, so you can read ahead. In a window too low for that the line itself wins."""
+        n=self.table.rowCount(); below=row; left=self.LINES_BELOW; r=row+1
+        while left and r<n:
+            if not self.table.isRowHidden(r): below=r; left-=1
+            r+=1
+        for r in dict.fromkeys((below,row)):
+            self.table.scrollTo(self.table.model().index(r,0),QAbstractItemView.ScrollHint.EnsureVisible)
 
     @_log_if_slow()
     def _set_playback_row_highlight(self,row,enabled):
@@ -5637,7 +5666,7 @@ class TranscriptEditor(QDialog):
         seen=set()
         # v2.77: Correct names' findings for this line first (phrases of two or three words too: "row of frost"),
         # each with up to three names; double-click changes this line only
-        for f in self._names_for_line(text):
+        for f in self._names_for_line(text,wait=False):
             for opt in f["options"][:3]:
                 if (f["heard"].casefold(),opt) in seen: continue
                 seen.add((f["heard"].casefold(),opt))
@@ -5650,19 +5679,25 @@ class TranscriptEditor(QDialog):
             item=QListWidgetItem(f"{word}  →  {term}  ({ratio:.0%} match)")
             item.setData(Qt.UserRole,(word,term)); self.suggestion_list.addItem(item)
 
-    def _names_for_line(self,text):
+    def _names_for_line(self,text,wait=True):
         """v2.77: Correct names' findings for one line's text ([] when the campaign has no names or anything fails).
-        The name index is built once per editor; closing Correct names builds it again (your choices there count)."""
+        The name index is built once per editor; closing Correct names builds it again (your choices there count).
+        wait=False (v2.149): it is built beside the program ([] until then, and the suggestions come by themselves): the editor stood
+        still for 1 to 2 seconds just after it opened."""
         if self.name_db is None or not self.campaign_id or not str(text).strip(): return []
         try:
             from .name_review import NameIndex, find_suggestions, lowercase_vocabulary
             if getattr(self,"_line_names",None) is None:
+                if getattr(self,"_names_coming",None) is not None and not wait: return []
                 rows,accepted,rejected,texts=self.name_db.name_review_data(self.campaign_id)
                 if not rows and not accepted: self._line_names=False; return []
                 people=set(self.name_db.campaign_people(self.campaign_id)) if hasattr(self.name_db,'campaign_people') else set()
                 books=self.name_db.book_names(self.campaign_id) if hasattr(self.name_db,'book_names') else []
-                lower=lowercase_vocabulary(list(texts)+[str(s.get("text") or "") for s in self.segments[:3000]])
-                self._line_names=(NameIndex(rows,accepted,rejected,sorted(people,key=str.casefold),book_names=books),lower)
+                words=list(texts)+[str(s.get("text") or "") for s in self.segments[:3000]]
+                def build(): return NameIndex(rows,accepted,rejected,sorted(people,key=str.casefold),book_names=books),lowercase_vocabulary(words)
+                if not wait:
+                    self._names_come(build); return []
+                self._line_names=build()
             if not self._line_names: return []
             index,lower=self._line_names
             found,_n=find_suggestions([{"_edit_id":"line","start":0.0,"text":text,"speaker_confirmed":False}],index,lower,use_books=True)
@@ -5670,6 +5705,29 @@ class TranscriptEditor(QDialog):
         except Exception:
             if self.logger: self.logger.exception("Correct names for one line failed")
             return []
+
+    def _names_come(self,build):
+        """build() on a thread of its own (it reads nothing of the window or the database); then the suggestions are looked for again."""
+        box=[]; self._names_coming=box
+        def work():
+            try: box.append(build())
+            except Exception as e: box.append(e)
+        threading.Thread(target=work,daemon=True).start()
+        timer=QTimer(self); timer.setInterval(60)
+        def look():
+            if self._names_coming is box and not box: return
+            timer.stop(); timer.deleteLater()
+            if self._names_coming is not box: return   # Correct names was closed meanwhile: built again with your choices
+            self._names_coming=None; got=box[0]
+            if isinstance(got,Exception):
+                self._line_names=False
+                if self.logger: self.logger.error("Correct names for one line failed",exc_info=got)
+                return
+            self._line_names=got; self._suggestion_timer.start()
+        timer.timeout.connect(look); timer.start()
+
+    def _names_again(self):
+        self._line_names=None; self._names_coming=None
 
     def apply_suggestion(self):
         row=self._selected_row(); item=self.suggestion_list.currentItem()

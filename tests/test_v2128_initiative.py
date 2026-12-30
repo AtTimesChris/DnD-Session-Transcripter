@@ -57,6 +57,69 @@ def test_a_number_you_gave_somebody_counts(app):
     d.close()
 
 
+def test_the_folder_follows_who_without_a_tick(app):
+    """v2.148.5: its line kept the old order until the next tick. Chosen in the row's own list, nothing else pressed."""
+    from PySide6.QtTest import QTest
+    from app.roll_finder_dialog import C_WHO
+    ov = {}; d = _dialog(FIGHT, ov); d.show(); d._expand_all(True)
+    at = lambda key: next(i for i, x in enumerate(d.shown) if x["key"] == key)
+    line = lambda: d.table.item(at(_init(d)["key"]), C_WHO).text()
+    key = next(x["key"] for x in d.all_rows if x.get("edit_id") == "e108" and x["type"] == "roll"); assert line() == "Mira 16"
+    box = d.table.cellWidget(at(key), C_WHO); box.setCurrentText("Tov"); box.activated.emit(box.currentIndex()); QTest.qWait(500)
+    assert line() == "Tov 20  ·  Mira 16" and not d._behind
+    d.apply_btn.setEnabled(False)   # the line's speaker, offered with it, is left
+    d.close()
+
+
+def _boxes(d):
+    """What every box of the list shows: its text, its choices, its hint, its look."""
+    from PySide6.QtWidgets import QComboBox
+    out = []
+    for i in range(d.table.rowCount()):
+        for c in range(d.table.columnCount()):
+            w, it = d.table.cellWidget(i, c), d.table.item(i, c)
+            for b in ([w] if isinstance(w, QComboBox) else w.findChildren(QComboBox) if w is not None else []):
+                out.append((i, c, b.currentText(), b.currentData(), [b.itemText(k) for k in range(b.count())], b.toolTip(), b.styleSheet(), b.isEditable() and b.lineEdit().placeholderText()))
+            out.append((i, c, w is not None, it.text() if it is not None else None))
+    return out
+
+
+def test_kept_boxes_show_what_new_ones_would(app):
+    """v2.148.5: a row whose boxes need no change keeps them; after every kind of choice they must be the same as when all are made again."""
+    fight = FIGHT + [seg(1600, "s1", "I attack the goblin with my longsword."), seg(1604, "s1", "17 to hit."), seg(1607, DM, "That hits."), seg(1610, "s1", "9 slashing damage."),
+                     seg(1700, DM, "Make a stealth check."), seg(1704, "s2", "12 plus 7."), seg(1800, DM, "Give me a wisdom save."), seg(1804, "s1", "Fifteen.")]
+    d = _dialog(fight, {}); d.show(); d._expand_all(True)
+    row = lambda e, kind="roll": next(x for x in d.all_rows if x["type"] == "roll" and x.get("edit_id") == e and x["kind"] == kind)["key"]
+    def same(what):
+        now = _boxes(d); d._box_of = {}; d._fill(); assert _boxes(d) == now, what
+    for what, choose in (("who", lambda: d._set_who(row("e1704"), "Mira")), ("adv", lambda: d._set_adv(row("e1804"), "adv")), ("outcome", lambda: d._set_outcome(row("e1704"), "pass")),
+                         ("asked for", lambda: d._set_field(row("e1804"), "check", "Perception")), ("target", lambda: d._set_combat(row("e1604"), "target", "Grik the Goblin", "")),
+                         ("who back", lambda: d._set_who(row("e1704"), "Tov")), ("tick", lambda: d._set_checked([next(x for x in d.all_rows if x["key"] == row("e1804"))], True)),
+                         ("ignored", lambda: d._set_outcome(row("e1504"), "ignore", ""))):
+        choose(); d._rebuild(); same(what)
+    from app.roll_finder_dialog import C_WHO
+    i = next(i for i, x in enumerate(d.shown) if x["key"] == row("e1804")); box = d.table.cellWidget(i, C_WHO); far = d.table.cellWidget(next(i for i, x in enumerate(d.shown) if x["key"] == row("e1704")), C_WHO)
+    box.setEditText("half a na"); d._rebuild(); assert d.table.cellWidget(i, C_WHO).currentText() == "Mira"   # typed and not kept: the box says what counts
+    assert d.table.cellWidget(next(i for i, x in enumerate(d.shown) if x["key"] == row("e1704")), C_WHO) is far   # and an untouched row did keep its box
+    d.apply_btn.setEnabled(False); d.close()
+
+
+def test_corrections_waiting_for_apply_survive_the_update(app):
+    """v2.148.5: a typed correction and an offered speaker were lost when the rows were worked out again (a Who, a Result, a Target)."""
+    from PySide6.QtTest import QTest
+    d = _dialog([seg(10, DM, "Make a stealth check."), seg(14, "s2", "12 plus 7."), seg(60, DM, "Make a stealth check."), seg(64, "s1", "9.")], {}); d.show()
+    row = next(x for x in d.all_rows if x["type"] == "roll" and x.get("edit_id") == "e14"); d._expand_all(True)
+    d.table.setCurrentCell(next(i for i, x in enumerate(d.shown) if x["key"] == row["key"]), 0)
+    line = next(r for r, s in enumerate(d.ctx_lines) if s["_edit_id"] == "e14"); d.ctx_table.item(line, 2).setText("12 plus 8.")
+    d.table.setCurrentCell(d.table.currentRow(), 5); assert d._edits == {"e14": "12 plus 8."}   # another column of the same row
+    d._set_who(row["key"], "Mira"); QTest.qWait(500); line = next(r for r, s in enumerate(d.ctx_lines) if s["_edit_id"] == "e14")
+    assert d._edits == {"e14": "12 plus 8."} and d._speaker_edits == {"e14": "s1"} and d.apply_btn.isEnabled()
+    assert d.ctx_table.item(line, 2).text() == "12 plus 8." and d.ctx_table.item(line, 1).text().endswith("(Apply)")
+    d._set_who(row["key"], "Tov"); QTest.qWait(500); assert d._speaker_edits == {} and d._edits == {"e14": "12 plus 8."}   # set back: no speaker to change
+    d.table.setCurrentCell(next(i for i, x in enumerate(d.shown) if x.get("edit_id") == "e64"), 0); assert d._edits == {} and not d.apply_btn.isEnabled()   # another row: dropped, as before
+    d.close()
+
+
 def test_the_table(app):
     from app.initiative_dialog import InitiativeDialog
     ov = {}; d = _dialog(FIGHT, ov); t = d.initiative_table(_init(d)); w = InitiativeDialog(d, t)

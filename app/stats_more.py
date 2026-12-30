@@ -17,6 +17,12 @@ def _rows(rows):
     return [r for r in rows if r.get("kind") not in SKIP and not r.get("contest")]   # v2.84: nor a contest or game you marked
 
 
+def happened(rows):
+    """v2.150: the rows that count, and those that say a number once more when you set a kill or a fall on them: the number does not count
+    again (their kind stays a repeat), what happened does. For everything that lists kills and falls."""
+    return [r for r in rows if r.get("kind") not in SKIP or r.get("effect") and str(r.get("kind")).endswith("_repeat")]
+
+
 def _party(rows):
     """The players and their characters (casefolded), from rows rolled by a player."""
     return {str(r.get(k) or "").casefold() for r in rows if r.get("role") == "Player" for k in ("character", "player")} - {""}
@@ -64,8 +70,9 @@ def fights(rows, gap=300.0, ends=(), apart=()):
         by_session.setdefault(str(r.get("session") or ""), []).append(r)
     party = _party(rows)
     for session, rr in sorted(by_session.items()):
+        fell = [float(r["start"]) for r in happened(rows) if r.get("effect") in ("down", "died") and not r.get("contest") and str(r.get("session") or "") == session]
         for f in _fights_in(rr, gap, party, ends, apart):
-            out.append(dict(f, session=session))
+            out.append(dict(f, session=session, downs=sum(1 for t in fell if f["start"] <= t <= f["end"])))
     return out
 
 
@@ -130,10 +137,9 @@ def _fights_in(rr, gap, party=frozenset(), ends=(), apart=()):
         dealt = sum(int(r["damage"]) for r in players if r.get("kind") == "damage" and r.get("damage") is not None)
         taken = sum(int(r.get("amount") or 0) for r in inside if r.get("kind") == "taken" and not r.get("twice") and ours(r.get("target"))) + \
             sum(int(r["damage"]) for r in inside if r.get("kind") == "dm_damage" and r.get("damage") is not None and not r.get("twice") and not r.get("no_one") and ours(_who(r)))
-        downs = sum(1 for r in inside if r.get("effect") in ("down", "died"))
         out.append({"start": a, "end": b, "minutes": round((b - a) / 60.0, 1), "attacks": len(attacks),
                     "hits": sum(1 for r in attacks if r.get("outcome") == "pass"), "damage_dealt": dealt,
-                    "damage_taken": taken, "downs": downs, "parts": parts})
+                    "damage_taken": taken, "parts": parts})
     return out
 
 

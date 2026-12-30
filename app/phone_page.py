@@ -63,11 +63,12 @@ td.w{white-space:normal;min-width:170px}td.s{white-space:normal;min-width:86px;o
 .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.row>*{flex:1}
 #toast{position:fixed;left:10px;right:10px;bottom:calc(140px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);border-radius:10px;padding:10px 14px;z-index:9;max-width:740px;margin:0 auto}
 #busy{position:fixed;top:0;left:0;right:0;height:3px;background:var(--act);animation:b 1s infinite alternate;z-index:9}@keyframes b{from{opacity:.25}to{opacity:1}}
+#waits{position:fixed;top:calc(6px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:10px;padding:5px 12px;z-index:10;font-size:15px;white-space:nowrap}
 .tight{flex-wrap:nowrap;gap:5px}.tight button{padding:8px 0;font-size:15px;white-space:nowrap;min-width:0}details{margin-top:14px}summary{padding:10px 0;cursor:pointer;color:var(--dim)}
 dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);width:min(560px,94vw);max-height:88vh;overflow:auto;padding:14px}dialog::backdrop{background:#0008}
 @media(prefers-reduced-motion:reduce){#busy{animation:none}}
 </style></head><body>
-<div id="busy" hidden></div>
+<div id="busy" hidden></div><div id="waits" role="status" hidden></div>
 <header><button id="back" aria-label="Back" hidden>‹ Back</button><h1 id="title">SessionKeeper</h1><button id="ear" aria-label="Where the sound plays" hidden>🔊</button><button id="undo" hidden>Undo</button></header>
 <nav id="tabs" hidden><button data-t="rolls">Rolls</button><button data-t="table">Table</button><button data-t="possible">Missed?</button><button data-t="text">Text</button><button data-t="stats">Stats</button></nav>
 <main id="main" tabindex="-1"><div id="view"></div></main><footer id="foot" hidden></footer>
@@ -79,7 +80,9 @@ const mem=(k,d)=>{try{return JSON.parse(localStorage.getItem("lsk."+k))??d}catch
 const S={pcs:false,run:"",title:"",tab:"rolls",screen:"sessions",rows:[],meta:{},open:new Set(),key:"",only:mem("only","left"),speed:mem("speed",1),auto:mem("auto",true),poss:[],pkey:"",less:false,
  table:[],tf:{who:"",show:"all",keys:null,label:""},stats:null,trail:[],from:"list",
  lines:[],start:0,of:0,which:"all",who:"",pick:null,find:"",line:"",speakers:[],lists:[],scroll:{}};
-let busy=0, load=0;
+let busy=0, load=0, waited=0;
+/* longer than three seconds: say so, and how long */
+setInterval(()=>{const w=$("waits"),own=S.screen==="sending"||S.screen==="taking"||$("door").open;waited=busy&&!own?waited+1:0;w.hidden=waited<3;if(waited>=3)w.textContent=`The PC is working on it… ${waited} s`},1000);
 
 /* small helpers */
 function el(tag,props,...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(props||{})){if(k==="on")e.addEventListener("click",v);else if(k==="cls")e.className=v;else if(k.startsWith("aria-")||k==="for")e.setAttribute(k,v);else e[k]=v}

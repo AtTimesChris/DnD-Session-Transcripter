@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget, QSizePolicy,
     QListWidgetItem, QPushButton, QLabel, QTableWidget, QTableWidgetItem,
     QFileDialog, QMessageBox, QLineEdit, QGroupBox, QStatusBar,
-    QHeaderView, QAbstractItemView, QDialog, QDialogButtonBox, QToolButton, QWidget, QInputDialog, QProgressBar, QProgressDialog, QGridLayout
+    QHeaderView, QAbstractItemView, QDialog, QDialogButtonBox, QToolButton, QWidget, QInputDialog, QProgressBar, QGridLayout
 )
 from .config import APP_VERSION
 from .dialogs import CampaignDialog
@@ -22,7 +22,7 @@ from .corrections_dialog import LearnedCorrectionsDialog, TextReportDialog, Impo
 from .transcript_compare import TranscriptComparisonDialog
 from .reference_library import (source_record, DND_BOOK_CATEGORIES)
 from .campaign_dictionary import CampaignDictionaryDialog
-from .background import run_blocking_in_thread
+from .background import WorkBar, run_blocking_in_thread, saying, step
 import json, re
 from .theme import tone   # v2.46.1: shared colours
 from PySide6.QtWidgets import QSizePolicy
@@ -50,7 +50,11 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QApplication
         from .tooltips import WrappedToolTips
         self._tooltip_filter = WrappedToolTips(self)
-        QApplication.instance().installEventFilter(self._tooltip_filter)
+        guard = getattr(QApplication.instance(), "_wheel_guard", None)
+        if guard is not None:
+            guard.tooltips = self._tooltip_filter   # v2.149: one filter for the whole program (wheel_guard)
+        else:
+            QApplication.instance().installEventFilter(self._tooltip_filter)
         self.current_campaign_id = None
         self.transcription_thread = None
         self.transcription_worker = None
@@ -64,6 +68,8 @@ class MainWindow(QMainWindow):
         self._diarization_status_text = "Ready · Offline-first"
         self._queue_active_task_id = None
         self._queue_active_task_failed = False
+        self._last_task_error = ""
+        self._task_pace, self._task_timer = None, QTimer(self); self._task_timer.setInterval(1000); self._task_timer.timeout.connect(self._task_time)
         self._queue_running = False
         QTimer.singleShot(3000, self._check_database)   # v2.82 (N148), once the window is up
         QTimer.singleShot(60000, self._daily_backup)   # v2.88
@@ -254,15 +260,22 @@ class MainWindow(QMainWindow):
         if len(self.db.queued_processing_tasks(True)) == before: return   # queueing failed (already told)
         if self._queue_running:
             self._notify("Added to the processing queue. It runs after the tasks before it."); return
-        if self._audio_worker_running():
+        if self._card_busy():
             self._start_queue_when_idle = True
-            self._notify("Added to the processing queue. It starts by itself when the current task finishes."); return
+            self._notify("Added to the processing queue. It starts by itself when the current task finishes.")
+            self._start_queue_if_waiting(); return   # looks again until the card is free: an editor does not say when it is done
         self.start_processing_queue()
 
     def _start_queue_if_waiting(self):
-        if getattr(self, "_start_queue_when_idle", False) and not self._queue_running and not self._audio_worker_running():
-            self._start_queue_when_idle = False
-            QTimer.singleShot(500, self.start_processing_queue)
+        if not getattr(self, "_start_queue_when_idle", False) or self._queue_running:
+            return
+        if self._card_busy():
+            if getattr(self, "_idle_timer", None) is None:
+                self._idle_timer = QTimer(self); self._idle_timer.setSingleShot(True); self._idle_timer.setInterval(2000)
+                self._idle_timer.timeout.connect(self._start_queue_if_waiting)
+            self._idle_timer.start(); return
+        self._start_queue_when_idle = False
+        QTimer.singleShot(500, self.start_processing_queue)
 
     def choose_colours(self):
         from .colours_dialog import ColoursDialog
@@ -412,6 +425,11 @@ class MainWindow(QMainWindow):
     def _audio_worker_running(self):
         return bool((self.transcription_thread and self.transcription_thread.isRunning()) or
                     (self.diarization_thread and self.diarization_thread.isRunning()))
+
+    def _card_busy(self):
+        """v2.149: whether the graphics card is taken: a run of this window, or one an editor started (listen again, voices, times...)."""
+        from .local_model import card_in_use
+        return self._audio_worker_running() or card_in_use()
 
     def _build_ui(self):
         central = QWidget()
@@ -817,20 +835,48 @@ class MainWindow(QMainWindow):
         if not self.current_campaign_id:
             return
         campaign = self.db.get_campaign(self.current_campaign_id)
-        if self._audio_worker_running():
+        cid = self.current_campaign_id
+        if self._card_busy() or self._queue_running:
             self._notify("Wait for the transcription or speaker identification to finish (or stop it) before deleting a campaign.")
             return
-        answer = QMessageBox.question(
-            self, "Delete campaign",
-            f"Delete '{campaign['name']}' and its database recording/job entries?\n\nOriginal audio files will NOT be deleted.",
-            QMessageBox.Yes | QMessageBox.No
-        )
-        if answer == QMessageBox.Yes:
-            cid = self.current_campaign_id
-            self.db.delete_campaign(cid)
-            self.current_campaign_id = None
-            self.logger.warning("Deleted campaign record: %s", campaign["name"])
-            self.refresh_campaigns()
+        mine = {r["id"] for r in self.db.recordings(cid)}
+        if any(e.run["recording_id"] in mine for e in self._open_editors):
+            QMessageBox.information(self, "Delete campaign", "A transcript of this campaign is open: close its editor, roll finder or other window first."); return
+        # v2.149: it took every transcript along, Reviewed lines too, after one Yes that did not say so, and without a copy
+        has = self.db.campaign_contents(cid)
+        path = Path(self.db.conn.execute("PRAGMA database_list").fetchone()[2])
+        folder = Path(self.config.get("backups_dir", "backups")) / "deleted_campaigns"
+        from .cleanup import size_text
+        text = (f"Delete the campaign “{campaign['name']}”?\n\n"
+                f"This deletes its {has['sessions']} session(s) with {has['versions']} transcript version(s)"
+                + (f", {has['reviewed']:,} Reviewed line(s) among them" if has["reviewed"] else "")
+                + ", the rolls, quotes, points and recaps, its campaign names, players and settings.\n\n"
+                f"A copy of the whole database ({size_text(path.stat().st_size)}) is made first in:\n{folder}\n\n"
+                "The audio files are NOT deleted. Obsidian notes already exported are not touched.")
+        if QMessageBox.question(self, "Delete campaign", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if has["versions"]:
+            typed, ok = QInputDialog.getText(self, "Delete campaign", f"“{campaign['name']}” has {has['versions']} transcript version(s). Type DELETE to remove it "
+                                             "(a copy is still made first).")
+            if not ok or typed.strip() != "DELETE":
+                self._notify("Nothing was deleted."); return
+        try:
+            import shutil
+            from .run_checks import copy_db
+            folder.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(folder).free < path.stat().st_size * 1.2:
+                raise OSError("there is not enough room on the disk of that folder")
+            safe = re.sub(r"[^A-Za-z0-9 ._-]+", "_", campaign["name"])[:60]
+            target = folder / f"{safe}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
+            run_blocking_in_thread(copy_db, path, target, parent=self, label="Making a copy of the database first…")
+        except Exception as exc:
+            self.logger.exception("Copy before deleting campaign %s failed", cid)
+            QMessageBox.critical(self, "Delete campaign", f"The copy could not be made, so nothing was deleted:\n{exc}"); return
+        self.db.delete_campaign(cid)
+        self.current_campaign_id = None
+        self.logger.warning("Deleted campaign %s: %s; copy of the database: %s", campaign["name"], has, target)
+        self.refresh_campaigns()
+        self._notify(f"“{campaign['name']}” was deleted. The copy made first: {target}")
 
     def import_recordings(self):
         if not self.current_campaign_id:
@@ -869,7 +915,6 @@ class MainWindow(QMainWindow):
         """v2.83 (N157): a few seconds of listening to each new recording: damaged, silent, very quiet, cut off at the top or
         one-sided is said at once, not after an hour of transcribing. Nothing is refused or changed."""
         from .activity_log import result as log_result
-        from .background import run_blocking_in_thread
         from .media import ffmpeg_executable
         from .recording_health import faults, measure, repairable
         exe = ffmpeg_executable()
@@ -878,7 +923,8 @@ class MainWindow(QMainWindow):
         fixable = []
         def check():
             out = []
-            for path in paths:
+            for n, path in enumerate(paths, 1):
+                step(f"{n} of {len(paths)}: {Path(path).name}")
                 try:
                     m = measure(path, exe); out.append((Path(path).name, faults(m)))
                     if repairable(m):
@@ -900,7 +946,6 @@ class MainWindow(QMainWindow):
     def _offer_repair(self, path, exe, fault):
         """v2.83: a recording FFmpeg can partly read: on Yes, a new file beside it with the sound that is left."""
         from .activity_log import result as log_result
-        from .background import run_blocking_in_thread
         from .recording_health import repair, repaired_name
         name = Path(path).name
         if QMessageBox.question(self, "Repair recording", f"{name}: {fault}.\n\nFFmpeg can make a new file with all the sound that can still be read:\n"
@@ -1595,9 +1640,7 @@ class MainWindow(QMainWindow):
     def _close_diarization_progress(self):
         dialog = getattr(self, "diarization_progress", None)
         if dialog is not None:
-            dialog.blockSignals(True)   # closing a progress window counts as Stop; this close is the app's own
-            dialog.reset()   # v2.82: as in background.py: without it Qt's own timer can open the window after the work ended
-            dialog.close()
+            dialog.end(not self._diarization_last_error)
             self.diarization_progress = None
 
     def on_diarization_cancelled(self, run_id):
@@ -1644,8 +1687,8 @@ class MainWindow(QMainWindow):
     def start_processing_queue(self):
         if self._queue_running:
             self._notify("The processing queue is already running."); return
-        if self._audio_worker_running():
-            QMessageBox.information(self,"Busy","Wait for the current manual processing task to finish before starting the queue."); return
+        if self._card_busy():
+            QMessageBox.information(self,"Busy","Wait for the run that is going on (here or in an editor) to finish before starting the queue."); return
         self._queue_running=True; self._queue_paused=False; self._awake_timer.start(); self.pause_queue_btn.setText("Pause queue"); self.start_queue_btn.setEnabled(False); self._start_next_processing_task()
 
     def _select_recording_row(self, rid):
@@ -1657,21 +1700,24 @@ class MainWindow(QMainWindow):
 
     def _start_next_processing_task(self):
         if not self._queue_running or self._queue_paused:return
+        if self._card_busy():   # v2.149: an editor began to listen between two tasks: the next one waits for it
+            self.statusBar().showMessage("The queue waits: an editor is using the graphics card")
+            QTimer.singleShot(2000,self,self._start_next_processing_task); return
         task=self.db.next_processing_task()
         if not task:
             self._queue_running=False; self._queue_paused=False; self._queue_active_task_id=None; self.start_queue_btn.setEnabled(True); self.pause_queue_btn.setText("Pause queue"); self.statusBar().showMessage("Processing queue finished",10000); self.refresh_jobs(); return
         task_id=task["id"]; rid=task["recording_id"]
         rec=self.db.get_recording(rid)
         if not rec or not Path(rec["original_path"]).is_file():
-            self.db.update_processing_task(task_id,"Failed","Recording file is missing")
+            self.db.update_processing_task(task_id,"Failed","Recording file is missing"); self._skip_identify(task_id)
             QTimer.singleShot(0,self._start_next_processing_task); return
         campaign_id=rec["campaign_id"]
         if campaign_id!=self.current_campaign_id:
             self.refresh_campaigns(campaign_id)
         if not self._select_recording_row(rid):
-            self.db.update_processing_task(task_id,"Failed","Recording is not available in the selected campaign")
+            self.db.update_processing_task(task_id,"Failed","Recording is not available in the selected campaign"); self._skip_identify(task_id)
             QTimer.singleShot(0,self._start_next_processing_task); return
-        self._queue_active_task_id=task_id; self._queue_active_task_failed=False
+        self._queue_active_task_id=task_id; self._queue_active_task_failed=False; self._last_task_error=""   # v2.150: the reason of an earlier task was shown
         self.db.update_processing_task(task_id,"Running")
         self.refresh_jobs()
         self.logger.info("Starting queued task %s for %s",task["task_type"],rec["filename"])
@@ -1680,13 +1726,24 @@ class MainWindow(QMainWindow):
         # If worker did not start (e.g. cancelled credentials), advance queue safely.
         if not self._audio_worker_running():
             if self._queue_active_task_id:
-                self.db.update_processing_task(self._queue_active_task_id,"Failed","Task did not start; check prerequisites or credentials")
+                self.db.update_processing_task(self._queue_active_task_id,"Failed",f"Not started: {self._last_task_error}" if self._last_task_error else "Task did not start; check prerequisites or credentials")
+                self._skip_identify(self._queue_active_task_id)
                 self._queue_active_task_id=None; QTimer.singleShot(0,self._start_next_processing_task)
+
+    def _skip_identify(self, task_id):
+        """v2.149: "Both": without a new transcript, Identify speakers would work on the older version."""
+        n=self.db.skip_identify_after(task_id,"Not run: the transcription before it did not finish")
+        if n: self.logger.warning("Identify speakers set aside: the transcription before it did not finish (task %s)",task_id); self._notify("Identify speakers was not run: the transcription before it did not finish.")
+
+    def _why_failed(self, step):
+        """The line in the queue for the task that failed just now."""
+        return f"{step} failed" + (f": {self._last_task_error}" if self._last_task_error else "")
 
     def _finish_queued_task(self, failed=False, error=""):
         task_id=self._queue_active_task_id
         if task_id:
             self.db.update_processing_task(task_id,"Failed" if failed else "Completed",error)
+            if failed: self._skip_identify(task_id)
             self._queue_active_task_id=None
             self.refresh_jobs()
             if self._queue_running and not self._queue_paused: QTimer.singleShot(350,self._start_next_processing_task)
@@ -1907,8 +1964,8 @@ class MainWindow(QMainWindow):
         rec = self.db.get_recording(rid)
         if not rec:
             return
-        if self._audio_worker_running():
-            QMessageBox.information(self, "Busy", "Another audio-processing stage is already running. Whisper and speaker identification run separately to avoid competing for GPU memory.")
+        if self._card_busy():
+            QMessageBox.information(self, "Busy", "Another audio-processing stage is already running, here or in an editor. Whisper and speaker identification run separately to avoid competing for GPU memory.")
             return
         if not Path(rec["original_path"]).is_file():
             QMessageBox.warning(self, "File missing", "The original recording could not be found.")
@@ -1965,6 +2022,7 @@ class MainWindow(QMainWindow):
         self.transcription_worker.moveToThread(self.transcription_thread)
         self.transcription_thread.started.connect(self.transcription_worker.run)
         self.transcription_worker.progress.connect(self.statusBar().showMessage)
+        self.transcription_worker.progress.connect(self._task_time)   # "Preparing audio with FFmpeg": no time left is known yet
         self.transcription_worker.progress_detail.connect(self.update_transcription_progress)
         self.transcription_worker.finished.connect(self.on_transcription_finished)
         self.transcription_worker.failed.connect(self.on_transcription_failed)
@@ -1987,7 +2045,7 @@ class MainWindow(QMainWindow):
         if worker.stopping:
             self._notify("The transcription is stopping: what is done so far is being saved."); return
         if not worker.paused:
-            worker.pause()
+            worker.pause(); self._task_pace = None; self._task_timer.stop()   # v2.150: its clock wrote over "Paused"; the time stood still is no working time
             self.progress_label.setText("Paused · waiting at the current segment boundary")
             self.statusBar().showMessage("Transcription paused")
         else:
@@ -2075,24 +2133,30 @@ class MainWindow(QMainWindow):
                 rid, language, model_name, data["text"], json.dumps(data["segments"], ensure_ascii=False),
                 device, compute_type, json.dumps(metadata, ensure_ascii=False)
             )
+            self._carry_reviewed(rid, run_id, data["segments"])   # v2.77 (N7); v2.149: before the text files, which may fail
             rec = self.db.get_recording(rid)
             campaign = self.db.get_campaign(rec['campaign_id']) if rec else None
             base = Path(self.config.get("recordings_dir", "recordings")) / "Transcripts" / self._safe_name(campaign['name'] if campaign else 'Unknown Campaign') / self._safe_name(rec['filename'] if rec else rid)
-            base.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             stem = f"{model_name}_{device}_{compute_type}_{stamp}_{run_id[:8]}_{metadata.get('completion_status', 'COMPLETE')}"
             txt_path = base / f"{stem}.txt"
             json_path = base / f"{stem}.json"
-            txt_path.write_text(data['text'], encoding='utf-8')
-            export_data = {"recording_id": rid, "run_id": run_id, "language": language,
-                           "model": model_name, "device": device, "compute_type": compute_type,
-                           "metadata": metadata, "segments": data['segments']}
-            json_path.write_text(json.dumps(export_data, ensure_ascii=False), encoding='utf-8')
-            metadata['text_export'] = str(txt_path)
-            metadata['json_export'] = str(json_path)
-            self.db.update_transcript_metadata(run_id, json.dumps(metadata, ensure_ascii=False))
-            self._carry_reviewed(rid, run_id, data["segments"])   # v2.77 (N7)
-            self._write_run_exports(run_id)
+            no_files = ""
+            try:
+                base.mkdir(parents=True, exist_ok=True)
+                txt_path.write_text(data['text'], encoding='utf-8')
+                export_data = {"recording_id": rid, "run_id": run_id, "language": language,
+                               "model": model_name, "device": device, "compute_type": compute_type,
+                               "metadata": metadata, "segments": data['segments']}
+                json_path.write_text(json.dumps(export_data, ensure_ascii=False), encoding='utf-8')
+                metadata['text_export'] = str(txt_path)
+                metadata['json_export'] = str(json_path)
+                self.db.update_transcript_metadata(run_id, json.dumps(metadata, ensure_ascii=False))
+                self._write_run_exports(run_id)
+            except OSError as exc:   # v2.149: the transcript itself is saved: a full disk or a missing folder does not make it a failed run
+                self.logger.exception("The text files of run %s could not be written", run_id)
+                no_files = f"The transcript is saved in the program, but its text files could not be written: {exc}"
+                self._notify_main(no_files)
             partial = bool(metadata.get("stopped_early"))
             if partial:
                 self.logger.info("Transcription stopped by user; partial transcript saved: %s (%s) %s; exports: %s", rid, language, model_name, base)
@@ -2101,7 +2165,7 @@ class MainWindow(QMainWindow):
             self.progress_bar.setValue(100 if not partial else self.progress_bar.value())
             self.progress_label.setText("Partial transcript saved · stopped by user" if partial else "Transcription complete · 100%")
             self.active_recording_id = None
-            self.statusBar().showMessage(("Partial transcript saved" if partial else f"{model_name} transcription complete") + f" · exports saved to {base}", 15000)
+            self.statusBar().showMessage(("Partial transcript saved" if partial else f"{model_name} transcription complete") + (" · no text files" if no_files else f" · exports saved to {base}"), 15000)
             first_start = min((float(seg.get("start", 0)) for seg in data.get("segments", [])), default=0.0)
             duration = float(metadata.get("audio_duration_seconds", 0) or 0)
             elapsed = float(metadata.get("elapsed_seconds", 0) or 0)
@@ -2112,9 +2176,9 @@ class MainWindow(QMainWindow):
                     ("Saved the completed portion as a new, separate transcript run. Existing runs and the original recording were kept.\n\n" if partial else "Saved a new, separate transcript run. Existing runs were kept.\n\n") +
                     f"Model: {model_name}\nDevice: {device}\nCompute: {compute_type}\n"
                     f"Audio length: {self._format_duration(duration)}\nProcessing time: {self._format_duration(elapsed)}\n\n"
-                    f"Text and timestamped JSON exports:\n{base}{timing_note}")
+                    + (no_files or f"Text and timestamped JSON exports:\n{base}") + timing_note)
         except Exception as exc:
-            if self._queue_active_task_id: self._queue_active_task_failed=True
+            if self._queue_active_task_id: self._queue_active_task_failed=True; self._last_task_error = f"the transcript could not be saved ({failure_reason(exc)})"
             self.logger.exception("Could not save transcript output")
             kept = self._keep_unsaved(rid, payload)
             jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid]
@@ -2130,15 +2194,14 @@ class MainWindow(QMainWindow):
     def on_transcription_thread_finished(self):
         self.transcription_thread = None
         self.transcription_worker = None
+        self._task_pace = None; self._task_timer.stop()
         if getattr(self, "_close_after_stop", False):
             QTimer.singleShot(300, self.close)
         self.refresh_jobs()
         self.refresh_recordings()
         self.refresh_gpu_memory()
         if self._queue_active_task_id:
-            why = getattr(self, "_last_task_error", "") or ""
-            self._finish_queued_task(self._queue_active_task_failed,
-                                     (f"Transcription failed: {why}" if why else "Transcription failed") if self._queue_active_task_failed else "")
+            self._finish_queued_task(self._queue_active_task_failed, self._why_failed("Transcription") if self._queue_active_task_failed else "")
         self._start_queue_if_waiting()   # v2.47
 
     @staticmethod
@@ -2154,7 +2217,7 @@ class MainWindow(QMainWindow):
 
     def update_transcription_progress(self, message, percent):
         value = max(0, min(100, int(percent)))
-        self.progress_label.setText(message)
+        self._task_time(message)
         self.progress_bar.setValue(value)
         self.statusBar().showMessage(message)
         if value >= self._last_logged_progress + 5:
@@ -2167,6 +2230,23 @@ class MainWindow(QMainWindow):
             self._last_saved_progress = value
             if value % 2 == 0 or value >= 99:   # v2.50: the queue list showed "Running 0%" until the task ended
                 self.refresh_jobs()
+
+    def _task_time(self, message=None):
+        """v2.150: the line over the bar: before the time left is known, how long this step has been going and usually takes."""
+        if message is None:   # every second, for the steps that say nothing meanwhile
+            if self.transcription_worker is None or self._task_pace is None:
+                self._task_timer.stop(); return
+        else:
+            if getattr(self.transcription_worker, "paused", False):
+                return
+            if self._task_pace is None:
+                from .busy import Pace
+                self._task_pace = Pace()
+            self._task_pace.say(message)
+            if not self._task_timer.isActive():
+                self._task_timer.start()
+        text = self._task_pace.text
+        self.progress_label.setText(text if "remaining" in text else f"{text} {self._task_pace.line()[1]}")
 
     def _write_run_exports(self, run_id):
         row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
@@ -2197,7 +2277,6 @@ class MainWindow(QMainWindow):
     def pack_older_copies(self):
         """v2.87: pack the copies kept while editing (packed.py). A backup first; the transcripts themselves are not touched."""
         from .activity_log import result
-        from .background import run_blocking_in_thread
         from .cleanup import size_text
         from .local_model import card_in_use
         from .packed import pack_copies, waiting
@@ -2214,7 +2293,7 @@ class MainWindow(QMainWindow):
                                 "It takes a minute or two.\n\nPack them now?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
-            done = run_blocking_in_thread(pack_copies, path, self.config.get("backups_dir", "backups"), parent=self, label="Making a backup and packing the older copies…")
+            done = run_blocking_in_thread(lambda: pack_copies(path, self.config.get("backups_dir", "backups"), step=step), parent=self, label="Making a backup and packing the older copies…")
         except Exception as exc:
             self.logger.exception("Pack older copies failed")
             QMessageBox.warning(self, title, f"Not done: {exc}"); return
@@ -2222,19 +2301,21 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, title, f"{done['copies']} copies packed and compared. The database went from {size_text(done['before'])} to {size_text(done['after'])}.\n\n"
                                 f"The backup from before: {done['backup']}\nWhen all is well you can move or delete it yourself.")
 
-    def manage_people(self, player=""):
-        """v2.89: Campaign → Player Assignment…"""
-        if not self.current_campaign_id:
+    def manage_people(self, player="", campaign_id=None, over=None):
+        """v2.89: Campaign → Player Assignment… v2.150: also from a roll finder, for its own campaign and over its window. -> True when saved."""
+        campaign_id = campaign_id or self.current_campaign_id
+        if not campaign_id:
             self._notify_main("Choose a campaign first."); return
         from .people_window import PeopleWindow
-        campaign = self.db.get_campaign(self.current_campaign_id) if hasattr(self.db, "get_campaign") else None
-        saved = PeopleWindow(self.db, self.current_campaign_id, campaign["name"] if campaign else "", self, player=player).exec()
+        campaign = self.db.get_campaign(campaign_id) if hasattr(self.db, "get_campaign") else None
+        saved = PeopleWindow(self.db, campaign_id, campaign["name"] if campaign else "", over or self, player=player).exec()
         self.refresh_cast()   # a file or a session changed inside counts without Save too
         if saved:
-            open_ones = [e for e in self._open_editors if getattr(e, "campaign_id", None) == self.current_campaign_id]
+            open_ones = [e for e in self._open_editors if getattr(e, "campaign_id", None) == campaign_id]
             for editor in open_ones:
                 editor.people_changed()
             self._notify_main("Player Assignment saved. The editor offers these players in a speaker's Player cell.")
+        return bool(saved)
 
     def open_backup_folder(self):
         """v2.88: File → Backup folder…"""
@@ -2268,6 +2349,10 @@ class MainWindow(QMainWindow):
     def _daily_backup(self):
         """v2.88: once a day, a minute after the start, in a plain thread (a window closed meanwhile cannot crash it)."""
         folder, path = self.config.get("backup_folder"), getattr(self.db, "path", None)
+        from .config import is_the_program
+        if not is_the_program():   # v2.150: a test window on the real settings put three empty databases in the backup folder, and those days had no backup
+            return
+        self._told_of_the_watcher()
         if not folder or not self.config.get("backup_folder_daily", True) or not path or not Path(path).is_file():
             return
         import threading
@@ -2277,7 +2362,7 @@ class MainWindow(QMainWindow):
         def run():
             from . import backup_folder as bf
             try:
-                answer.append(bf.back_up(path, folder, work, app_root() / "config.json") if bf.due(folder) else None)
+                answer.append(bf.back_up(path, folder, work, app_root() / "config.json") if bf.due(folder, db_path=path) else None)
             except Exception as exc:
                 answer.append(exc)
         threading.Thread(target=run, daemon=True, name="daily backup").start()
@@ -2287,13 +2372,27 @@ class MainWindow(QMainWindow):
             if not answer:
                 return
             poll.stop(); poll.deleteLater(); done = answer[0]
-            if isinstance(done, Exception):
+            from .backup_folder import Busy
+            if isinstance(done, Busy):
+                self.logger.info("Daily backup: the watcher is making one at this moment")
+            elif isinstance(done, Exception):
                 self.logger.warning("Daily backup not made: %s", done)
                 self._notify_main(f"The daily backup was not made: {done}")
             elif done:
                 from .backup_window import told
                 self.logger.info("Daily backup: %s", told(done))
         poll.timeout.connect(look); poll.start()
+
+    def _told_of_the_watcher(self):
+        """v2.150: what the watcher backed up while the program was closed goes in the log, once; what went wrong is said too."""
+        from .activity_log import result
+        from .watch_backup import report
+        last = report(self.config["data_dir"])
+        if last.get("at") and self.db.meta_get("watcher_backup_told") != last["at"]:
+            self.db.meta_set("watcher_backup_told", str(last.get("at") or ""))
+            result("Backup by the watcher", last.get("failed") or last.get("file") or "", last.get("at") or "")
+            if last.get("failed"):
+                self._notify_main(f"The backup while the program was closed was not made: {last['failed']}")
 
     def free_disk_space(self):
         """v2.73: show what the app left behind that can be made again, and remove it only on your yes."""
@@ -2673,13 +2772,13 @@ class MainWindow(QMainWindow):
         from .notices import hushed
         from .roll_finder_dialog import news
         done, left, count = 0, [], {"new": 0, "changed": 0, "gone": 0}
-        bar = QProgressDialog("Finding the rolls again…", "Stop", 0, len(run_ids), parent or self); bar.setWindowTitle("Campaign summary"); bar.setWindowModality(Qt.ApplicationModal); bar.setMinimumDuration(0); bar.setAutoReset(False)
+        bar = WorkBar("Campaign summary", parent or self, "Finding the rolls again…"); bar.setWindowModality(Qt.ApplicationModal); bar.show()
         try:
             for n, run_id in enumerate(run_ids):
                 row = self.db.conn.execute("SELECT t.*, r.filename FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id WHERE t.id=?", (run_id,)).fetchone()
                 if row is None:
                     continue
-                name = Path(row["filename"]).stem; bar.setLabelText(f"Finding the rolls of {name} again…"); bar.setValue(n); QApplication.processEvents()
+                name = Path(row["filename"]).stem; bar.say(f"Session {n + 1} of {len(run_ids)}: finding the rolls of {name} again…"); QApplication.processEvents()
                 if bar.wasCanceled():
                     break
                 if self._diarizing_run_id == run_id:
@@ -2709,7 +2808,7 @@ class MainWindow(QMainWindow):
                     if hidden and editor is not None:
                         editor._discard_unsaved = True; editor.reject(); editor.deleteLater()
         finally:
-            bar.blockSignals(True); bar.close(); bar.deleteLater()
+            bar.end()
         log_result("Campaign figures worked out again", f"{done} sessions", f"{count['new']} new rows", f"{count['changed']} read differently", f"{count['gone']} gone")
         if not done and not left:
             return ""
@@ -2776,13 +2875,11 @@ class MainWindow(QMainWindow):
             return None   # a second double-click while the first is still opening
         self._opening_editor = True
         self.statusBar().showMessage("Opening…" if hidden else "Opening the transcript editor…", 10000)
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        QApplication.processEvents()
         try:
-            return self._build_editor(run, rid, hidden=hidden)
+            with saying("Opening this transcript…" if hidden else "Opening the transcript editor…", self, key=f"open|{run['id']}"):
+                return self._build_editor(run, rid, hidden=hidden)
         finally:
             self._opening_editor = False
-            QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()
 
     def _build_editor(self, run, rid, minimised=False, hidden=False):
@@ -3009,7 +3106,7 @@ class MainWindow(QMainWindow):
         runs = self.db.transcript_runs(rid)
         if not runs:
             if queued and self._queue_active_task_id:
-                self._queue_active_task_failed=True
+                self._queue_active_task_failed=True; self._last_task_error="this recording has no transcript yet"
                 self.logger.error("Queued speaker identification skipped: no transcript exists for recording %s",rid)
             else:
                 QMessageBox.information(self, "Transcribe first", "Run a Whisper transcription before identifying speakers.")
@@ -3021,15 +3118,15 @@ class MainWindow(QMainWindow):
             choice, ok = QInputDialog.getItem(self, "Choose transcript", "Identify speakers in which transcript version?", labels, 0, False)
             if not ok: return
             run = runs[labels.index(choice)]
-        if self._audio_worker_running():
-            QMessageBox.information(self, "Busy", "Another audio-processing stage is already running. Wait for transcription to finish before identifying speakers.")
+        if self._card_busy():
+            QMessageBox.information(self, "Busy", "Another audio-processing stage is already running, here or in an editor. Wait for it to finish before identifying speakers.")
             return
         # Speaker identification rewrites the run's segments. An open editor would later
         # autosave its older copy over the result (or vice versa), so require it to be closed.
         if any(editor.run["id"] == run["id"] for editor in self._open_editors):
             message = "Close the transcript editor for this version before identifying speakers. Both would write to the same transcript and one would overwrite the other."
             if queued and self._queue_active_task_id:
-                self._queue_active_task_failed=True
+                self._queue_active_task_failed=True; self._last_task_error="its transcript editor was open"
                 self.logger.error("Queued speaker identification skipped: transcript editor is open for run %s", run["id"])
             else:
                 QMessageBox.information(self, "Transcript editor open", message)
@@ -3083,11 +3180,9 @@ class MainWindow(QMainWindow):
         self.diarization_worker.moveToThread(self.diarization_thread)
         self.diarization_thread.started.connect(self.diarization_worker.run)
         self._diarization_cancelled = False
-        self.diarization_progress = QProgressDialog("Starting speaker identification…", "Stop", 0, 0, self)
-        self.diarization_progress.setWindowTitle("Identifying speakers")
+        self.diarization_progress = WorkBar("Identifying speakers", self, "Starting speaker identification…")
         self.diarization_progress.setWindowModality(Qt.NonModal)   # v2.50.3: the main window stays usable
         self.diarization_progress.canceled.connect(self.cancel_diarization)   # the Stop button, ✕ or Esc
-        self.diarization_progress.setMinimumDuration(0)
         self.diarization_progress.show()
         self.diarization_worker.progress.connect(self.on_diarization_progress)
         self.diarization_worker.progress_detail.connect(self.on_diarization_progress_detail)   # v2.57.1
@@ -3108,7 +3203,7 @@ class MainWindow(QMainWindow):
     def on_diarization_progress(self, message):
         self.statusBar().showMessage(message)
         if getattr(self, "diarization_progress", None):
-            self.diarization_progress.setLabelText(message)
+            self.diarization_progress.say(message)
         self.logger.info("Speaker identification: %s", message)
 
     def on_diarization_progress_detail(self, message, percent):
@@ -3116,10 +3211,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
         dialog = getattr(self, "diarization_progress", None)
         if dialog is not None:
-            if dialog.maximum() != 100:
-                dialog.setRange(0, 100)
-            dialog.setValue(max(0, min(99, int(percent))))
-            dialog.setLabelText(message)
+            dialog.say(message, percent)
         value = int(percent) // 10
         if value != getattr(self, "_diarization_logged_tenth", None):   # the log gets one line per 10%
             self._diarization_logged_tenth = value
@@ -3169,10 +3261,9 @@ class MainWindow(QMainWindow):
         waits until on_diarization_thread_finished has no step left."""
         thread = QThread(self); worker.moveToThread(thread)
         self._diarizing_run_id, self._follow_title = run_id, title
-        bar = QProgressDialog(label, "Stop", 0, 0, self)
-        bar.setWindowTitle(title); bar.setWindowModality(Qt.NonModal); bar.setMinimumDuration(0)
+        bar = WorkBar(title, self, label); bar.setWindowModality(Qt.NonModal)
         bar.canceled.connect(worker.stop, Qt.DirectConnection)   # at once: the worker's own thread is busy
-        worker.progress.connect(bar.setLabelText)
+        worker.progress.connect(bar.say)
         worker.finished.connect(done); worker.failed.connect(failed or self._follow_failed)
         for signal in (worker.finished, worker.failed):
             signal.connect(thread.quit); signal.connect(worker.deleteLater)
@@ -3190,12 +3281,10 @@ class MainWindow(QMainWindow):
         ids = self.selected_recording_ids()
         if not ids:
             self._notify("Select one or more sessions first."); return
-        if self._audio_worker_running():
+        if self._card_busy():
             self._notify("Wait until the run that is going on has finished."); return
-        from PySide6.QtWidgets import QApplication
         todo, lines = [], 0
-        QApplication.setOverrideCursor(Qt.WaitCursor)   # about half a second a session
-        try:
+        with saying(f"Looking which lines of {len(ids)} session(s) could be listened to again…", self):
             sessions = [(rid, self.db.get_recording(rid), self.db.transcript_runs(rid)) for rid in ids]
             for rid, rec, runs in sessions:
                 if not rec or not runs:
@@ -3207,8 +3296,6 @@ class MainWindow(QMainWindow):
                 jobs = o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run["id"])) if Path(rec["original_path"]).is_file() else []
                 if jobs:
                     todo.append((run["id"], rec["id"])); lines += len(jobs)
-        finally:
-            QApplication.restoreOverrideCursor()
         if not todo:
             self._notify("Nothing to listen to: every line was listened to or corrected already, or the recording file is not there."); return
         minutes = max(1, round(lines * o.SECONDS_PER_LINE / 60))
@@ -3450,12 +3537,11 @@ class MainWindow(QMainWindow):
         open ones and ones whose voices were never listened to are left out."""
         from . import line_voice as lv
         from .activity_log import result as log_result
-        from .background import run_blocking_in_thread
         from .campaign_settings import settings_for
         camp = self.current_campaign_id
         if not camp:
             self._notify("Select a campaign first."); return
-        if self._audio_worker_running():
+        if self._card_busy():
             self._notify("A transcription or speaker run is going on. Try again when it has finished."); return
         share = bool(settings_for(self.config, self.db, camp).get("voiceprints_share_across_campaigns", True))
         work, left = [], []
@@ -3489,12 +3575,17 @@ class MainWindow(QMainWindow):
                 token = get_huggingface_token()
             except Exception:
                 pass
-            heard = run_blocking_in_thread(lambda: talk_over_in(self.config.get("recordings_dir", "recordings"), unheard, token, self.config.get("diarization_device", "cpu")),
+            heard = run_blocking_in_thread(lambda: talk_over_in(self.config.get("recordings_dir", "recordings"), unheard, token, self.config.get("diarization_device", "cpu"), step=step),
                                            parent=self, label=f"Listening once for people talking over each other ({len(unheard)} recording(s), about 10 s each)…")
             for rec_id, spans in heard.items():
                 self.db.save_overlaps(rec_id, spans)
             work = [w[:11] + (heard.get(w[10], w[11]),) for w in work]
-        found = run_blocking_in_thread(lambda: [lv.recognise(w[5], w[6], w[7], w[8], w[11]) for w in work], parent=self, label="Comparing the voices…") if work else []
+        def compare():
+            out = []
+            for n, w in enumerate(work, 1):
+                step(f"{n} of {len(work)}: {w[0]}"); out.append(lv.recognise(w[5], w[6], w[7], w[8], w[11]))
+            return out
+        found = run_blocking_in_thread(compare, parent=self, label="Comparing the voices…") if work else []
         todo, counts = [], []
         for w, f in zip(work, found):
             ids, _new = lv.speaker_for({who for who, _p in f.values()}, w[2], w[3], w[4])
@@ -3548,7 +3639,7 @@ class MainWindow(QMainWindow):
         if self._queue_active_task_id:
             stopped = getattr(self, "_diarization_cancelled", False)
             self._finish_queued_task(self._diarization_last_error or stopped, "Stopped by you" if stopped else
-                                     ("Speaker identification failed" if self._diarization_last_error else ""))
+                                     (self._why_failed("Speaker identification") if self._diarization_last_error else ""))
         self._start_queue_if_waiting()   # v2.47
         self.statusBar().showMessage(
             getattr(self, "_diarization_status_text", "Ready"),
@@ -3619,7 +3710,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(self._diarization_status_text, 12000)
             self.refresh_recordings()
         except Exception as exc:
-            self._diarization_last_error = True
+            self._diarization_last_error = True; self._last_task_error = f"the result could not be saved ({failure_reason(exc)})"
             self._diarization_status_text = "Speaker identification result could not be saved"
             self.logger.exception("Could not save diarization result")
             if not self._queue_active_task_id: QMessageBox.critical(self, "Diarization save failed", str(exc))
@@ -3635,7 +3726,7 @@ class MainWindow(QMainWindow):
 
     def on_diarization_failed(self, run_id, error):
         self._close_diarization_progress()
-        self._diarization_last_error = True
+        self._diarization_last_error = True; self._last_task_error = failure_reason(error)
         self._diarization_status_text = "Speaker identification failed · see error details"
         self.logger.error("Speaker diarization failed for %s: %s", run_id, error)
         if "hf_hub_download" in error and "use_auth_token" in error:

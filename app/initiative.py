@@ -91,10 +91,13 @@ def settle(rows, yours=lambda x: False, is_dm=lambda x: False):
         by.setdefault(_who(x), []).append((2 if given else int(_fits(x)), float(x["start"]), x))
     for said in by.values():
         best, had = max(s[0] for s in said), set()
+        whole = any((x.get("result") or {}).get("total") is not None for h, _t, x in said if h)
         for how, _t, x in sorted(said, key=lambda s: s[1]):
             if how == 3:
                 continue   # yours: always
             n = number(x)
+            if whole and how < 2 and (x.get("result") or {}).get("total") is None:   # v2.150: "17" ... "natural 12": the die they name beside their number is no second number
+                x["said_again"] = True; others.append(x); continue
             if how < best or how < 2 and n in had:
                 x["said_again"] = n in had or how == best
                 others.append(x)

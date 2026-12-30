@@ -189,6 +189,18 @@ def gap_key(start, end):
     return (round(float(start), 1), round(float(end), 1))
 
 
+def marks_together(before, mine, now):
+    """v2.149: the Checked marks a closing list saves: what is stored now (the phone may have ticked some meanwhile), with what was ticked in the
+    list added and what was unticked there taken off. Each: [start, end, is_gap]."""
+    key = lambda k: gap_key(k[0], k[1])
+    had, have = {key(k) for k in before}, {key(k): list(k) for k in mine}
+    out = {key(k): list(k) for k in now if key(k) not in had or key(k) in have}
+    for k, v in have.items():
+        if k not in had:
+            out[k] = v
+    return [out[k] for k in sorted(out)]
+
+
 def gap_counts(ranges, checked_keys, gap_reason="Gap with sound"):
     """(checked, total) gaps with sound. A gap you marked checked that is no longer listed (re-transcribed and filled,
     for example) still counts as checked, so the share never drops because a gap was dealt with."""

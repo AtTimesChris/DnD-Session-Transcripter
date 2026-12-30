@@ -11,7 +11,7 @@ from .death_saves import death_saves, ending, tally
 from .dnd_track import game_time
 from .hp_said import hp_readings
 from .roll_finder import _NUM, number
-from .stats_more import SKIP, fights
+from .stats_more import fights, happened
 
 CONTEST_KEY = "fight|"      # a roll finder choice: fight|<start second> · contest → "<start>-<end>"
 
@@ -119,7 +119,7 @@ def damage_to(rows, party):
     for r in rows:
         n = r.get("amount") if r.get("kind") == "taken" else r.get("damage") if r.get("kind") == "dm_damage" else None
         who = low.get(str(_who(r) or "").casefold())
-        if who is None or n is None or r.get("twice"):
+        if who is None or n is None or r.get("twice") or r.get("no_one"):
             continue
         t = float(r["start"])
         if not any(w == who and a == int(n) and t - u <= 30 for u, w, a, _r in out):
@@ -128,21 +128,22 @@ def damage_to(rows, party):
 
 
 def initiative(rows, start, end, party):
-    """([(name, number)] highest first, [party members with no number]) of the fight. A name's last number counts. Equal numbers stand as in
-    the roll finder's folder (the row's "place", v2.132)."""
-    said, place, only_die = {}, {}, {}
+    """([(name, number)] in turn order, [party members with no number]) of the fight. Whose number counts and who goes first is worked out in
+    one place, the roll finder (initiative.settle, in_order): its rows say which fight's order they are in ("order_of") and where ("place"). v2.150."""
+    groups = {}
     for r in rows:
-        if r.get("check_kind") != "initiative" or r.get("kind") != "roll" or (r.get("total") is None and r.get("nat") is None) or not start - 180 <= float(r["start"]) <= end:
-            continue
-        name = r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or "someone (name not set)"
-        k = name if "not set" not in name else (name, r.get("key") or r["start"])
-        bare = r.get("total") is None   # "Nat 20", with no total said: it stands first, as in the folder
-        if bare and k in said and not only_die[k]:
-            continue   # the total they said counts, not the die they name after it
-        only_die[k] = bare
-        said[k], place[k] = int(r["nat"] if bare else r["total"]), (not (bare and r["nat"] == 20), r.get("place") if r.get("place") is not None else 99)
-    order = [(k if isinstance(k, str) else k[0], n) for k, n in sorted(said.items(), key=lambda x: (place[x[0]][0], -x[1], place[x[0]][1]))]
+        if r.get("check_kind") == "initiative" and r.get("kind") == "roll" and (r.get("total") is not None or r.get("nat") is not None) and start - 180 <= float(r["start"]) <= end:
+            groups.setdefault(r.get("order_of") or 0, []).append(r)
+    mine = groups[max(groups, key=lambda g: (len(groups[g]), g))] if groups else []
+    number = lambda r: int(r["total"] if r.get("total") is not None else r["nat"])
+    order = [(r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or "someone (name not set)", number(r))
+             for r in sorted(mine, key=lambda r: (r["place"] if r.get("place") is not None else 99, -number(r)))]
     names = {n.casefold() for n, _x in order}
+    # who came in later has a number of another group (two latecomers are one of their own): put where the number belongs. Said before the fight, it is another fight's
+    for r in sorted((r for g in groups.values() if g is not mine for r in g if start <= float(r["start"])), key=lambda r: float(r["start"])):
+        name = r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or ""
+        if name and name.casefold() not in names:
+            names.add(name.casefold()); order.insert(next((i for i, (_n, x) in enumerate(order) if x < number(r)), len(order)), (name, number(r)))
     return order, ([p for p in party if p.casefold() not in names] if order else [])
 
 
@@ -189,7 +190,7 @@ def fight_details(rows, segments=(), dm=(), who=None, max_hp=None, party=(), eve
     order, no_number, dealt, taken, kills, falls, enemies, hp and missed (a fall that may not be set). who: speaker id
     -> character ('' for the DM); max_hp: {character: the sheet's maximum}; events: the session's named events."""
     # v2.117: a kill or a fall you chose on a row that repeats another number ("9" ... "9") still happened: the row stays, its number does not count
-    rows = [dict(r, contest=False) for r in rows if r.get("kind") not in SKIP or r.get("effect") and str(r.get("kind")).endswith("_repeat")]
+    rows = [dict(r, contest=False) for r in happened(rows)]
     party = list(dict.fromkeys(p for p in party if p))
     max_hp, dm = max_hp or {}, set(dm or ())
     contests = contest_spans(overrides)

@@ -124,6 +124,37 @@ class Sound:
         self._file.close()
 
 
+def small_sound(path, start, end, run=None):
+    """A stretch of a prepared recording made small for the phone (AAC, about 15 MB an hour). ValueError: nothing there, or it could not be made."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from .media import ffmpeg_executable
+    with wave.open(str(path)) as w:
+        length = w.getnframes() / w.getframerate()
+    start, end = max(0.0, float(start)), min(float(end), length)
+    if not 0 < end - start <= LONGEST + 1:
+        raise ValueError("nothing to play there")
+    exe = ffmpeg_executable()
+    if not exe:
+        raise ValueError("FFmpeg was not found on the PC")
+    with tempfile.TemporaryDirectory(prefix="lsk_phone_") as folder:
+        out = Path(folder) / "piece.m4a"
+        p = (run or subprocess.run)([exe, "-v", "error", "-nostdin", "-y", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(path), "-ac", "1", "-c:a", "aac", "-b:a", "32k",
+                                     "-movflags", "+faststart", str(out)], capture_output=True, timeout=110, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if p.returncode or not out.is_file():
+            raise ValueError("FFmpeg could not make it smaller: " + (p.stderr or b"").decode("utf-8", "replace").strip()[:200])
+        return out.read_bytes()
+
+
+def stamp_of(rows):
+    """The same for the same lines: does the copy on the phone still say what the PC says? rows: (start, end, speaker, text, Reviewed)."""
+    mark = hashlib.sha256()
+    for a, b, who, text, seen in rows:
+        mark.update(f"{float(a):.2f}|{float(b):.2f}|{who or ''}|{' '.join(str(text or '').split())}|{int(bool(seen))}\n".encode("utf-8"))
+    return mark.hexdigest()[:20]
+
+
 def part(header, size):
     """(first, last) byte asked for by a Range header, None for all of it. iPhones ask for sound in parts. ValueError: outside it."""
     text = str(header or "").strip()

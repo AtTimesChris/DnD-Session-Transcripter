@@ -131,7 +131,7 @@ def test_started_by_the_watcher_it_gets_no_window_of_its_own(tmp_path):
 
 def test_the_phone_page_waits_and_goes_on_by_itself():
     from app.phone_page import PAGE
-    assert "if(away(d)){await join();continue}" in PAGE and "Start SessionKeeper" in PAGE and "visibilitychange" in PAGE and PAGE.count("fetch(") == 1
+    assert "if(away(d)){await join();continue}" in PAGE and "Start SessionKeeper" in PAGE and "visibilitychange" in PAGE
 
 
 def test_two_cannot_listen_on_one_port(door):

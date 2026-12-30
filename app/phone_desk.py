@@ -4,6 +4,7 @@ There are no rules about rolls or lines here: folders, ticks, undo and saving ar
 done one at a time on the window thread, because the database and the windows belong to it. Plan: docs/PHONE_PAGE_PLAN.md."""
 import json
 import threading
+import wave
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -11,12 +12,13 @@ from PySide6.QtWidgets import QApplication
 
 from .activity_log import once, result
 from .notices import hushed
+from .phone_rules import stamp_of
 from .phone_server import Refused
 from .roll_walk import in_order, span
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
-READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges"}
+READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges", "pack"}
 
 
 class _Job:
@@ -211,7 +213,8 @@ class PhoneDesk(QObject):
         return DAMAGE_OUTCOMES if x["kind"] == "damage" else DM_OUTCOMES if x["dm_attack"] else [(hits.get(v, t), v) for t, v in OUTCOMES]
 
     # ---- sessions ----
-    def do_sessions(self):
+    def do_sessions(self, have=()):
+        """have: the versions the phone keeps a copy of; each gets the stamp of its lines now."""
         from .session_list import ROLL_PROGRESS_KEY, read_json, shown_title
         runs = {}
         for r in self.db.conn.execute("SELECT id, recording_id, created_at, segment_count, reviewed_count FROM transcript_runs ORDER BY created_at DESC, rowid DESC"):
@@ -227,10 +230,38 @@ class PhoneDesk(QObject):
                 r = mine[0]; rolls = read_json(self.db.meta_get(ROLL_PROGRESS_KEY.format(r["id"])), None)
                 rows.append({"run": r["id"], "title": shown_title(rec["display_title"], rec["filename"]), "lines": r["segment_count"] or 0, "reviewed": r["reviewed_count"] or 0,
                              "rolls": {"done": rolls.get("done"), "rows": rolls.get("rows")} if isinstance(rolls, dict) else None, "open": r["id"] in open_now, "versions": len(mine)})
+                if r["id"] in list(have or ())[:50]:
+                    rows[-1]["stamp"] = self._stamp(r["id"])
             if rows:
                 out.append({"name": c["name"], "sessions": rows, "current": c["id"] == self.w.current_campaign_id})
         out.sort(key=lambda c: not c["current"])
         return {"campaigns": out}
+
+    def _stamp(self, run):
+        ed = next((e for e in self.w._open_editors if e.run["id"] == run), None)
+        if ed is not None:
+            rows = ed._rows_shared()
+        else:
+            row = self.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run,)).fetchone()
+            rows = json.loads(row["segments_json"] or "[]")
+        return stamp_of((s.get("start") or 0, s.get("end") or 0, s.get("speaker_id"), s.get("text"), s.get("speaker_confirmed")) for s in rows)
+
+    def do_pack(self, run, head=False):
+        """v2.146: all lines at once, for the phone to keep. head: only find its sound again (/small asks for it)."""
+        ed = self._editor(run); path = self._sounds.get(run)
+        if head:
+            return {"sound": bool(path)}
+        length, wav = 0.0, ""
+        if path:
+            try:
+                with wave.open(path) as w:
+                    length = w.getnframes() / w.getframerate()
+                at = Path(path).stat(); wav = f"{at.st_size}-{int(at.st_mtime)}"
+            except (OSError, EOFError, wave.Error):
+                path = ""
+        rows = [self._line(ed, s) for s in ed._rows_shared()]
+        result("Phone page, taken along", f"{len(rows)} lines")
+        return {"rows": rows, "speakers": self._speakers(ed), "sound": bool(path), "length": length, "wav": wav, "stamp": self._stamp(run)}
 
     def do_leave(self):
         self.finish()

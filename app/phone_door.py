@@ -134,6 +134,7 @@ class Door(PhoneServer):
         self.program = program or Program(told.get("pipe") or "", told.get("root") or ".", told.get("logs") or "logs")
         self._clock, self._started, self._one = clock, None, threading.Lock()
         super().__init__(Pairing(), self.ask_door, lambda run: "", PAGE, port, _DoorHandler)
+        self.kind = "door"
         self._who = lambda address: ("", "", "")   # until Tailscale has said whose this PC is, nobody gets in
         self.told()
 
@@ -351,7 +352,7 @@ def main(argv):
     try:
         door._http.serve_forever(poll_interval=1.0)   # a phone is answered at once; this is only how soon it stops
     finally:
-        door._http.server_close(); log.info("Phone link: stopped")
+        door._http.end_all(); door._http.server_close(); log.info("Phone link: stopped")
     return 0
 
 

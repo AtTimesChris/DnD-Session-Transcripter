@@ -6,6 +6,8 @@ import gzip
 import json
 import logging
 import secrets
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -14,7 +16,8 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .phone_rules import Sound, part
+from .phone_page import WORKER
+from .phone_rules import Sound, part, small_sound
 
 COOKIE, PORT, BIGGEST = "lsk_phone", 8765, 64 * 1024
 log = logging.getLogger("localsessionkeeper")
@@ -28,6 +31,32 @@ class Refused(Exception):
 
 
 class _Http(ThreadingHTTPServer):
+    def __init__(self, *a):
+        self._live, self._ended, self._lock = set(), False, threading.Lock()
+        super().__init__(*a)
+
+    def process_request_thread(self, request, client_address):
+        with self._lock:
+            self._live.add(request)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._lock:
+                self._live.discard(request)
+
+    def end_all(self):
+        """v2.146: also the connections a phone has open: they were answered on after the page was switched off."""
+        with self._lock:
+            self._ended = True
+            for s in self._live:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass   # it went by itself
+
+    def verify_request(self, request, client_address):
+        return not self._ended
+
     allow_reuse_address = sys.platform != "win32"   # v2.145: on Windows that would let a second program listen on the same port
     daemon_threads = True
 
@@ -42,6 +71,7 @@ class PhoneServer:
         self.pairing, self.ask, self.sound, self.page = pairing, ask, sound, page
         self.hosts, self.login, self._who, self._known = {"127.0.0.1", "localhost"}, "", None, {}
         self.device, self.icon = {}, b""   # {"id", "name"}: only this device, and without a code
+        self.kind, self._making = "sessions", threading.Lock()   # what the page is, for the phone's own copy of it; one piece of small sound at a time
         self.asked = time.monotonic()   # when somebody who may use it last asked something
         outer = self
 
@@ -84,7 +114,7 @@ class PhoneServer:
     def stop(self):
         if self._thread.is_alive():
             self._http.shutdown()
-        self._http.server_close()
+        self._http.end_all(); self._http.server_close()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -159,12 +189,14 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             nonce = secrets.token_urlsafe(16)
-            rules = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src 'self'; media-src 'self'; connect-src 'self'; "
+            rules = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; "
                      "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-            self._send(200, self.owner.page.replace("NONCE", nonce).encode("utf-8"), "text/html; charset=utf-8", [("Content-Security-Policy", rules)]); return
+            self._send(200, self.owner.page.replace("NONCE", nonce).encode("utf-8"), "text/html; charset=utf-8", [("Content-Security-Policy", rules), ("X-Page", self.owner.kind)]); return
+        if url.path == "/sw.js":
+            self._send(200, WORKER.encode("utf-8"), "text/javascript; charset=utf-8"); return
         if url.path in ("/icon.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png") and self.owner.icon:
             self._send(200, self.owner.icon, "image/png"); return
-        if url.path != "/clip":
+        if url.path not in ("/clip", "/small"):
             self._stop(404, "There is nothing here."); return
         if not self._may():
             return
@@ -173,8 +205,13 @@ class _Handler(BaseHTTPRequestHandler):
             path = self.owner.sound(q.get("run", ""))
             if not path:
                 self._stop(404, "The sound of this session is not prepared on the PC."); return
+            if url.path == "/small":   # v2.146: to keep on the phone
+                self.connection.settimeout(600)
+                with self.owner._making:
+                    data = small_sound(path, float(q["a"]), float(q["b"]))
+                self.owner.asked = time.monotonic(); self._send(200, data, "audio/mp4"); return
             sound = Sound(path, float(q["a"]), float(q["b"]))
-        except (KeyError, ValueError, OSError, EOFError, wave.Error) as exc:
+        except (KeyError, ValueError, OSError, EOFError, wave.Error, subprocess.SubprocessError) as exc:
             self._stop(404, f"No sound there: {exc}"); return
         try:
             try:

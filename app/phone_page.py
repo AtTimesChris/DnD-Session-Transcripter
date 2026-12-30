@@ -2,6 +2,17 @@
 
 Words from the session are only ever put in as text (textContent), never as HTML. What a tap does is decided in the program (phone_desk)."""
 
+# v2.146: kept by the phone, so the page also opens without the PC. Only the page itself is kept this way; what the sessions hold goes through
+# IndexedDB, and only when you take one along. The watcher's page (phone_door) is never shown in its place: this one connects by itself.
+WORKER = r"""self.addEventListener("install",()=>self.skipWaiting());
+self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));
+self.addEventListener("fetch",e=>{if(e.request.mode!=="navigate"||new URL(e.request.url).pathname!=="/")return;
+ e.respondWith((async()=>{const box=await caches.open("page"),kept=await box.match("/");let r=null;
+  try{r=await Promise.race([fetch(e.request),new Promise((_,no)=>setTimeout(()=>no(new Error("slow")),kept?5000:60000))])}catch{}
+  if(r&&r.ok&&r.headers.get("X-Page")==="sessions"){await box.put("/",r.clone());return r}
+  return kept||r||Response.error()})())});
+"""
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -60,7 +71,7 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);co
 <header><button id="back" aria-label="Back" hidden>‹ Back</button><h1 id="title">SessionKeeper</h1><button id="undo" hidden>Undo</button></header>
 <nav id="tabs" hidden><button data-t="rolls">Rolls</button><button data-t="table">Table</button><button data-t="possible">Missed?</button><button data-t="text">Text</button><button data-t="stats">Stats</button></nav>
 <main id="main" tabindex="-1"><div id="view"></div></main><footer id="foot" hidden></footer>
-<div id="toast" role="status" hidden></div><dialog id="box"></dialog><dialog id="door"><h2>SessionKeeper</h2><p id="doorsay" role="status"></p><div class="row"><button id="doorgo" class="main" type="button" hidden></button></div></dialog><audio id="audio" preload="auto"></audio>
+<div id="toast" role="status" hidden></div><dialog id="box"></dialog><dialog id="door"><h2>SessionKeeper</h2><p id="doorsay" role="status"></p><div class="row"><button id="doorkept" type="button" hidden>On this phone</button><button id="doorgo" class="main" type="button" hidden></button></div></dialog><audio id="audio" preload="auto"></audio>
 <script nonce="NONCE">
 "use strict";
 const $=id=>document.getElementById(id), view=$("view"), foot=$("foot"), audio=$("audio");
@@ -78,13 +89,16 @@ let toastTimer;function toast(t){$("toast").textContent=t;$("toast").hidden=fals
 $("toast").onclick=()=>$("toast").hidden=true;
 class Stop extends Error{constructor(d,s){super(d.error||"That did not work.");this.data=d;this.status=s}}
 /* the watcher on the PC (phone_door) answers with "door" while the page there is off or the program closed: wait here, then go on where you were */
-const post=(name,body)=>fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:body||"{}",credentials:"same-origin"});
+const post=(name,body,ms)=>fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:body||"{}",credentials:"same-origin",signal:ms?AbortSignal.timeout(ms):undefined});
 const pause=ms=>new Promise(ok=>setTimeout(ok,ms)), away=d=>!!d.door&&d.door!=="no";
-let joining=null;function join(){return joining||(joining=joinAgain().finally(()=>{joining=null;$("door").close()}))}
-async function joinAgain(){const say=$("doorsay"),go=$("doorgo");let name="door",began=Date.now();
+let joining=null,stopJoin=null;const stopJoining=()=>stopJoin&&stopJoin();
+function join(){return joining||(joining=new Promise((ok,no)=>{const over={now:false};stopJoin=()=>{over.now=true;no(new Stop({kept:1},0))};joinAgain(over).then(ok,no)}).finally(()=>{joining=stopJoin=null;$("door").close()}))}
+$("doorkept").onclick=async()=>{stopJoining();closeKept();audio.pause();S.run="";keptOnly(await packs(),"Not connected to the PC.",true)};
+async function joinAgain(over){packs().then(ps=>$("doorkept").hidden=!ps.length);const say=$("doorsay"),go=$("doorgo");let name="door",began=Date.now();
  const press=(text,word)=>new Promise(ok=>{say.textContent=text;go.textContent=word;go.hidden=false;go.onclick=()=>{go.hidden=true;began=Date.now();ok()}});
  audio.pause();go.hidden=true;say.textContent="Connecting to the PC…";if(!$("door").open)$("door").showModal();
- for(;;){let d;try{d=await(await post(name)).json()}catch{d=null}
+ for(;;){if(over.now)return;let d;try{d=await(await post(name,"",15000)).json()}catch{d=null}
+  if(over.now)return;
   name="door";
   if(!d)await press("The PC cannot be reached. Is it on, and Tailscale connected here?","Try again");
   else if(!away(d))return;
@@ -94,39 +108,45 @@ async function joinAgain(){const say=$("doorsay"),go=$("doorgo");let name="door"
 $("door").addEventListener("cancel",e=>e.preventDefault());
 /* back on this page after a while: connect before you tap */
 let hiddenAt=0;document.addEventListener("visibilitychange",async()=>{if(document.hidden){hiddenAt=Date.now();return}
- if(joining||busy||Date.now()-hiddenAt<15000)return;try{if(away(await(await post("door")).json()))await join()}catch{}});
+ if(joining||busy||S.local||Date.now()-hiddenAt<15000)return;try{if(away(await(await post("door","",8000)).json()))await join()}catch{}});
+const READS=new Set(["sessions","rolls","table","stats","possible","lines","around","missed","ranges","pack"]);   /* asking these twice changes nothing */
 /* quiet: loading beside what you do, so it holds no tap back */
-async function call(name,args,quiet){
+async function call(name,args,quiet,ms){if(S.local)return fromKept(name,args||{});
  if(!quiet){busy++;$("busy").hidden=false}
- try{let r;for(;;){try{r=await post(name,JSON.stringify(S.n&&args&&args.run?Object.assign({has:S.n},args):args||{}))}
-  catch{let there=null;try{there=await(await post("door")).json()}catch{}
+ try{let r,again=false;for(;;){try{r=await post(name,JSON.stringify(S.n&&args&&args.run?Object.assign({has:S.n},args):args||{}),ms)}
+  catch(e){let there=null;if(e.name!=="TimeoutError"&&navigator.onLine!==false)try{there=await(await post("door","",8000)).json()}catch{}
    if(!there)throw new Stop({error:"The PC cannot be reached. Is it on, and Tailscale connected here?"},0);
    if(away(there))await join();
+   if(READS.has(name)&&!again){again=true;continue}
    throw new Stop({error:"The connection was gone for a moment and is back. Look whether that was done, then go on."},0)}
   let d;try{d=await r.json()}catch{d={error:"The PC gave no answer. Try again."};if(r.ok)throw new Stop(d,0)}
   if(away(d)){await join();continue}   /* it never reached the program: asked again */
-  if(r.status===401){pairing();throw new Stop(d,401)}
+  if(r.status===401){if(!S.local)pairing();throw new Stop(d,401)}
   if(!r.ok)throw new Stop(d,r.status);return d}}
  finally{if(!quiet&&!--busy)$("busy").hidden=true}}
 /* one tap at a time: a second one while the first is on its way would act on a list that is about to change */
 async function act(fn){if(busy)return;try{await fn()}catch(e){if(!(e instanceof Stop)){toast("Something went wrong on this page: "+e.message);throw e}
- if(e.status!==401)toast(e.message);if(e.data.reload){try{await refresh()}catch{}}return e}}
+ if(e.status!==401&&!e.data.kept)toast(e.message);if(e.data.reload){try{await refresh()}catch{}}return e}}
 function ask(title,value){return new Promise(ok=>{const b=$("box"),i=el("input",{id:"ask",value});i.setAttribute("aria-label",title);b.replaceChildren(el("h2",{},title),i,el("div",{cls:"row"},btn("Cancel",()=>{b.close();ok(null)}),btn("OK",()=>{b.close();ok(i.value.trim())},"main")));b.oncancel=()=>ok(null);b.showModal();i.focus()})}
 function choose(title,options,text){return new Promise(ok=>{const b=$("box");b.replaceChildren(el("h2",{},title),text?el("p",{},text):null,...options.map(([t,v,c])=>el("div",{cls:"row"},btn(t,()=>{b.close();ok(v)},c))),el("div",{cls:"row"},btn("Cancel",()=>{b.close();ok(null)})));b.oncancel=()=>ok(null);b.showModal()})}
 
 /* sound: one player with half an hour of the recording in it, so going on, back and to the next row is only moving in it */
 const P={from:0,run:"",stop:null,want:null,on:false}, HALF=1800;
 const now=()=>P.want!==null?P.want:P.from+audio.currentTime, going=()=>!audio.paused&&P.stop===null&&P.on;
-function play(a,b,on){if(!S.meta.sound){toast("The sound of this session is not prepared on the PC.");return}
- a=Math.max(0,a);P.on=!!on;P.stop=on?null:b;
- if(P.run!==S.run||a<P.from||a>P.from+HALF-120||audio.error){P.run=S.run;P.from=Math.max(0,a-60);P.want=a;audio.src="/clip?run="+encodeURIComponent(S.run)+"&a="+P.from.toFixed(2)+"&b="+(P.from+HALF).toFixed(2)}
+/* on this phone: the last piece that has this second (two pieces share a minute) */
+const pieceAt=a=>pieces.filter(p=>p.a<=a+.05&&p.b>a).at(-1);
+function play(a,b,on){if(!S.meta.sound){toast(S.local?"The sound of this session is not on this phone.":"The sound of this session is not prepared on the PC.");return}
+ a=Math.max(0,a);let mine=null;if(S.local){mine=pieceAt(a)||pieceAt(a+1);if(!mine){audio.pause();toast("The sound of this part is not on this phone.");return}a=Math.max(a,mine.a)}
+ P.on=!!on;P.stop=on?null:b;
+ if(P.run!==S.run||a<P.from||(mine?mine.a!==P.from:a>P.from+HALF-120)||audio.error){P.run=S.run;P.from=mine?mine.a:Math.max(0,a-60);P.want=a;audio.src=mine?mine.url:"/clip?run="+encodeURIComponent(S.run)+"&a="+P.from.toFixed(2)+"&b="+(P.from+HALF).toFixed(2)}
  else if(audio.readyState<1)P.want=a;else audio.currentTime=a-P.from;
  audio.playbackRate=audio.defaultPlaybackRate=S.speed;start()}
 function start(){audio.play().catch(e=>{if(e.name==="NotAllowedError")toast("Tap ▶ once: then the phone lets rows play by themselves.")})}
 function goOn(a){P.on=true;P.stop=null;if(P.run!==S.run)play(a,0,true);else if(audio.paused)start();sound()}
 function back(s,a){const on=P.on;if(P.run!==S.run)play(a-s,a+5,false);else{play(now()-s,Math.max(P.stop||0,now()+2),on)}}
 audio.onloadedmetadata=()=>{if(P.want!==null){const w=P.want;P.want=null;audio.currentTime=w-P.from}};
-audio.onended=()=>{if(P.stop===null&&audio.duration>HALF-5)play(P.from+HALF-.1,0,true);else sound()};audio.onplay=audio.onpause=sound;audio.onerror=()=>{if(audio.src&&P.run){P.run="";toast("No sound there.")}};
+audio.onended=()=>{if(S.local){const n=pieces.find(p=>p.a>P.from);if(P.stop===null&&n)play(Math.max(n.a,P.from+audio.duration-.3),0,true);else sound();return}
+ if(P.stop===null&&audio.duration>HALF-5)play(P.from+HALF-.1,0,true);else sound()};audio.onplay=audio.onpause=sound;audio.onerror=()=>{if(audio.src&&P.run){P.run="";toast("No sound there.")}};
 setInterval(()=>{if(audio.paused||P.want!==null)return;if(P.stop!==null&&now()>=P.stop){audio.pause();return}follow()},120);
 let following=false;async function follow(){const t=now(),items=[...view.querySelectorAll(".item[data-a]")];let here=null;for(const e of items){const on=+e.dataset.a<=t&&t<+e.dataset.b;e.classList.toggle("now",on);if(on)here=e}
  if(!P.on||following||busy)return;
@@ -149,11 +169,19 @@ function pairing(){audio.pause();const code=el("input",{id:"code",inputMode:"num
  code.onkeydown=e=>{if(e.key==="Enter")go()};
  show(el("div",{cls:"card"},el("p",{},"On the PC: File, Work from your phone. Type the code shown there."),el("div",{cls:"field"},el("label",{for:"code"},"Code"),code),el("div",{cls:"row"},btn("Pair",go,"main"))))}
 
-async function sessions(){const d=await call("sessions");audio.pause();S.run="";screen("sessions","Your sessions");
- show(d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>openSession(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
-  el("div",{cls:"dim"},`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:"")))))]),
+let listAsked=0;async function sessions(){closeKept();audio.pause();S.run="";const mine=++listAsked,ps=await packs(),gone=()=>mine!==listAsked||!!S.local||S.screen!=="sessions";
+ if(ps.length)keptOnly(ps,"Connecting to the PC…");
+ let d;try{d=await call("sessions",{have:ps.map(p=>p.run)},ps.length>0,ps.length?12000:0)}
+ catch(e){if(!ps.length)throw e;if(gone()||e.data?.kept||e.status===401)return;if(!(e instanceof Stop))throw e;keptOnly(ps,e.message,true);return}
+ if(ps.length&&gone())return;screen("sessions","Your sessions");
+ const by=new Map(d.campaigns.flatMap(c=>c.sessions).map(s=>[s.run,s]));
+ show(keptPart(ps,by),d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>openSession(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
+  el("div",{cls:"dim"},`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:""))),
+  navigator.serviceWorker&&!ps.some(p=>p.run===s.run)?el("button",{cls:"side",type:"button","aria-label":"Take "+s.title+" with me",on:()=>act(()=>takeAlong(s,c.name))},"⤓"):null))]),
+  navigator.serviceWorker&&d.campaigns.length?el("p",{cls:"dim"},"⤓ puts a session on this phone, to read and hear without the PC."):null,
   d.campaigns.length?null:el("p",{},"No session has a transcript yet."))}
-async function openSession(s){S.run=s.run;S.title=s.title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.find="";S.lineAt=undefined;S.scroll={};S.rows=[];S.n=0;S.lines=[];S.poss=[];S.table=[];S.stats=null;S.trail=[];S.tf={who:"",show:"all",keys:null,label:""};S.meta={};toast("Opening "+s.title+". A long session takes a few seconds.");
+function freshSession(run,title){S.run=run;S.title=title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.find="";S.lineAt=undefined;S.scroll={};S.rows=[];S.n=0;S.lines=[];S.poss=[];S.table=[];S.stats=null;S.trail=[];S.tf={who:"",show:"all",keys:null,label:""};S.meta={}}
+async function openSession(s){freshSession(s.run,s.title);toast("Opening "+s.title+". A long session takes a few seconds.");
  try{await tab(mem("tab","rolls"))}catch(e){if(e.status===404&&S.tab!=="text"){await tab("text");toast(e.message)}else{S.run="";throw e}}$("toast").hidden=true}
 async function tab(t){S.tab=t;await refresh();keep("tab",t);list()}
 async function refresh(){if(!S.run)return;if(S.tab==="rolls")take(await call("rolls",{run:S.run}));else if(S.tab==="table"){if(!S.by||!S.n)take(await call("rolls",{run:S.run}));S.table=(await call("table",{run:S.run})).rows}else if(S.tab==="stats"){if(!S.n)take(await call("rolls",{run:S.run}));S.stats=await call("stats",{run:S.run})}else if(S.tab==="possible")takePossible(await call("possible",{run:S.run}));else await getLines({start:S.start});if(S.screen==="list")list(true)}
@@ -352,21 +380,83 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
  if(S.auto&&d.sound&&!going())play(a,b);
  near=(await call("around",{run:S.run,at:d.at,before:lo,after:hi})).rows;if(S.screen==="add")drawLines()}
 
+/* on this phone (v2.146): sessions taken along, to read and hear without the PC. A copy: nothing here changes the PC */
+let dbOpen=null;const kdb=()=>dbOpen||(dbOpen=new Promise((ok,no)=>{const r=indexedDB.open("sessionkeeper",1);r.onupgradeneeded=()=>{r.result.createObjectStore("packs",{keyPath:"run"});r.result.createObjectStore("sound")};r.onsuccess=()=>{r.result.onclose=r.result.onversionchange=()=>{r.result.close();dbOpen=null};ok(r.result)};r.onerror=()=>{dbOpen=null;no(r.error)}}));
+async function kept(store,mode,fn,again){try{const d=await kdb();return await new Promise((ok,no)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>no(t.error||new Error("not kept"))})}
+ catch(e){if(again||e.name==="QuotaExceededError")throw e;dbOpen=null;return kept(store,mode,fn,true)}}   /* an iPhone drops the store while the page sleeps: opened again once */
+const packs=async()=>{try{return(await kept("packs","readonly",s=>s.getAll())).sort((a,b)=>b.taken-a.taken)}catch{return[]}};
+const soundOf=run=>IDBKeyRange.bound([run,0],[run,1e9]), dropSound=run=>kept("sound","readwrite",s=>s.delete(soundOf(run)));
+const mb=n=>n<1e6?"under 1 MB":Math.round(n/1e6)+" MB", PART=1800, LAP=60, RATE=4100;   /* seconds in one piece of sound, what two share, bytes a second */
+const partsOf=(a,b)=>{const out=[];for(let x=Math.max(0,a-2);;x+=PART-LAP){out.push({a:x,b:Math.min(b+2,x+PART)});if(x+PART>=b+2)return out}};
+const stretch=p=>p.whole?"Whole session":clockOf(p.a)+" to "+clockOf(p.b);
+function keptItem(p,now){const short=p.sound&&p.have<p.parts.length;
+ return el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>openKept(p)},el("div",{cls:"top"},el("b",{},p.title),"on this phone"),
+  el("div",{cls:"dim"},`${stretch(p)} · ${p.rows.length} lines · `+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
+  short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. Tap ⤓ to go on.`):now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. Tap ⤓ to take it again."):null),
+  now&&(short||now.stamp&&now.stamp!==p.stamp)?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
+  el("button",{cls:"side",type:"button","aria-label":"Take it off this phone",on:()=>act(async()=>{if(!await choose("Take it off this phone?",[["Take it off",1]],p.title+". Only the copy here goes; the PC keeps everything."))return;await dropSound(p.run);await kept("packs","readwrite",s=>s.delete(p.run));await sessions()})},"✕"))}
+const keptPart=(ps,by)=>ps.length?[el("h2",{},"On this phone"),ps.map(p=>keptItem(p,by&&by.get(p.run)))]:[];
+function keptOnly(ps,why,retry){screen("sessions","Your sessions");show(el("p",{cls:retry?"note":"dim",role:"status"},why),retry?el("div",{cls:"row"},btn("Connect to the PC",()=>act(sessions))):null,keptPart(ps))}
+let pieces=[];
+function closeKept(){for(const p of pieces)URL.revokeObjectURL(p.url);pieces=[];if(S.local){S.local=null;audio.pause();P.run="";audio.removeAttribute("src")}}
+async function openKept(p){closeKept();audio.pause();freshSession(p.run,p.title);S.local=p;P.run="";S.tab="text";stopJoining();
+ try{const got=await kept("sound","readonly",s=>s.getAll(soundOf(p.run)));pieces=got.map((b,i)=>Object.assign({url:URL.createObjectURL(b)},p.parts[i]))}catch{toast("The sound could not be read.")}
+ const at=mem("at."+p.run,null);await getLines(at===null?{start:0}:{at});S.screen="";textList()}
+/* what the PC answers for lines, from the copy */
+function fromKept(name,a){const p=S.local;if(name!=="lines")throw new Stop({error:"That needs the PC."},409);
+ const f=(a.find||"").trim().toLowerCase(),rows=p.rows.filter(r=>(a.which!=="open"||!r.reviewed)&&(!f||r.text.toLowerCase().includes(f)));let start=Math.max(0,a.start||0);
+ if(a.at!==undefined){start=rows.findIndex(r=>r.b>a.at);if(start<0)start=Math.max(0,rows.length-1)}
+ const some=rows.slice(start,start+60);if(!f&&a.which!=="open"&&some.length)keep("at."+p.run,some[0].a);
+ return{rows:some,start,of:rows.length,speakers:p.speakers,lists:[["all","All lines"],["open","Not Reviewed yet"]],sound:pieces.length>0}}
+function keptCard(l){S.line=l.id;S.lineAt=l.a;const go=n=>act(async()=>{let i=S.lines.findIndex(x=>x.id===l.id)+n;if(i<0||i>=S.lines.length){const to=S.start+(n<0?-60:60);if(to>=S.of||S.start===0&&n<0){toast(n<0?"That is the first line.":"That is the last line.");return}await getLines({start:Math.max(0,to)});i=n<0?S.lines.length-1:0}keptCard(S.lines[i])});
+ screen("kept",l.time+(l.reviewed?" · Reviewed":""),{back:1,foot:[player(l.a-.3,l.b+.5),[btn("‹ Before",()=>go(-1)),btn("Next ›",()=>go(1),"main wide")]]});leave=()=>list();
+ show(el("div",{cls:"card"},el("h2",{},l.who||"Nobody"),el("p",{cls:"said"},l.text)),el("p",{cls:"dim"},"A copy on this phone, to read and hear. To correct it, open the session from the PC's list."));
+ if(S.auto&&S.meta.sound&&!going())play(l.a-.3,l.b+.5)}
+/* taking one along */
+const askPack=async(run,head)=>{const d=await call("pack",{run,head:!!head},!!head);await call("leave",{},true);return d};   /* and it is closed on the PC again */
+async function takeAlong(s,c){toast("Asking the PC for "+s.title+". A long session takes a few seconds.");const d=await askPack(s.run);$("toast").hidden=true;
+ const end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b)),secs=t=>/^\d+(:\d\d){0,2}$/.test(t.trim())?t.trim().split(":").reduce((x,y)=>x*60+ +y,0):NaN;
+ const what=el("select",{id:"tw"},el("option",{value:"all"},"The whole session"),el("option",{value:"part"},"A part of it")),a=el("input",{id:"ta",value:"0:00:00"}),b=el("input",{id:"tb",value:clockOf(end)}),
+  sound=el("input",{type:"checkbox",checked:!!d.sound,disabled:!d.sound}),size=el("p",{cls:"dim"}),span=el("div",{cls:"row"},el("div",{cls:"field"},el("label",{for:"ta"},"From"),a),el("div",{cls:"field"},el("label",{for:"tb"},"To"),b));
+ const range=()=>what.value==="all"?[0,end]:[secs(a.value),Math.min(end,secs(b.value))];
+ const say=()=>{span.hidden=what.value==="all";const[x,y]=range();size.textContent=!(y>x)?"Type the times like 1:02:30.":`${d.rows.filter(r=>r.b>x&&r.a<y).length} lines`+(sound.checked?", about "+mb((y-x)*RATE)+" with the sound":"")+"."};
+ what.onchange=a.oninput=b.oninput=sound.onchange=say;
+ screen("take","Take with me",{back:1,foot:[[btn("Put it on this phone",()=>act(async()=>{const[x,y]=range();if(!(y>x)){toast("Type the times like 1:02:30.");return}
+  await download(packOf(s,c,d,x,y,what.value==="all",sound.checked))}),"main wide")]]});leave=()=>act(sessions);
+ show(el("div",{cls:"card"},el("h2",{},s.title),el("div",{cls:"field"},el("label",{for:"tw"},"How much"),what),span,el("label",{cls:"check"},sound,d.sound?"With the sound":"The sound of this session is not prepared on the PC"),size),
+  el("p",{cls:"dim"},"To read and hear without the PC. Keep this page open while it comes in. The copy stays on this phone until you take it off, also when the PC forgets this phone."));say()}
+const packOf=(s,c,d,a,b,whole,sound)=>({run:s.run,title:s.title,campaign:c,stamp:d.stamp,wav:d.wav,taken:Date.now(),a,b,whole,rows:d.rows.filter(r=>r.b>a&&r.a<b),speakers:d.speakers,sound:!!sound,parts:sound?partsOf(a,b):[],have:0,bytes:0});
+async function takeAgain(p,s){const d=await askPack(p.run),end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b));await download(packOf(s,p.campaign,d,p.whole?0:p.a,p.whole?end:p.b,p.whole,p.sound&&d.sound))}
+async function download(p){let stop=false,light=null;const bar=el("progress",{max:Math.max(1,p.parts.length),value:0}),said=el("p",{role:"status"},"Keeping the lines…");bar.style.width="100%";
+ const old=(await packs()).find(x=>x.run===p.run);if(old&&old.wav===p.wav&&JSON.stringify(old.parts)===JSON.stringify(p.parts)){p.have=old.have;p.bytes=old.bytes}   /* the same sound is not fetched twice */
+ screen("taking",p.title,{foot:[[btn("Stop",()=>{stop=true;said.textContent="Stopping…"})]]});show(el("div",{cls:"card"},said,bar));busy++;
+ try{if(!p.have)await dropSound(p.run);await kept("packs","readwrite",s=>s.put(p));try{await navigator.storage?.persist?.()}catch{}try{light=await navigator.wakeLock?.request("screen")}catch{}
+  while(p.have<p.parts.length&&!stop){const x=p.parts[p.have];bar.value=p.have;said.textContent=`Sound: piece ${p.have+1} of ${p.parts.length}. The PC makes it smaller first.`;
+   const b=await piece(p.run,x,()=>stop);if(!b)break;await kept("sound","readwrite",s=>s.put(b,[p.run,p.have]));p.have++;p.bytes+=b.size;await kept("packs","readwrite",s=>s.put(p))}}
+ catch(e){if(e instanceof Stop)throw e;throw new Stop({error:e.name==="QuotaExceededError"?"This phone has no room for it. Take a part of the session, or no sound.":"It could not be kept on this phone: "+e.message},409)}
+ finally{busy--;light?.release?.();if(S.screen==="taking")setTimeout(()=>act(sessions))}
+ toast(p.have<p.parts.length?"Stopped. The lines are on this phone; ⤓ goes on with the sound.":p.title+" is on this phone.")}
+async function piece(run,x,stopped){for(let n=0;n<4&&!stopped();n++){if(n)await pause(1500*n);
+  try{const r=await fetch(`/small?run=${encodeURIComponent(run)}&a=${x.a}&b=${x.b}`,{credentials:"same-origin",signal:AbortSignal.timeout(120000)});if(r.ok)return await r.blob()}catch{}
+  try{if(away(await(await post("door","",8000)).json()))await join();await askPack(run,true)}catch(e){if(e.data&&e.data.kept)throw e}}   /* the program was opened again: it has to find the sound first */
+ if(stopped())return null;throw new Stop({error:"The sound did not come in. What is here stays; ⤓ goes on with it."},0)}
+if(navigator.serviceWorker)navigator.serviceWorker.register("/sw.js").then(()=>fetch("/",{credentials:"same-origin"})).then(async r=>{if(r.headers.get("X-Page")==="sessions")await(await caches.open("page")).put("/",r)}).catch(()=>{});
+
 /* text */
 const HEAR=[["missed","Missing: heard, but no line"],["ranges","Missing: gaps and doubtful parts"]];
 async function getLines(more){if(S.which==="missed"){S.miss=await call("missed",{run:S.run});S.speakers=S.miss.speakers;S.lines=[];S.of=S.start=0;return}
  if(S.which==="ranges"){S.ranges=(await call("ranges",{run:S.run})).rows;S.lines=[];S.of=S.start=0;return}
- const d=await call("lines",Object.assign({run:S.run,which:S.which,find:S.find},more));S.lines=d.rows;S.start=d.start;S.of=d.of;S.speakers=d.speakers;S.lists=[...d.lists,...HEAR];S.meta.sound=d.sound}
+ const d=await call("lines",Object.assign({run:S.run,which:S.which,find:S.find},more));S.lines=d.rows;S.start=d.start;S.of=d.of;S.speakers=d.speakers;S.lists=S.local?d.lists:[...d.lists,...HEAR];S.meta.sound=d.sound}
 function lineItem(l,open,now){const e=el("div",{cls:"item"+(l.reviewed?" done":"")+(now?" now":"")+(S.screen==="list"&&l.id===S.line?" at":"")},el("button",{cls:"open",type:"button",on:open},el("div",{cls:"top"},el("b",{},l.who||"Nobody"),l.time+(l.reviewed?" ✓":"")),el("div",{},l.text)),el("button",{cls:"side",type:"button","aria-label":"Play this line",on:()=>{S.line=l.id;S.lineAt=l.a;for(const x of view.querySelectorAll(".item.at"))x.classList.remove("at");if(S.screen==="list")e.classList.add("at");play(l.a-.2,l.b+.3)}},"▶"));e.dataset.a=l.a;e.dataset.b=l.b;return e}
 function textList(){const move=n=>act(async()=>{await getLines({start:Math.max(0,n)});S.scroll.text=0;textList();$("main").scrollTop=0});
- screen("list",S.title,{back:1,undo:1,tabs:1,foot:[[playButton(()=>{const l=S.lines.find(x=>x.id===S.line)||S.lines[0];if(!l)return;const at=P.run===S.run&&now()>=S.lines[0].a&&now()<S.lines.at(-1).b?now():l.a;play(at,0,true)}),btn("−10 s",()=>back(10,(S.lines[0]||{a:0}).a)),speedButton(),btn("‹",()=>move(S.start-60)),btn("›",()=>S.start+60<S.of?move(S.start+60):toast("This is the last page."))]]});
+ screen("list",S.title,{back:1,undo:!S.local,tabs:!S.local,foot:[[playButton(()=>{const l=S.lines.find(x=>x.id===S.line)||S.lines[0];if(!l)return;const at=P.run===S.run&&now()>=S.lines[0].a&&now()<S.lines.at(-1).b?now():l.a;play(at,0,true)}),btn("−10 s",()=>back(10,(S.lines[0]||{a:0}).a)),speedButton(),btn("‹",()=>move(S.start-60)),btn("›",()=>S.start+60<S.of?move(S.start+60):toast("This is the last page."))]]});
  const which=el("select",{id:"which"},S.lists.map(([v,t])=>el("option",{value:v,selected:v===S.which},t)));which.setAttribute("aria-label","Which lines");which.onchange=()=>{S.which=which.value;settle()};
  /* another list, or the search cleared: you stay at the line you were on */
  const settle=()=>act(async()=>{const at=going()?now():S.lineAt;await getLines(at!==undefined&&!S.find?{at:Math.max(0,at)}:{start:0});S.scroll.text=0;S.screen="";list()});
  if(S.which==="missed"||S.which==="ranges"){foot.hidden=true;show(which,S.which==="missed"?missedList():rangeList());return}
  const find=el("input",{type:"search",value:S.find,placeholder:"Find words, or a time like 1:02:30"});find.setAttribute("aria-label","Find");
  find.onchange=()=>{const t=/^\d+(:\d\d){1,2}$/.test(find.value.trim())?find.value.trim().split(":").reduce((s,x)=>s*60+ +x,0):null;S.find=t===null?find.value.trim():"";if(t===null)settle();else act(async()=>{await getLines({at:t});S.line=S.lines[0]?.id||"";S.lineAt=t;textList();$("main").scrollTop=0})};
- show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>lineCard(l,"list"))))}
+ show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>S.local?keptCard(l):lineCard(l,"list"))))}
 function lineCard(l,from,heard){S.line=l.id;S.lineAt=l.a;const text=el("textarea",{id:"words",value:l.text,autocapitalize:"sentences"}),who=el("select",{id:"who"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v,selected:v===l.speaker},t)));
  const home=()=>typeof from==="function"?from():from==="card"?rollCard(S.key,true):list();if(heard!==undefined)text.value=heard;
  const back=async()=>{if(l.fresh)delete l.fresh;if(typeof from==="function"){await from();return}if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});if(!S.lines.some(x=>x.id===l.id)&&!S.find&&S.which==="all")await getLines({at:l.a});list()}};
@@ -437,8 +527,9 @@ function heardCard(h,from){S.heardAt=h.a;const words=el("textarea",{id:"hw",valu
 
 /* the bar at the top */
 let leave=null;
-function goBack(){if($("box").open){$("box").dispatchEvent(new Event("cancel"));$("box").close();return}if(busy)return;const s=S.screen;if(["line","add","newline","pick","range","listen","heard","heardcard"].includes(s)&&leave)leave();
+function goBack(){if($("box").open){$("box").dispatchEvent(new Event("cancel"));$("box").close();return}if(busy)return;const s=S.screen;if(["line","add","newline","pick","range","listen","heard","heardcard","take","kept"].includes(s)&&leave)leave();
  else if(s==="card"){if(S.tab==="table"||S.tab==="rolls"||S.tab==="possible")act(async()=>{if(S.tab==="table")S.table=(await call("table",{run:S.run})).rows;list()});else list()}
+ else if(s==="list"&&S.local)act(sessions);
  else if(s==="list")act(async()=>{audio.pause();await call("leave",{run:undefined});S.run="";await sessions()})}
 $("back").onclick=goBack;
 /* the phone's own back swipe or button does the same, instead of leaving the page */

@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.145.1)
+# CLAUDE.md (current: v2.146)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -48,6 +48,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`app/roll_form.py`) (`_roll_form(fill=)`), never shown.
   The watcher (v2.145, `phone_door`, a process of its own, no Qt, no database): while it is on, Tailscale leads to it (8764) and it hands the connection through to the page (8765), or asks the open program for the page through
   `one_copy`'s pipe (`main_window.phone_called`). It reads only `data/phone_door.json`; whoever changes who may use the page must `_tell` it. Tests must set `data_dir` to a folder of their own.
+  On the phone without the PC (v2.146): `WORKER` keeps the page, IndexedDB the sessions taken along (`do_pack`, `/small`); while `S.local` is set, `call()` is answered by `fromKept` and nothing reaches the PC. `_stamp` must give
+  the same for the editor's lines and the saved ones. Test this part in headless Edge / Chrome: the app's built-in browser has no service workers.
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the
   main window's `processing_tasks` queue starts them one at a time.
 - `transcript_editor.TranscriptEditor` rows are lazy and recycled: always use `_row_text`, `_set_row_text`,

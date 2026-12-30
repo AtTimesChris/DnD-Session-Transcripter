@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.148.1
+# Local SessionKeeper — v2.148.2
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,10 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.148.1 (current)
+## v2.148.2 (current)
 
-- **Nothing looks or works differently.** Eight small functions that nothing in the program used any more are gone; each had been replaced by something newer, or was only called by a test.
-- **Eight tests rewritten.** They looked for words in the program's own text, so they could pass while the feature was broken. They now test what happens, and each was checked by breaking the program on purpose.
+- **Fixed:** pressing Pause just after ■ Stop now could leave a transcription waiting for ever, with the partial transcript not saved. Pause now only tells you that it is stopping.
+- **Tidied:** three old transcription buttons that were hidden and in no menu (Transcribe selected, Pause, Stop) are gone. Whether a transcription is paused is now kept by the transcription itself. Everything you can see works as before.
+- **Tests** for pausing, going on, stopping and closing the program during a transcription: there were none.
 
 ## v2.124
 

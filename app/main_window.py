@@ -497,12 +497,6 @@ class MainWindow(QMainWindow):
             "Add audio or video files to the selected campaign. The files stay where they are; only their location is stored.")
         self.audio_settings_btn = make_btn("Audio settings", self.audio_settings,
             "Whisper model, device and accuracy options, audio levelling, and speaker identification settings.")
-        self.transcribe_btn = make_btn("Transcribe selected", self.transcribe_selected,
-            "Transcribe the selected recording now with Whisper. Each run is saved as a new transcript version; earlier versions are kept.")
-        self.pause_transcription_btn = make_btn("Pause", self.toggle_transcription_pause,
-            "Pause or resume the transcription started with Transcribe selected.", enabled=False)
-        self.stop_transcription_btn = make_btn("Stop", self.stop_transcription,
-            "Stop the running transcription. What was transcribed so far is saved as a partial version.", enabled=False)
         self.recover_checkpoint_btn = make_btn("Recover checkpoint", self.recover_transcription_checkpoint,
             "Save the finished part of a transcription that was interrupted (crash or closed program) as a partial version.")
         self.view_transcript_btn = make_btn("Edit transcript", self.view_selected_transcript,
@@ -577,7 +571,7 @@ class MainWindow(QMainWindow):
         # Buttons that moved to the menus stay as (hidden) objects: their greyed-out state is still worked out the same
         # way and copied to the menu items.
         self._hidden_buttons = QWidget(self); self._hidden_buttons.hide()
-        for b in (self.transcribe_btn, self.pause_transcription_btn, self.stop_transcription_btn, self.recover_checkpoint_btn,
+        for b in (self.recover_checkpoint_btn,
                   self.delete_version_btn, self.diarize_btn, self.import_review_btn, self.last_recheck_btn, self.learn_edits_btn,
                   self.reference_btn, self.scan_vault_btn, self.move_up_btn, self.move_down_btn, self.sort_name_btn, self.delete_recording_btn):
             b.setParent(self._hidden_buttons)
@@ -651,7 +645,7 @@ class MainWindow(QMainWindow):
         self.start_queue_btn.setToolTip("Start working through the processing queue, one task at a time.")
         self.start_queue_btn.clicked.connect(self.start_processing_queue)
         self.pause_queue_btn=QPushButton("Pause")
-        self.pause_queue_btn.setToolTip("Pause the queue after the running task (press again to resume). With no queue running, pauses a Transcribe selected run.")
+        self.pause_queue_btn.setToolTip("Pause the queue after the running task (press again to resume). With the queue stopped, pauses the transcription that is still running.")
         self.pause_queue_btn.clicked.connect(self.pause_processing_queue)
         self.stop_queue_btn=QPushButton("Stop after current")
         self.stop_queue_btn.setToolTip("Stop the queue after the running task finishes. Pending tasks are kept.")
@@ -1455,7 +1449,7 @@ class MainWindow(QMainWindow):
             for button in (self.compare_versions_btn,self.delete_version_btn,self.import_review_btn): button.setEnabled(versions>1)
             # v2.46: every button that works on the selected recording is greyed out until one is selected (and, for the
             # ones that need a transcript, until it has one)
-            for button in (self.transcribe_btn,self.delete_recording_btn,self.move_up_btn,self.move_down_btn): button.setEnabled(selected)
+            for button in (self.delete_recording_btn,self.move_up_btn,self.move_down_btn): button.setEnabled(selected)
             for button in (self.view_transcript_btn,self.diarize_btn,self.last_recheck_btn): button.setEnabled(versions>=1)
             self.view_transcript_btn.setToolTip(("Open the transcript version the ◀ ▶ arrows show for the selected recording in the "
                                                  "editor. Hold Shift while clicking to choose from a list.") if versions else
@@ -1571,7 +1565,7 @@ class MainWindow(QMainWindow):
 
     def pause_processing_queue(self):
         if not self._queue_running:
-            if self.transcription_worker is not None:  # a transcription started with "Transcribe selected"
+            if self.transcription_worker is not None:  # the queue was stopped, its transcription still runs
                 self.toggle_transcription_pause(); return
             self._notify("Nothing is running to pause."); return
         self._queue_paused=not self._queue_paused
@@ -1978,9 +1972,6 @@ class MainWindow(QMainWindow):
         self._last_logged_progress = -5
         self.progress_bar.setValue(0)
         self.progress_label.setText("Preparing transcription…")
-        self.pause_transcription_btn.setEnabled(True)
-        self.pause_transcription_btn.setText("Pause")
-        self.stop_transcription_btn.setEnabled(True)
         self._run_starting()
         resume, sign = self._cut_off_run(rid, model_size, device, compute, context, hotwords, cfg)
         self.transcription_thread = QThread(self)
@@ -2013,14 +2004,14 @@ class MainWindow(QMainWindow):
         worker = self.transcription_worker
         if worker is None:
             return
-        if self.pause_transcription_btn.text() == "Pause":
+        if worker.stopping:
+            self._notify("The transcription is stopping: what is done so far is being saved."); return
+        if not worker.paused:
             worker.pause()
-            self.pause_transcription_btn.setText("Resume")
             self.progress_label.setText("Paused · waiting at the current segment boundary")
             self.statusBar().showMessage("Transcription paused")
         else:
             worker.resume()
-            self.pause_transcription_btn.setText("Pause")
             self.statusBar().showMessage("Transcription resumed")
 
     def _carry_reviewed(self, rid, run_id, new_segments):
@@ -2058,8 +2049,6 @@ class MainWindow(QMainWindow):
         )
         if answer == QMessageBox.Yes:
             self.transcription_worker.stop()
-            self.stop_transcription_btn.setEnabled(False)
-            self.pause_transcription_btn.setEnabled(False)
             self.progress_label.setText("Stopping · saving completed segments…")
             self.statusBar().showMessage("Stopping transcription and saving partial result…")
 
@@ -2128,9 +2117,6 @@ class MainWindow(QMainWindow):
         self.transcription_worker = None
         if getattr(self, "_close_after_stop", False):
             QTimer.singleShot(300, self.close)
-        self.pause_transcription_btn.setEnabled(False)
-        self.pause_transcription_btn.setText("Pause")
-        self.stop_transcription_btn.setEnabled(False)
         self.refresh_jobs()
         self.refresh_recordings()
         self.refresh_gpu_memory()
@@ -3767,7 +3753,6 @@ class MainWindow(QMainWindow):
                 self._queue_running = False
                 self.transcription_worker.stop()
                 self.progress_label.setText("Stopping · saving completed segments, then closing…")
-                self.stop_transcription_btn.setEnabled(False); self.pause_transcription_btn.setEnabled(False)
             event.ignore()
             return
         if self.diarization_worker is not None:   # v2.50.1: offer to stop it and close

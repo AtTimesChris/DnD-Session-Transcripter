@@ -114,8 +114,17 @@ class TranscriptionWorker(QObject):
             self.checkpoint_skips = getattr(self, "checkpoint_skips", 0) + 1
             self.checkpoint_error = f"{type(exc).__name__}: {exc}"
 
+    @property
+    def paused(self):
+        return not self._pause_event.is_set()
+
+    @property
+    def stopping(self):
+        return self._stop_event.is_set()
+
     def pause(self):
-        self._pause_event.clear()
+        if not self.stopping:   # v2.148.2: paused after a stop, it waited for ever and saved nothing
+            self._pause_event.clear()
 
     def resume(self):
         self._pause_event.set()

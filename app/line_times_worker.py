@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, Signal
 from . import line_times as lt
 from .local_model import goes_first
 from .range_transcribe import SAMPLE_RATE, read_clip
-from .runtime import register_nvidia_dll_dirs
+from .runtime import need_cuda, register_nvidia_dll_dirs
 
 
 def place(model, tokenizer, samples, offset, lines):
@@ -53,10 +53,7 @@ class LineTimesWorker(QObject):
     def _load(self):
         register_nvidia_dll_dirs()
         if self.device == "cuda":   # as in range_transcribe: asking also loads them
-            from .runtime import cuda_runtime_status
-            missing = [name for name, ok in cuda_runtime_status().items() if not ok]
-            if missing:
-                raise RuntimeError("Missing or unloadable CUDA libraries: " + ", ".join(missing) + ". Run INSTALL.bat, or choose CPU in Audio settings.")
+            need_cuda()
         from faster_whisper import WhisperModel
         from faster_whisper.tokenizer import Tokenizer
 

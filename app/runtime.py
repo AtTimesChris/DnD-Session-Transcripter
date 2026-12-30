@@ -48,3 +48,15 @@ def cuda_runtime_status():
         except Exception:
             found[name] = False
     return found
+
+
+def missing_cuda():
+    """The CUDA files Whisper needs on the graphics card that cannot be loaded; asking loads them."""
+    return [name for name, ok in cuda_runtime_status().items() if not ok]
+
+
+def need_cuda():
+    """Before Whisper starts on the graphics card."""
+    missing = missing_cuda()
+    if missing:
+        raise RuntimeError("Missing or unloadable CUDA libraries: " + ", ".join(missing) + ". Run INSTALL.bat, or choose CPU in Audio settings.")

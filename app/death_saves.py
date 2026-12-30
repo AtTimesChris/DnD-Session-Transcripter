@@ -12,14 +12,11 @@ a false death. Hits that do not fit with what came after (a save or healing afte
 Nothing is changed: this only reads the rows the roll finder saves."""
 
 from .stats_more import SKIP
+from .whose import by, whose
 
 HIT_WHILE_DOWN = 2   # failed death saves for damage taken while down
 _AFTERWARDS = 1800.0  # a save or healing this soon after a death made by hits: they had not died, the hits are left out
 _SAME_HIT = 30.0     # the hit that felled them, or one said again: the same number within this many seconds
-
-
-def _person(r):
-    return (r.get("target") if r.get("kind") == "taken" else (r.get("character") or r.get("player"))) or ""
 
 
 def death_saves(rows):
@@ -63,7 +60,7 @@ def death_saves(rows):
         if kind in SKIP and not (r.get("effect") in ("down", "died") and str(kind).endswith("_repeat")):   # v2.150: a fall set on a number said again is one
             continue
         session, t = r.get("session", ""), float(r.get("start") or 0)
-        who = _person(r)
+        who = whose(r)
         effect = r.get("effect") or ""
         if effect == "down" and who:
             f = open_fall.get((session, who.casefold()))
@@ -97,7 +94,7 @@ def death_saves(rows):
                 not_dead((session, str(r["vs"]).casefold()), t)
             f = open_fall.get((session, str(r["vs"]).casefold()))
             if f is not None and r.get("total") is not None:
-                end(f, "healed", t, by=r.get("character") or r.get("player") or "")
+                end(f, "healed", t, by=by(r))
             continue
         if kind != "roll" or r.get("check_kind") != "death" or not who or r.get("role") == "DM":
             continue

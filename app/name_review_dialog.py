@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTable
 from .corrections_dialog import ShiftCheckTable
 from .name_review import find_suggestions, context_snippet, DEFAULT_THRESHOLD
 from .clock import clock as _clock
+from .window_state import EnterStays
 
 COLUMNS = ["Use", "Listen", "Time", "Speaker", "Heard", "Change to", "Why", "Context"]
 C_USE, C_PLAY, C_TIME, C_SPEAKER, C_HEARD, C_CHANGE, C_WHY, C_CONTEXT = range(len(COLUMNS))
@@ -29,7 +30,7 @@ def _why(s):
     return (f"Split name ({s['score']:.0%} close)" if s["kind"] == "split" else f"Near miss ({s['score']:.0%} close)")
 
 
-class NameReviewDialog(QDialog):
+class NameReviewDialog(EnterStays, QDialog):
     """segments: editor rows (dicts). index/lower_vocab: from name_review. speaker_label: sid -> text.
     play(edit_id): plays that segment in the editor. record(heard, intended, accept): stores a decision.
     skip(pairs): stores (heard, intended) pairs skipped for this transcript only (v2.30.2).
@@ -152,12 +153,6 @@ class NameReviewDialog(QDialog):
         layout.addWidget(buttons)
         self._scan()
         from .window_state import finish; finish(self, layout=283)
-
-    def keyPressEvent(self, event):
-        """v2.46: Enter in the filter box does not press Apply."""
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            event.accept(); return
-        super().keyPressEvent(event)
 
     # ---- building the table ----
     def _scan(self, fresh=False):

@@ -7,7 +7,7 @@ def test_a_queued_recheck_shows_its_counts(monkeypatch):
     from app.main_window import MainWindow
     window = MagicMock()
     window._queue_active_task_id = "task"
-    window.db.conn.execute.return_value.fetchone.return_value = {"speaker_map_json": "{}", "metadata_json": "{}",
+    window.db.run.return_value = {"speaker_map_json": "{}", "metadata_json": "{}",
                                                                 "recording_id": "r"}
     window.db.get_recording.return_value = {"filename": "Session.m4a", "campaign_id": "c"}
     result = {"segments": [{"text": "hi", "speaker_id": "A"}], "speaker_ids": ["A"],

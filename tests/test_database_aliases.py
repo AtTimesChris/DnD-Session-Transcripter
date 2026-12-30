@@ -35,7 +35,7 @@ def test_example_config_matches_defaults():
     assert example["use_campaign_context"] is False
 
 
-def test_partial_transcript_keeps_partial_job_status(tmp_path):
+def test_partial_transcript_says_so(tmp_path):
     audio=tmp_path/"sample.wav"
     audio.write_bytes(b"RIFF")
     db=Database(str(tmp_path/"partial.sqlite"))
@@ -45,20 +45,5 @@ def test_partial_transcript_keeps_partial_job_status(tmp_path):
     db.save_transcript(recording_id,"en","large-v3","partial","[]","cuda","float16",
         json.dumps({"completion_status":"PARTIAL_INTERRUPTED","stopped_early":True,
                     "audio_duration_seconds":100,"transcribed_until_seconds":30}))
-    assert db.all_jobs()[0]["stage"]=="Partial"
     assert db.get_recording(recording_id)["status"]=="Partially transcribed"
-    db.close()
-
-
-def test_clear_processing_jobs_preserves_running(tmp_path):
-    audio=tmp_path/"sample.wav"; audio.write_bytes(b"RIFF")
-    db=Database(str(tmp_path/"queue.sqlite"))
-    campaign_id=db.create_campaign("Queue Test", "D&D", "")
-    ok, recording_id=db.add_recording(campaign_id, str(audio))
-    assert ok
-    job=db.conn.execute("SELECT id FROM processing_jobs WHERE recording_id=?", (recording_id,)).fetchone()[0]
-    db.set_job_stage(job, "Completed")
-    removed=db.clear_processing_jobs(("Completed", "Partial", "Failed", "Queued"))
-    assert removed == 1
-    assert db.all_jobs() == []
     db.close()

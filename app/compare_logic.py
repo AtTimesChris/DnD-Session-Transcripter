@@ -10,13 +10,9 @@ import json
 import re
 from datetime import datetime
 from .clock import long_clock as _hms
+from .words import plain
 
 _TOKEN = re.compile(r"\S+")
-_STRIP = re.compile(r"[^\w']+", re.UNICODE)
-
-
-def _norm(word):
-    return _STRIP.sub("", word.casefold().replace("’", "'"))
 
 
 def load_segments(run):
@@ -52,8 +48,8 @@ def align_slots(seg_lists, max_span=40.0):
 
 def _diff_flags(words, other_words):
     """True for each word in `words` that is not matched in `other_words` (case and punctuation ignored)."""
-    a = [_norm(w) for w in words]
-    b = [_norm(w) for w in other_words]
+    a = [plain(w) for w in words]
+    b = [plain(w) for w in other_words]
     flags = [True] * len(words)
     for block in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
         for k in range(block.a, block.a + block.size):
@@ -220,7 +216,7 @@ def split_context_indexes(flagged, count):
 
 
 def _words(text):
-    return [w for w in (_norm(t) for t in _TOKEN.findall(str(text))) if w]
+    return [w for w in (plain(t) for t in _TOKEN.findall(str(text))) if w]
 
 
 def edit_report(run, max_items=40):

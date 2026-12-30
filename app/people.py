@@ -18,6 +18,13 @@ def _parts(text):
     return out
 
 
+def plays(entry, characters):
+    """The character of a speaker, "" when none is known. entry: the speaker in the transcript; characters: {player: character} of that session
+    (Database.player_characters). Player Assignment goes first (v2.137: the one place for it), then what the transcript says."""
+    player = str(entry.get("player") or "").strip().casefold()
+    return next((c for p, c in (characters or {}).items() if c and player and str(p).casefold() == player), "") or str(entry.get("character") or "").strip()
+
+
 def load(db, campaign_id):
     """[{"player", "role", "nicknames", "character", "other_characters", "also", "hidden", "kept", "voices", "seconds", "sessions"}],
     the DM first, then by how many sessions they are in. kept: saved in the People window."""

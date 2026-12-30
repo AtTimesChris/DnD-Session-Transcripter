@@ -9,8 +9,18 @@ Stored in data\\window_state.ini (not config.json). Delete that file to go back 
 A saved place that is no longer on any screen (a monitor was unplugged) is ignored by Qt, so a window never opens
 off screen. Without configure() (tests, scripts) remember() does nothing.
 """
-from PySide6.QtCore import QObject, QEvent, QSettings
+from PySide6.QtCore import QObject, QEvent, QSettings, Qt
 from PySide6.QtWidgets import QSplitter
+
+
+class EnterStays:
+    """For a window: `class Mine(EnterStays, QDialog)`. Enter in a box (Find, a filter, a time) never closes it (v2.46): Qt passes an Enter the
+    box does not use on to the window, which pressed its default button."""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.accept(); return
+        super().keyPressEvent(event)
 
 _settings = None
 

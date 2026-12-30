@@ -21,8 +21,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .ddb_import import USER_AGENT
+
 TOKEN_URL = "https://auth-service.dndbeyond.com/v1/cobalt-token"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
 _ENTROPY = b"LocalSessionKeeper/ddb-session/v1"
 
 

@@ -24,6 +24,7 @@ import re
 import uuid
 
 from .alignment import TurnIndex
+from .speaker_recheck import _meaningful
 
 DEFAULTS = {"min_cover": 0.50, "min_clean": 0.80, "lock_cover": 0.80}
 
@@ -122,11 +123,6 @@ def overlapping_repeats(segments, min_overlap_s=0.5, min_shared=2):
 
 def _locked(seg):
     return bool(seg.get("speaker_confirmed") and seg.get("speaker_id"))
-
-
-def _meaningful(entry):
-    return isinstance(entry, dict) and bool((entry.get("role") or "Unknown") != "Unknown"
-                                            or entry.get("player") or entry.get("character"))
 
 
 def _real_ids(mapping):

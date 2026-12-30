@@ -10,6 +10,8 @@ of one person both stay (their own and their raven's: Witchlight 7) unless you g
 """
 import re
 
+from .whose import by
+
 APART = 180.0   # this long after the last number or call, the next one is another fight's
 _CALL = re.compile(r"\broll\w*\b[^.?!]{0,30}\binitiative|\binitiative\b[^.?!]{0,20}\b(?:rolls?|check|please|everyone|everybody|guys|time)\b|^\W*initiative\W*$"
                    r"|\b(?:what|give|got|get|need|have|was|is)\b[^.?!]{0,25}\b(?:your|you|an?|everyone'?s|their)\b[^.?!]{0,12}\binitiatives?\b", re.I)
@@ -53,7 +55,7 @@ def groups(rows, apart=APART):
 
 
 def _who(x):
-    return str(x.get("character") or x.get("player") or x.get("npc") or "").strip().casefold()
+    return str(by(x) or x.get("npc") or "").strip().casefold()
 
 
 def number(x):
@@ -108,7 +110,7 @@ def settle(rows, yours=lambda x: False, is_dm=lambda x: False):
 
 
 def name_of(x):
-    return x.get("character") or x.get("player") or x.get("npc") or "?"
+    return by(x) or x.get("npc") or "?"
 
 
 def in_order(rows, dex=lambda name: None, called=lambda name: None):

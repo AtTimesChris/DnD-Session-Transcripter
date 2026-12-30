@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from .media import normalise_audio
-from .runtime import register_nvidia_dll_dirs
+from .runtime import need_cuda, register_nvidia_dll_dirs
 from .transcription import choose_window_prompt
 from .local_model import goes_first
 
@@ -227,11 +227,7 @@ class RangeTranscriptionWorker(QObject):
             register_nvidia_dll_dirs()
             if self.device == "cuda":
                 # Load the CUDA libraries the same way a full transcription does (cublas/cudnn).
-                from .runtime import cuda_runtime_status
-                missing = [name for name, ok in cuda_runtime_status().items() if not ok]
-                if missing:
-                    raise RuntimeError("Missing or unloadable CUDA libraries: " + ", ".join(missing)
-                                       + ". Run INSTALL.bat, or choose CPU in Audio settings.")
+                need_cuda()
             from faster_whisper import WhisperModel
             import inspect
             wav = str(Path(self.output_root) / "processed_audio" / f"{self.recording_id}.wav")

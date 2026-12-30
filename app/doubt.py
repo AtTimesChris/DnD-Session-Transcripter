@@ -6,12 +6,10 @@ A line whose text was edited after transcription has lost its word list, so it s
 import math
 import re
 
+from .words import plain
+
 DOUBT_WORD = 0.40   # measured on Sessions 6 and 8: about 1 word in 15 is under this
 DOUBT_LINE = 0.60   # ... and about 1 line in 10 averages under this
-
-
-def _norm(w):
-    return re.sub(r"[^\w']", "", str(w or "")).casefold()
 
 
 def doubtful_words(seg, threshold=DOUBT_WORD):
@@ -21,12 +19,12 @@ def doubtful_words(seg, threshold=DOUBT_WORD):
     out, pos = [], 0
     for w in seg.get("words") or []:
         word = str(w.get("word") or "").strip()
-        key = _norm(word)
+        key = plain(word)
         if not key:
             continue
         m = None
-        for cand in re.finditer(r"[\w']+", text[pos:]):
-            if _norm(cand.group(0)) == key:
+        for cand in re.finditer(r"[\w'\u2019]+", text[pos:]):
+            if plain(cand.group(0)) == key:
                 m = cand
                 break
             if cand.start() > 40:   # not found close by: the text was changed here
@@ -43,7 +41,7 @@ def doubtful_words(seg, threshold=DOUBT_WORD):
 
 def line_doubt(seg):
     """The average word probability of a line, or None when it has no word list (edited, or older transcripts)."""
-    ps = [float(w["probability"]) for w in seg.get("words") or [] if w.get("probability") is not None and _norm(w.get("word"))]
+    ps = [float(w["probability"]) for w in seg.get("words") or [] if w.get("probability") is not None and plain(w.get("word"))]
     return sum(ps) / len(ps) if ps else None
 
 
@@ -57,7 +55,7 @@ FIRST_SHARE, NEXT_SHARE = 0.30, 0.50
 
 def chance_wrong(seg):
     """0 to 1, or None when the line has no word list (edited, or an older transcript)."""
-    ps = [float(w["probability"]) for w in seg.get("words") or [] if w.get("probability") is not None and _norm(w.get("word"))]
+    ps = [float(w["probability"]) for w in seg.get("words") or [] if w.get("probability") is not None and plain(w.get("word"))]
     if not ps:
         return None
     length = max(0.0, float(seg.get("end") or 0) - float(seg.get("start") or 0))

@@ -17,13 +17,14 @@ from .range_dialogs import _RowPlayback
 from .column_order import arrange
 from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, DM_CHOICES, check_from_label, stat_rows,
-                          critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
+                          critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
                           intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later,
                           against_each_adv)
 from . import fight_cast, initiative, turn_order, roll_hints   # v2.84 (initiative: v2.128)
 from .choice_steps import ChoiceSteps, certain_new_place, leave_answered, news   # v2.84
 from .roll_walk import in_order, listed_name, next_span, span   # v2.121
+from .whose import whose
 from .theme import tone   # v2.46.1: shared colours
 from .roll_eval import answers_from_checked   # v2.54: rows ticked ✓ Checked saved as answers
 
@@ -728,14 +729,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
     def _one_suggestion_per_roll(rows, window=30.0):
         """v2.53: the same Result suggested on an attack and on its damage (or a damage total said twice) is one kill or
         one fall: only the last of those rows keeps the suggestion, and none does once you set a Result there."""
-        def person(y):
-            return y.get("target") if y["type"] == "taken" else (y.get("character") or y.get("player") or "")
         for i, y in enumerate(rows):
             if not y.get("effect_suggest"):
                 continue
-            near = [z for z in rows[i + 1:] if z.get("side") == y.get("side") and person(z) == person(y)
+            near = [z for z in rows[i + 1:] if z.get("side") == y.get("side") and whose(z) == whose(y)
                     and float(z["start"]) - float(y["start"]) <= window]
-            before = [z for z in rows[:i] if z.get("side") == y.get("side") and person(z) == person(y)
+            before = [z for z in rows[:i] if z.get("side") == y.get("side") and whose(z) == whose(y)
                       and float(y["start"]) - float(z["start"]) <= window and z.get("effect")]
             if before or any(z.get("effect") or z.get("effect_suggest") == y["effect_suggest"] for z in near):
                 y["effect_suggest"] = ""
@@ -2642,8 +2641,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             return
         # Who: a list, so a wrong guess (or a line given to the wrong speaker) can be fixed
         who = QComboBox(); who.setEditable(True)
-        current = x["target"] if x["type"] == "taken" else (x["character"] or x["player"])
-        who.addItem(current or "")
+        current = whose(x)
+        who.addItem(current)
         for p in people:
             if p != current:
                 who.addItem(p)
@@ -2771,7 +2770,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             text = listed_name(box.currentText(), self._fill_people)
         except RuntimeError:   # the row was made again meanwhile
             return
-        if x is not None and text != (x["target"] if x["type"] == "taken" else x["character"] or x["player"] or ""):
+        if x is not None and text != whose(x):
             self._set_who(key, text)
 
     def _line_widgets(self, i, x):

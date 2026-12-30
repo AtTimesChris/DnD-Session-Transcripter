@@ -6,6 +6,8 @@ A step is the difference between your choices before and after: {(row key, field
 the earlier value (which may be an earlier choice of yours, not only the finder's own guess), and only where the choice
 is still what the step made it, so a later change is never lost."""
 
+from .whose import whose
+
 
 class ChoiceSteps:
     def __init__(self):
@@ -69,8 +71,6 @@ def news(before, after):
     def number(r):
         return next((r[k] for k in ("damage", "amount", "total") if r.get(k) is not None), None)
 
-    def who(r):
-        return (r.get("target") if r.get("kind") == "taken" else r.get("character") or r.get("player")) or ""
     changed = {}
     for k, r in now.items():
         if k not in old:
@@ -78,8 +78,8 @@ def news(before, after):
         o, was = old[k], []
         if number(o) != number(r):
             was.append(f"number {number(o) if number(o) is not None else 'none'}")
-        if who(o) != who(r):
-            was.append(f"Who {who(o) or 'not set'}")
+        if whose(o) != whose(r):
+            was.append(f"Who {whose(o) or 'not set'}")
         if (o.get("check") or "") != (r.get("check") or ""):
             was.append(f"Asked for {o.get('check') or 'not known'}")
         if (o.get("outcome") or "") != (r.get("outcome") or ""):

@@ -10,7 +10,7 @@ Every clue here is a suggestion with its reason, shown grey or as a note; nothin
 import difflib
 import re
 
-from .roll_finder import named, number, read_results
+from .roll_finder import _parse_dice, dm_says, number
 
 WINDOW = 40.0   # seconds before the first number in which a target is looked for
 # weapon cantrips: an attack with the weapon, plus extra dice from level 5 (2014 and 2024 rules agree on these)
@@ -68,15 +68,6 @@ def target_from_context(segments, before, names, roller_sids=(), dm=(), window=W
     return best
 
 
-def _dice_text(dice):
-    return " + ".join(f"{c}d{s}" for c, s in dice)
-
-
-def _parse(d):
-    m = re.fullmatch(r"\s*(\d+)d(\d+)\s*", str(d or ""))
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
 def weapon_cantrip(text):
     """The weapon cantrip named in text (Booming Blade, Green-Flame Blade), or ''."""
     low = (text or "").casefold()
@@ -104,10 +95,10 @@ def explain_damage(results, info=None, context=""):
     for c, s in dice:
         what = ""
         for x in info.get("extra") or []:
-            if _parse(x.get("dice")) == (c, s):
+            if _parse_dice(x.get("dice")) == (c, s):
                 what = x["name"]
         if not what:   # several weapons with this die: all of them
-            fit = [w["name"] for w in info.get("damage") or [] if _parse(w.get("dice")) == (c, s)]
+            fit = [w["name"] for w in info.get("damage") or [] if _parse_dice(w.get("dice")) == (c, s)]
             chosen = [n for n in fit if n in set(info.get("used_weapons") or ())]
             fit = chosen or fit   # v2.65: the weapon used, when known, not every weapon with this die
             what = " / ".join(fit[:3])
@@ -117,7 +108,7 @@ def explain_damage(results, info=None, context=""):
         if not what and weapon_cantrip(context) and s == 8:
             what = weapon_cantrip(context) + "?"
         if not what:   # a feature with this die but another count (Sneak Attack 3d6, the sheet says 2d6: a level up?)
-            near = [x for x in info.get("extra") or [] if (_parse(x.get("dice")) or (0, 0))[1] == s]
+            near = [x for x in info.get("extra") or [] if (_parse_dice(x.get("dice")) or (0, 0))[1] == s]
             if near:
                 what = f"{near[0]['name']}? (sheet {near[0]['dice']})"
         sources.append(f"{c}d{s}" + (f" {what}" if what else " ?"))
@@ -167,33 +158,9 @@ def attack_result_lines(segments, dm, after, window=20.0, upto=3, gap=3.0):
     says it hit, missed or dropped / killed something, else the first DM line of 3 words or more that is not a question
     or a number, with the DM's next lines while they keep talking. -> (word, [lines]); word: 'down', 'hit', 'miss'
     or ''."""
-    dm = set(dm or ())
-    if not dm:
-        return "", []
-    cands = [s for s in sorted(segments, key=lambda s: float(s["start"])) if s.get("speaker_id", "") in dm
-             and after < float(s["start"]) <= after + window]
-    first, word = None, ""
-    for s in cands:
-        text = str(s.get("text") or "").strip()
-        if text.endswith("?"):
-            continue
-        for w, rx in (("down", _KILL), ("miss", _MISS), ("hit", _HIT)):
-            if rx.search(text):
-                first, word = s, w
-                break
-        if first is not None:
-            break
-    if first is None:
-        first = next((s for s in cands if len(str(s.get("text") or "").split()) >= 3
-                      and not str(s.get("text") or "").strip().endswith("?") and not read_results(str(s.get("text") or ""))), None)
-    if first is None:
-        return "", []
-    out = [first]
-    for s in cands[cands.index(first) + 1:]:
-        if len(out) >= upto or float(s["start"]) - float(out[-1]["end"]) > gap:
-            break
-        out.append(s)
-    return word, out
+    word, out = dm_says(segments, dm, after, lambda text: next((w for w, rx in (("down", _KILL), ("miss", _MISS), ("hit", _HIT)) if rx.search(text)), None),
+                        3, window, upto, gap)
+    return word or "", out
 
 
 # ---- v2.62: whose turn it is (evidence for Who) ----------------------------------------------------------------------

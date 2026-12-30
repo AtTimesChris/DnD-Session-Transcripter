@@ -1,7 +1,8 @@
 """v2.124: every roll of a session in one table, with what counts and what does not, and which may be the same roll twice. Qt-free.
 
 rows: the roll finder's log rows (RollFinderDialog.log_rows). Whether a row counts is contributions(), as in the stats: nothing is decided here."""
-from .roll_finder import contributions, damage_total  # noqa: F401  (damage_total: for callers)
+from .roll_finder import contributions
+from .whose import whose
 
 OVERLAP = 3.0         # the same number by anybody this close together: read out by one, repeated by another
 SAME_WITHIN = 120.0   # seconds between two rows with the same person and number that may be one roll
@@ -11,9 +12,7 @@ QUIET = {"no_number", "no_roll", "damage_rolls_no_total"}   # columns that only 
 
 
 def who_of(r):
-    if r.get("kind") == "taken":
-        return r.get("target") or ""
-    return "DM" if r.get("role") == "DM" else r.get("character") or r.get("player") or ""
+    return "DM" if r.get("role") == "DM" and r.get("kind") != "taken" else whose(r)
 
 
 def number_of(r):

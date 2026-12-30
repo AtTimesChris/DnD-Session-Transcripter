@@ -18,6 +18,7 @@ from .phone_server import Refused
 from .phone_sound import Sound
 from .phone_waiting import Waiting
 from .roll_walk import in_order, span
+from .whose import whose
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
@@ -105,7 +106,7 @@ class PhoneDesk(Waiting, Sound, QObject):
         w = self.w
         ed = next((e for e in w._open_editors if e.run["id"] == run), None)
         if ed is None:
-            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (str(run),)).fetchone()
+            row = self.db.run(str(run))
             if row is None:
                 raise Refused("That version is no longer there.", 404)
             if w._diarizing_run_id == run:
@@ -220,7 +221,7 @@ class PhoneDesk(Waiting, Sound, QObject):
         """have: the versions the phone keeps a copy of; each gets the stamp of its lines now."""
         from .session_list import ROLL_PROGRESS_KEY, read_json, shown_title
         runs = {}
-        for r in self.db.conn.execute("SELECT id, recording_id, created_at, segment_count, reviewed_count FROM transcript_runs ORDER BY created_at DESC, rowid DESC"):
+        for r in self.db.all_runs():
             runs.setdefault(r["recording_id"], []).append(r)
         open_now = {e.run["id"] for e in self.w._open_editors}
         out = []
@@ -245,7 +246,7 @@ class PhoneDesk(Waiting, Sound, QObject):
         if ed is not None:
             rows = ed._rows_shared()
         else:
-            row = self.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run,)).fetchone()
+            row = self.db.run(run, "segments_json")
             rows = json.loads(row["segments_json"] or "[]")
         return stamp_of(((s.get("start") or 0, s.get("end") or 0, s.get("speaker_id"), s.get("text"), s.get("speaker_confirmed")) for s in rows), self.db.roll_overrides(run).items())
 
@@ -293,7 +294,7 @@ class PhoneDesk(Waiting, Sound, QObject):
         if main["type"] in ("roll", "taken"):   # what can be set, on the roll the row stands for
             m, roll = main, main["type"] == "roll"
             kind = (out if m is x else {"title": "Damage taken" if roll and m["dm_attack"] and m["kind"] == "damage" else check_label(m["check"]) if roll else ""})["title"]
-            can = {"who": (m["target"] if not roll else m["character"] or m["player"]) or ""}
+            can = {"who": whose(m)}
             if roll:
                 can["kind"] = kind
                 if self._outcomes(m):

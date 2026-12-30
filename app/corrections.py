@@ -5,6 +5,8 @@ tests/test_v269_corrections.py.
 
 Nothing is changed: it reads the rows the roll finder shows and the choices saved for them."""
 
+from .whose import by
+
 GROUPS = [
     ("missed", "Rolls the finder missed (you added them)",
      "A rule that finds these would save the most work: look at what was said on and before each line."),
@@ -32,10 +34,6 @@ def _said(row):
     return " ".join(str(r.get("said") or row.get("text") or "").split())
 
 
-def _who(row):
-    return row.get("character") or row.get("player") or ""
-
-
 def corrections(rows, overrides, added=None, label=lambda check: str(check)):
     """rows: the roll finder's rows (type roll; each with key, start, check, outcome, auto, adv, adv_auto, event).
     overrides: {(row_key, field): value} as saved. added: {"added|n": the saved roll} for rolls added by hand.
@@ -48,7 +46,7 @@ def corrections(rows, overrides, added=None, label=lambda check: str(check)):
         if x.get("type") != "roll":
             continue
         key = x.get("key")
-        base = {"t": float(x.get("start") or 0), "who": _who(x), "what": label(x.get("check")), "said": _said(x),
+        base = {"t": float(x.get("start") or 0), "who": by(x), "what": label(x.get("check")), "said": _said(x),
                 "edit_id": x.get("edit_id"), "was": "", "now": "", "note": ""}
         added_key = (x.get("event") or {}).get("added_key")
         if added_key:

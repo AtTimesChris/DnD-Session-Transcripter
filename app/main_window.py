@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QMessageBox, QLineEdit, QGroupBox, QStatusBar,
     QHeaderView, QAbstractItemView, QDialog, QDialogButtonBox, QToolButton, QWidget, QInputDialog, QProgressBar, QGridLayout
 )
+from .clock import length
 from .config import APP_VERSION
 from .dialogs import CampaignDialog
 from .obsidian import export_campaign_stub, export_session_transcripts
@@ -844,7 +845,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Delete campaign", "A transcript of this campaign is open: close its editor, roll finder or other window first."); return
         # v2.149: it took every transcript along, Reviewed lines too, after one Yes that did not say so, and without a copy
         has = self.db.campaign_contents(cid)
-        path = Path(self.db.conn.execute("PRAGMA database_list").fetchone()[2])
+        path = self.db.path.resolve()
         folder = Path(self.config.get("backups_dir", "backups")) / "deleted_campaigns"
         from .cleanup import size_text
         text = (f"Delete the campaign “{campaign['name']}”?\n\n"
@@ -1472,11 +1473,8 @@ class MainWindow(QMainWindow):
         self._queue_user_open = opening
         self._set_queue_folded(not opening)
 
-    def _queue_has_work(self, tasks=None, jobs=None):
-        tasks = self.db.queued_processing_tasks(True) if tasks is None else tasks
-        jobs = self.db.all_jobs() if jobs is None else jobs
-        return (any(t["stage"] in ("Queued", "Running") for t in tasks) or any(j["stage"] == "Running" for j in jobs)
-                or self._audio_worker_running())
+    def _queue_has_work(self, tasks):
+        return any(t["stage"] in ("Queued", "Running") for t in tasks) or self._audio_worker_running()
 
     def _update_queue_selection_controls(self):
         # Reordering is available directly on each queued task row.
@@ -1500,29 +1498,10 @@ class MainWindow(QMainWindow):
         self._update_session_panel()   # v2.66
 
     def refresh_jobs(self):
-        jobs = self.db.all_jobs()
-        counts = {}
-        for job in jobs:
-            counts[job["stage"]] = counts.get(job["stage"], 0) + 1
-        self.queue_summary.setText(
-            f"Processing queue: {counts.get('Queued',0)} queued · "
-            f"{counts.get('Running',0)} running · {counts.get('Failed',0)} failed"
-        )
-        self.jobs_table.setRowCount(0)
-        for job in jobs:
-            r = self.jobs_table.rowCount()
-            self.jobs_table.insertRow(r)
-            for c, value in enumerate([
-                job["campaign_name"], job["filename"],
-                (f"{job['stage']} · {job['progress']:.0f}%" if job['stage'] == 'Running' else job["stage"]),
-                job["last_error"] or ""
-            ]):
-                self.jobs_table.setItem(r, c, QTableWidgetItem(str(value)))
         tasks=self.db.queued_processing_tasks(True)
-        pending=sum(1 for task in tasks if task["stage"]=="Queued")
-        running=sum(1 for task in tasks if task["stage"]=="Running")
-        if hasattr(self,"queue_summary"):
-            self.queue_summary.setText(self.queue_summary.text()+f" · Tasks: {pending} queued / {running} running")
+        count=lambda stage: sum(1 for task in tasks if task["stage"]==stage)
+        self.queue_summary.setText(f"Processing queue: {count('Queued')} queued · {count('Running')} running · {count('Failed')} failed")
+        self.jobs_table.setRowCount(0)
         for task in tasks:
             r=self.jobs_table.rowCount(); self.jobs_table.insertRow(r)
             label={"transcribe":"Whisper transcription","diarize":"Speaker identification"}.get(task["task_type"],task["task_type"])
@@ -1550,7 +1529,7 @@ class MainWindow(QMainWindow):
         self._autofit_columns(self.jobs_table, "jobs")
         self._update_queue_selection_controls()
         # v2.66: open when a task starts; fold again when nothing is queued or running (unless you opened it yourself)
-        if self._queue_has_work(tasks, jobs):
+        if self._queue_has_work(tasks):
             self._queue_user_open = False
             self._set_queue_folded(False)
         elif not getattr(self, "_queue_user_open", False):
@@ -1791,18 +1770,15 @@ class MainWindow(QMainWindow):
     def clear_completed_jobs(self):
         answer = QMessageBox.question(self, "Clear completed jobs", "Remove completed and partial jobs from the persistent queue? Recordings and transcripts will not be deleted.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes: return
-        removed = self.db.clear_processing_jobs(stages=("Completed", "Partial"))
-        task_removed=self.db.clear_processing_task_history()
-        self.logger.info("Cleared %s completed/partial processing jobs and %s task-history rows", removed, task_removed)
+        self.logger.info("Cleared %s finished queue rows", self.db.clear_processing_task_history())
         self.refresh_jobs(); self.refresh_recordings()
 
     def clear_job_queue(self):
         answer = QMessageBox.question(self, "Clear processing queue", "Remove all queued, completed, partial and failed job entries? A currently running job is protected. Recordings and transcripts will not be deleted.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes: return
-        removed = self.db.clear_processing_jobs(stages=("Queued", "Completed", "Partial", "Failed"))
         task_removed=self.db.clear_pending_processing_tasks()
         history_removed=self.db.clear_processing_task_history()
-        self.logger.info("Cleared %s legacy job rows, %s pending tasks and %s task-history rows", removed, task_removed, history_removed)
+        self.logger.info("Cleared %s pending tasks and %s task-history rows", task_removed, history_removed)
         self.refresh_jobs(); self.refresh_recordings()
 
     def selected_recording_ids(self):
@@ -1975,10 +1951,9 @@ class MainWindow(QMainWindow):
         compute = self.config.get("whisper_compute_type", "int8" if device == "cpu" else "float16")
         if device == "cuda":
             try:
-                from .runtime import cuda_runtime_status
-                runtime = cuda_runtime_status()
-                missing = [name for name, available in runtime.items() if not available]
-                if missing:
+                from .runtime import missing_cuda
+                missing = missing_cuda()
+                if missing:   # the box says what to do
                     raise RuntimeError("Missing or unloadable CUDA libraries: " + ", ".join(missing))
                 import ctranslate2
                 ctranslate2.get_supported_compute_types("cuda")
@@ -2001,9 +1976,6 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         hotwords = self.db.campaign_hotwords(rec["campaign_id"]) if (use_context and cfg.get("whisper_use_hotwords", False)) else ""
-        jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid]
-        if jobs:
-            self.db.set_job_stage(jobs[0]["id"], "Running")
         self.active_recording_id = rid
         self._last_saved_progress = -1
         self._last_logged_progress = -5
@@ -2169,21 +2141,18 @@ class MainWindow(QMainWindow):
             first_start = min((float(seg.get("start", 0)) for seg in data.get("segments", [])), default=0.0)
             duration = float(metadata.get("audio_duration_seconds", 0) or 0)
             elapsed = float(metadata.get("elapsed_seconds", 0) or 0)
-            timing_note = (f"\n\nNote: first detected speech starts at {self._format_duration(first_start)}. Check the opening audio if you expected speech earlier."
+            timing_note = (f"\n\nNote: first detected speech starts at {length(first_start)}. Check the opening audio if you expected speech earlier."
                            if first_start >= 60 else "")
             if not self._queue_active_task_id:
                 QMessageBox.information(self, "Partial transcript saved" if partial else "Transcription complete",
                     ("Saved the completed portion as a new, separate transcript run. Existing runs and the original recording were kept.\n\n" if partial else "Saved a new, separate transcript run. Existing runs were kept.\n\n") +
                     f"Model: {model_name}\nDevice: {device}\nCompute: {compute_type}\n"
-                    f"Audio length: {self._format_duration(duration)}\nProcessing time: {self._format_duration(elapsed)}\n\n"
+                    f"Audio length: {length(duration)}\nProcessing time: {length(elapsed)}\n\n"
                     + (no_files or f"Text and timestamped JSON exports:\n{base}") + timing_note)
         except Exception as exc:
             if self._queue_active_task_id: self._queue_active_task_failed=True; self._last_task_error = f"the transcript could not be saved ({failure_reason(exc)})"
             self.logger.exception("Could not save transcript output")
             kept = self._keep_unsaved(rid, payload)
-            jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid]
-            if jobs:
-                self.db.set_job_stage(jobs[0]["id"], "Failed", str(exc))
             self.progress_label.setText("Transcript save failed")
             self.progress_bar.setValue(0)
             self.active_recording_id = None
@@ -2204,17 +2173,6 @@ class MainWindow(QMainWindow):
             self._finish_queued_task(self._queue_active_task_failed, self._why_failed("Transcription") if self._queue_active_task_failed else "")
         self._start_queue_if_waiting()   # v2.47
 
-    @staticmethod
-    def _format_duration(seconds):
-        seconds = max(0, int(seconds))
-        hours, rem = divmod(seconds, 3600)
-        minutes, secs = divmod(rem, 60)
-        if hours:
-            return f"{hours}h {minutes:02d}m"
-        if minutes:
-            return f"{minutes}m {secs:02d}s"
-        return f"{secs}s"
-
     def update_transcription_progress(self, message, percent):
         value = max(0, min(100, int(percent)))
         self._task_time(message)
@@ -2224,9 +2182,6 @@ class MainWindow(QMainWindow):
             self.logger.info("Transcription progress %s: %s%% · %s", self.active_recording_id, value, message)
             self._last_logged_progress = value
         if self.active_recording_id and value != self._last_saved_progress:
-            jobs = [j for j in self.db.all_jobs() if j["recording_id"] == self.active_recording_id and j["stage"] == "Running"]
-            if jobs:
-                self.db.set_job_progress(jobs[0]["id"], value)
             self._last_saved_progress = value
             if value % 2 == 0 or value >= 99:   # v2.50: the queue list showed "Running 0%" until the task ended
                 self.refresh_jobs()
@@ -2249,7 +2204,7 @@ class MainWindow(QMainWindow):
         self.progress_label.setText(text if "remaining" in text else f"{text} {self._task_pace.line()[1]}")
 
     def _write_run_exports(self, run_id):
-        row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+        row = self.db.run(run_id)
         if not row:
             return
         metadata = json.loads(row['metadata_json'] or "{}")
@@ -2286,7 +2241,7 @@ class MainWindow(QMainWindow):
         n, size = waiting(self.db.conn)
         if not n:
             QMessageBox.information(self, title, "All kept copies are packed already."); return
-        path = self.db.conn.execute("PRAGMA database_list").fetchone()[2]
+        path = str(self.db.path.resolve())
         if QMessageBox.question(self, title, f"While you edit, a copy of the transcript is kept every few minutes. {n} of them are not packed yet: "
                                 f"{size_text(size)}. Packed they take about a sixth.\n\nNothing is removed, and every transcript, also the versions with other "
                                 "settings, stays as it is. A backup of the whole database is made first and every copy is compared after packing. "
@@ -2437,9 +2392,6 @@ class MainWindow(QMainWindow):
 
     def on_transcription_failed(self, rid, error):
         if self._queue_active_task_id: self._queue_active_task_failed=True
-        jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid and j["stage"] == "Running"]
-        if jobs:
-            self.db.set_job_stage(jobs[0]["id"], "Failed", error)
         self.logger.error("Transcription failed for %s: %s", rid, error)
         # v2.73: say why, where you are looking (a queued task used to fail with only "Transcription failed")
         self._last_task_error = failure_reason(error)
@@ -2644,8 +2596,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Delete recording", "A transcript of this recording is open: close its editor, roll finder or other window first."); return
         if self._audio_worker_running() and (self.active_recording_id == rid or {self._diarizing_run_id, getattr(self, "_readings_run", None)} & {r["id"] for r in runs}):
             QMessageBox.information(self, "Delete recording", "This recording is being transcribed or identified. Wait for it to finish."); return
-        busy = self.db.conn.execute("SELECT COUNT(*) FROM processing_tasks WHERE recording_id=? AND stage='Running'", (rid,)).fetchone()[0]
-        if busy:
+        if self.db.is_being_processed(rid):
             QMessageBox.information(self, "Delete recording", "The processing queue is working on this recording. Wait for it to finish."); return
         reviewed = sum(int(r["reviewed_count"] or 0) for r in runs)
         backup_dir = Path(self.config.get("backups_dir", "backups")) / "deleted_recordings"
@@ -2753,11 +2704,11 @@ class MainWindow(QMainWindow):
         """v2.50.1: open (or bring forward) one transcript version at the line said at `start` seconds."""
         editor = next((e for e in self._open_editors if e.run["id"] == run_id), None)
         if editor is None:
-            row = self.db.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
-            run = next((r for r in self.db.transcript_runs(row[0]) if r["id"] == run_id), None) if row else None
+            row = self.db.run_owner(run_id)
+            run = next((r for r in self.db.transcript_runs(row["recording_id"]) if r["id"] == run_id), None) if row else None
             if run is None:
                 self._notify("That transcript version no longer exists."); return False
-            editor = self._show_editor(run, row[0])
+            editor = self._show_editor(run, row["recording_id"])
         if editor is None:
             return False
         editor.show(); editor.raise_(); editor.activateWindow()
@@ -2775,10 +2726,10 @@ class MainWindow(QMainWindow):
         bar = WorkBar("Campaign summary", parent or self, "Finding the rolls again…"); bar.setWindowModality(Qt.ApplicationModal); bar.show()
         try:
             for n, run_id in enumerate(run_ids):
-                row = self.db.conn.execute("SELECT t.*, r.filename FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id WHERE t.id=?", (run_id,)).fetchone()
-                if row is None:
+                row, owner = self.db.run(run_id), self.db.run_owner(run_id)
+                if row is None or owner is None:
                     continue
-                name = Path(row["filename"]).stem; bar.say(f"Session {n + 1} of {len(run_ids)}: finding the rolls of {name} again…"); QApplication.processEvents()
+                name = Path(owner["filename"]).stem; bar.say(f"Session {n + 1} of {len(run_ids)}: finding the rolls of {name} again…"); QApplication.processEvents()
                 if bar.wasCanceled():
                     break
                 if self._diarizing_run_id == run_id:
@@ -2791,7 +2742,7 @@ class MainWindow(QMainWindow):
                     with hushed():
                         if hidden:
                             rec = self.db.get_recording(row["recording_id"])
-                            editor = TranscriptEditor(dict(row, recording_name=row["filename"]), self, None, [], [], {}, self.config.get("backups_dir", "backups"), None, str(self.db.path), None,
+                            editor = TranscriptEditor(dict(row, recording_name=owner["filename"]), self, None, [], [], {}, self.config.get("backups_dir", "backups"), None, str(self.db.path), None,
                                                       name_db=self.db, campaign_id=rec["campaign_id"])
                         shown = getattr(editor, "_roll_finder", None); window = editor.roll_finder(quiet=True)
                         figures = getattr(window, "_progress_figures", None)
@@ -3046,7 +2997,7 @@ class MainWindow(QMainWindow):
         since the editor opened or since voiceprints were last saved. The database is read here (connections are
         thread-bound); the voiceprints are worked out on a background thread so the window keeps painting."""
         from .speaker_recheck import voiceprints_from_review
-        row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+        row = self.db.run(run_id)
         if not row:
             return 0
         try:
@@ -3087,13 +3038,7 @@ class MainWindow(QMainWindow):
     def _sessions_to_recheck(self, campaign_id, exclude=None, limit=3):
         """v2.65: the recordings of this campaign with the lowest share of Reviewed lines (their latest transcript), for
         the note after voiceprints are saved: those gain most from a speaker identification with the new voiceprints."""
-        rows = self.db.conn.execute(
-            "SELECT r.id, r.filename, t.segment_count, t.reviewed_count FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id "
-            "WHERE r.campaign_id=? ORDER BY t.created_at DESC", (campaign_id,)).fetchall()
-        best = {}
-        for r in rows:
-            best.setdefault(r['id'], r)   # the newest transcript of each recording
-        cands = [r for k, r in best.items() if k != exclude and (r['segment_count'] or 0) > 0]
+        cands = [r for r in self.db.newest_runs(campaign_id) if r['recording_id'] != exclude and (r['segment_count'] or 0) > 0]
         cands.sort(key=lambda r: (r['reviewed_count'] or 0) / max(1, r['segment_count']))
         return ", ".join(f"{Path(r['filename']).stem} ({100 * (r['reviewed_count'] or 0) // max(1, r['segment_count'])}% reviewed)"
                          for r in cands[:limit])
@@ -3224,7 +3169,7 @@ class MainWindow(QMainWindow):
         from .campaign_settings import settings_for
         from .voice_match_worker import VoiceMatchWorker
         try:
-            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.db.run(run_id)
             rec = self.db.get_recording(row["recording_id"]) if row else None
             cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
             if not rec or not cfg.get("match_voices_after_identify", True) or any(editor.run["id"] == run_id for editor in self._open_editors):
@@ -3238,8 +3183,7 @@ class MainWindow(QMainWindow):
                 self.logger.info("Match voices after Identify speakers: skipped for run %s (lines=%d, Reviewed lines to learn from=%d)", run_id, len(lines), len(own) + len(others))
                 return False
             if fresh:
-                with self.db.conn:
-                    self.db.conn.execute("UPDATE transcript_runs SET segments_json=? WHERE id=?", (json.dumps(segments, ensure_ascii=False), run_id))
+                self.db.save_line_ids(run_id, segments)
             token = ""
             try:
                 from .credentials import get_huggingface_token
@@ -3314,7 +3258,7 @@ class MainWindow(QMainWindow):
         while getattr(self, "_readings_left", None):
             run_id, rid = self._readings_left.pop(0)
             try:
-                run, rec = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone(), self.db.get_recording(rid)
+                run, rec = self.db.run(run_id), self.db.get_recording(rid)
                 jobs = o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run_id))   # as it is now: you may have corrected lines meanwhile
                 if not jobs:
                     continue
@@ -3341,8 +3285,8 @@ class MainWindow(QMainWindow):
         version, without a question. -> True when it has started."""
         from .campaign_settings import settings_for
         try:
-            row = self.db.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
-            rec = self.db.get_recording(row[0]) if row else None
+            row = self.db.run_owner(run_id)
+            rec = self.db.get_recording(row["recording_id"]) if row else None
             cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
             if not cfg.get("readings_after_identify", False) or not Path(rec["original_path"]).is_file():
                 return False
@@ -3350,7 +3294,7 @@ class MainWindow(QMainWindow):
                 self._notify("Other readings were not prepared: they need Whisper on the graphics card (Audio settings)."); return False
             from . import other_readings as o
             from .readings_panel import kept_for
-            run = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            run = self.db.run(run_id)
             if not o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run_id)):
                 return False   # all listened to or corrected already
         except Exception:
@@ -3362,8 +3306,8 @@ class MainWindow(QMainWindow):
     def _readings_failed(self, message):
         self._close_diarization_progress()
         self.logger.error("Other readings failed: %s", message)
-        rec = self.db.conn.execute("SELECT r.filename FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id WHERE t.id=?", (self._readings_run,)).fetchone()
-        self._readings_missed.append(Path(rec[0]).stem if rec else "a session")
+        rec = self.db.run_owner(self._readings_run)
+        self._readings_missed.append(Path(rec["filename"]).stem if rec else "a session")
         worker = self.diarization_worker
         if worker is not None and worker.stopped():   # you pressed Stop while it was still loading
             self._readings_left, self._readings_stopped = [], True
@@ -3393,7 +3337,7 @@ class MainWindow(QMainWindow):
         from .campaign_settings import settings_for
         from .range_transcribe import RangeTranscriptionWorker
         try:
-            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.db.run(run_id)
             rec = self.db.get_recording(row["recording_id"]) if row else None
             cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
             if not rec or not cfg.get("missed_speech_after_identify", True):
@@ -3441,7 +3385,7 @@ class MainWindow(QMainWindow):
         from .campaign_settings import settings_for
         from .talk_over_worker import TalkOverWorker
         try:
-            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.db.run(run_id)
             rec = self.db.get_recording(row["recording_id"]) if row else None
             cfg = settings_for(self.config, self.db, rec["campaign_id"]) if rec else {}
             turns = self.db.recording_turns(rec["id"]) if rec else None
@@ -3486,12 +3430,12 @@ class MainWindow(QMainWindow):
             found = data["found"]
             if data["new"]:
                 self.db.save_line_voices(data["new"])
-            rec = self.db.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            rec = self.db.run_owner(run_id)
             if rec:
-                self.db.save_overlaps(rec[0], data.get("overlaps"))
+                self.db.save_overlaps(rec["recording_id"], data.get("overlaps"))
             if any(editor.run["id"] == run_id for editor in self._open_editors):
                 self._notify("Match voices: the transcript was opened meanwhile, so nothing was changed. Use Match voices in the editor."); return
-            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.db.run(run_id)
             segments, mapping = json.loads(row["segments_json"] or "[]"), json.loads(row["speaker_map_json"] or "{}")
             changed, guessed, unsure = self._save_voices(run_id, segments, mapping, found, self._voice_follow_roles)
             log_result("Match voices after Identify speakers", f"{len(found)} lines", f"{changed} changed", f"{guessed} likeliest", f"{unsure} unsure", f"{data['seconds']} s")
@@ -3527,8 +3471,8 @@ class MainWindow(QMainWindow):
         """line_voice.fill() for a saved version, with its turns and its campaign's "Leave lines under 1 second Unknown"."""
         from . import line_voice as lv
         from .campaign_settings import settings_for
-        row = self.db.conn.execute("SELECT r.campaign_id FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id WHERE t.id=?", (run_id,)).fetchone()
-        cfg = settings_for(self.config, self.db, row[0] if row else None)
+        row = self.db.run_owner(run_id)
+        cfg = settings_for(self.config, self.db, row["campaign_id"] if row else None)
         return lv.fill(segments, found, ids, mapping, self.db.diarization_turns(run_id), blanks=not float(cfg.get("diarization_short_unknown_seconds", 0) or 0))
 
     def match_voices_everywhere(self):
@@ -3603,8 +3547,8 @@ class MainWindow(QMainWindow):
             return
         total, meanwhile = 0, 0
         for w, f in todo:   # the queue may have written to a version, or an editor been opened, while the question was there
-            now = self.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (w[1],)).fetchone()
-            if now is None or now[0] != w[9] or self._diarizing_run_id == w[1] or any(e.run["id"] == w[1] for e in self._open_editors):
+            now = self.db.run(w[1], "segments_json")
+            if now is None or now["segments_json"] != w[9] or self._diarizing_run_id == w[1] or any(e.run["id"] == w[1] for e in self._open_editors):
                 meanwhile += 1; continue
             total += sum(self._save_voices(w[1], w[2], w[3], f, w[4])[:2])
         log_result("Match voices in every session", f"{len(todo) - meanwhile} sessions", f"{total} lines")
@@ -3653,7 +3597,7 @@ class MainWindow(QMainWindow):
         self._close_diarization_progress()
         try:
             result = json.loads(payload)
-            row = self.db.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.db.run(run_id)
             if not row:
                 raise RuntimeError("The transcript run no longer exists.")
             text_content = "\n".join(s.get('text','') for s in result['segments'])

@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS recordings (
     UNIQUE(campaign_id, original_path)
 );
 
+-- the queue from before processing_tasks: since v2.151 nothing reads or writes it; rows that are there stay
 CREATE TABLE IF NOT EXISTS processing_jobs (
     id TEXT PRIMARY KEY,
     recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
@@ -529,7 +530,6 @@ class Database:
     def _recover_interrupted_work(self):
         stamp = now_iso()
         with self.conn:
-            self.conn.execute("UPDATE processing_jobs SET stage='Queued', updated_at=? WHERE stage='Running'", (stamp,))
             self.conn.execute(
                 "UPDATE processing_tasks SET stage='Queued', updated_at=?, last_error='Re-queued after application restart' WHERE stage='Running'",
                 (stamp,))
@@ -590,11 +590,39 @@ class Database:
     def get_recording(self, recording_id):
         return self.conn.execute("SELECT * FROM recordings WHERE id=?", (recording_id,)).fetchone()
 
+    # ---- one transcript version (v2.151: asked here, not in the windows)
+    def run(self, run_id, *columns):
+        """The row of a version (only these columns of it), or None."""
+        return self.conn.execute(f"SELECT {', '.join(columns) or '*'} FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+
+    def run_owner(self, run_id):
+        """Whose version it is: recording_id, campaign_id, filename; or None."""
+        return self.conn.execute("SELECT r.id AS recording_id, r.campaign_id, r.filename FROM transcript_runs t JOIN recordings r ON r.id=t.recording_id "
+                                 "WHERE t.id=?", (run_id,)).fetchone()
+
+    def all_runs(self):
+        """Every version of every recording without its lines, newest first."""
+        return self.conn.execute("SELECT id, recording_id, created_at, segment_count, reviewed_count FROM transcript_runs ORDER BY created_at DESC, rowid DESC").fetchall()
+
+    def newest_runs(self, campaign_id):
+        """The newest version of each recording of a campaign, without its lines, with the file's name."""
+        best = {}
+        for r in self.conn.execute("SELECT r.id AS recording_id, r.filename, t.id, t.segment_count, t.reviewed_count FROM recordings r JOIN transcript_runs t ON t.recording_id=r.id "
+                                   "WHERE r.campaign_id=? ORDER BY t.created_at DESC, t.rowid DESC", (campaign_id,)):
+            best.setdefault(r["recording_id"], r)
+        return list(best.values())
+
+    def save_line_ids(self, run_id, segments):
+        """The same lines with the ids they were given (line_voice.give_ids): no text, time or speaker of a line is changed."""
+        with self.conn:
+            self.conn.execute("UPDATE transcript_runs SET segments_json=? WHERE id=?", (json.dumps(segments, ensure_ascii=False), run_id))
+
     def recordings(self, campaign_id):
+        """last_error: why the last transcription of it failed ("" when it did not)."""
         return self.conn.execute(
-            "SELECT r.*, j.stage AS job_stage, j.progress AS job_progress, j.last_error "
-            "FROM recordings r LEFT JOIN processing_jobs j ON j.recording_id=r.id "
-            "WHERE r.campaign_id=? ORDER BY COALESCE(r.position, 1000000000), r.rowid",
+            "SELECT r.*, (SELECT CASE WHEN t.stage='Failed' THEN t.last_error ELSE '' END FROM processing_tasks t "
+            "WHERE t.recording_id=r.id AND t.task_type='transcribe' ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1) AS last_error "
+            "FROM recordings r WHERE r.campaign_id=? ORDER BY COALESCE(r.position, 1000000000), r.rowid",
             (campaign_id,)
         ).fetchall()
 
@@ -605,17 +633,12 @@ class Database:
         stamp = now_iso()
         modified = datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")
         try:
-            with self.conn:  # both inserts commit together or neither does
+            with self.conn:
                 position = (self.conn.execute("SELECT COALESCE(MAX(position),0) FROM recordings WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0) + 1
                 self.conn.execute(
                     "INSERT INTO recordings(id,campaign_id,original_path,filename,file_size,file_modified,imported_at,status,position) "
                     "VALUES(?,?,?,?,?,?,?,'Imported',?)",
                     (rid, campaign_id, str(p.resolve()), p.name, stat.st_size, modified, stamp, position)
-                )
-                self.conn.execute(
-                    "INSERT INTO processing_jobs(id,recording_id,stage,progress,created_at,updated_at) "
-                    "VALUES(?,?,'Queued',0,?,?)",
-                    (str(uuid.uuid4()), rid, stamp, stamp)
                 )
             return True, rid
         except sqlite3.IntegrityError:
@@ -645,14 +668,6 @@ class Database:
         rows = sorted(self.recordings(campaign_id), key=lambda r: self._natural_key(r["filename"]))
         self.set_recording_order(campaign_id, [r["id"] for r in rows])
 
-    def all_jobs(self):
-        return self.conn.execute(
-            "SELECT j.*, r.filename, c.name AS campaign_name FROM processing_jobs j "
-            "JOIN recordings r ON r.id=j.recording_id "
-            "JOIN campaigns c ON c.id=r.campaign_id ORDER BY j.created_at"
-        ).fetchall()
-
-
     def add_processing_task(self, recording_id, task_type):
         """Queue a task. v2.50: returns None (and adds nothing) when the same task for the same recording is already
         queued or running (pressing Transcribe twice queued a second transcription)."""
@@ -670,6 +685,9 @@ class Database:
     def queued_processing_tasks(self, include_history=True):
         where="" if include_history else "WHERE t.stage IN ('Queued','Running','Failed')"
         return self.conn.execute("SELECT t.*,r.filename,c.name AS campaign_name FROM processing_tasks t JOIN recordings r ON r.id=t.recording_id JOIN campaigns c ON c.id=r.campaign_id "+where+" ORDER BY CASE t.stage WHEN 'Running' THEN 0 WHEN 'Queued' THEN 1 WHEN 'Failed' THEN 2 ELSE 3 END,t.position,t.created_at").fetchall()
+
+    def is_being_processed(self, recording_id):
+        return self.conn.execute("SELECT 1 FROM processing_tasks WHERE recording_id=? AND stage='Running'", (recording_id,)).fetchone() is not None
 
     def next_processing_task(self):
         return self.conn.execute("SELECT * FROM processing_tasks WHERE stage='Queued' ORDER BY position,created_at LIMIT 1").fetchone()
@@ -718,28 +736,6 @@ class Database:
             cur=self.conn.execute("DELETE FROM processing_tasks WHERE stage IN ('Completed','Partial')")
         return cur.rowcount
 
-    def clear_processing_jobs(self, stages=("Completed", "Partial")):
-        stages = tuple(stages)
-        if not stages: return 0
-        placeholders = ",".join("?" for _ in stages)
-        with self.conn:
-            cur = self.conn.execute(f"DELETE FROM processing_jobs WHERE stage IN ({placeholders})", stages)
-        return cur.rowcount
-
-    def set_job_stage(self, job_id, stage, error=""):
-        with self.conn:
-            self.conn.execute(
-                "UPDATE processing_jobs SET stage=?, last_error=?, updated_at=? WHERE id=?",
-                (stage, error, now_iso(), job_id)
-            )
-
-    def set_job_progress(self, job_id, progress):
-        with self.conn:
-            self.conn.execute(
-                "UPDATE processing_jobs SET progress=?, updated_at=? WHERE id=?",
-                (max(0.0, min(100.0, float(progress))), now_iso(), job_id)
-            )
-
     # -------------------------------------------------------------- transcripts
     def save_transcript(self, recording_id, language, model_name, text_content, segments_json,
                         device="cpu", compute_type="int8", metadata_json="{}"):
@@ -750,10 +746,6 @@ class Database:
         except Exception:
             metadata = {}
         partial = str(metadata.get("completion_status", "")).startswith("PARTIAL") or bool(metadata.get("stopped_early"))
-        job_stage = "Partial" if partial else "Completed"
-        duration = float(metadata.get("audio_duration_seconds", 0) or 0)
-        done = float(metadata.get("transcribed_until_seconds", 0) or 0)
-        progress = min(99.0, max(0.0, done / duration * 100.0)) if partial and duration > 0 else (100.0 if not partial else 0.0)
         with self.conn:
             self.conn.execute(
                 "INSERT INTO transcript_runs(id,recording_id,language,model_name,device,compute_type,text_content,segments_json,metadata_json,raw_text_content,raw_segments_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -761,8 +753,6 @@ class Database:
                  text_content, segments_json, metadata_json, text_content, segments_json, stamp)
             )
             self.conn.execute("UPDATE recordings SET status=? WHERE id=?", ("Partially transcribed" if partial else "Transcribed", recording_id))
-            self.conn.execute("UPDATE processing_jobs SET stage=?, progress=?, updated_at=? WHERE recording_id=?",
-                              (job_stage, progress, stamp, recording_id))
         return run_id
 
     def get_transcript(self, recording_id):
@@ -908,13 +898,13 @@ class Database:
         """v2.147: the version as it is now, kept in its history, whenever the last one was."""
         from .packed import pack
         with self.conn:
-            row = self.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.run(run_id)
             if row is not None:
                 self.conn.execute("INSERT INTO transcript_edit_history(id,run_id,text_content,segments_json,speaker_map_json,edited_at) VALUES(?,?,?,?,?,?)",
                                   (str(uuid.uuid4()), run_id, row["text_content"], pack(row["segments_json"]), row["speaker_map_json"] or "{}", now_iso()))
 
     def update_transcript_run(self, run_id, text_content, segments_json, speaker_map_json="{}", force_snapshot=False):
-        row = self.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+        row = self.run(run_id)
         if not row:
             raise ValueError("Transcript run not found.")
         stamp = now_iso()

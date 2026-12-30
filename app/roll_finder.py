@@ -15,6 +15,7 @@ listen to, not a verdict.
 import re
 
 from .initiative import is_talk
+from .whose import by, whose
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
@@ -2150,7 +2151,6 @@ def settle_damage(rows, dm_names=(), chosen=()):
     of the DM's attack stands under the DM. A line read both as damage dealt and as damage taken is only taken when it says so to the one hit, and
     only dealt when a player says it of somebody else. chosen: keys of the rows whose Who you set, which stay as they are."""
     low = {str(n).casefold() for n in dm_names if n}
-    who = lambda r: (r.get("target") if r["kind"] == "taken" else r.get("character") or r.get("player")) or ""
     for t in [r for r in rows if r["kind"] == "taken"]:
         text = str(t.get("text") or "")
         named = bool(t.get("target")) and str(t["target"]).split()[0].casefold() in text.casefold()
@@ -2164,7 +2164,7 @@ def settle_damage(rows, dm_names=(), chosen=()):
             t["target"] = ""   # "it takes two damage", said by a player: what they hit takes it
     last = {}
     for r in sorted((r for r in rows if r["kind"] in ("taken", "dm_damage")), key=lambda r: (float(r["start"]), r["kind"] == "dm_damage")):
-        name, n = who(r), r.get("amount") if r["kind"] == "taken" else r.get("damage")
+        name, n = whose(r), r.get("amount") if r["kind"] == "taken" else r.get("damage")
         if r["kind"] == "dm_damage" and name.casefold() in low:
             r["no_one"] = True
         if not name or n is None or r.get("no_one"):
@@ -2342,7 +2342,7 @@ def combat_contributions(r):
     effect = r.get("effect")
     if not effect or r.get("kind") in ("ignored", "cancelled"):
         return None
-    who = r.get("target") if r.get("kind") == "taken" else (r.get("character") or r.get("player"))
+    who = whose(r)
     if not who:
         return None
     key = {"killed": "kills", "down": "downs", "died": "deaths"}.get(effect)
@@ -2359,7 +2359,7 @@ def combat_log(rows):
         if kind in ("ignored", "cancelled") or r.get("contest"):
             continue
         base = {"start": float(r.get("start") or 0), "session": r.get("session", "")}
-        who = r.get("target") if kind == "taken" else (r.get("character") or r.get("player") or "")
+        who = whose(r)
         vs = r.get("vs") or ""
         if r.get("effect") == "killed":
             out["kills"].append(dict(base, killer=who or "(not set)", target=vs or "(target not set)"))
@@ -2495,7 +2495,7 @@ ASK_WINDOW_INITIATIVE = 90.0
 
 
 def _row_who(x):
-    return str(x.get("character") or x.get("player") or "").casefold()
+    return str(by(x)).casefold()
 
 
 def _row_total(x):
@@ -2903,10 +2903,6 @@ def _r_check(r):
     return c[0] if isinstance(c, (tuple, list)) and c else None
 
 
-def _r_who(r):
-    return r.get("character") or r.get("player") or ""
-
-
 def enemy_tally(rows):
     """v2.55: per enemy (Target / by on players' damage and attacks; roll-log rows, so repeats and ignored numbers are
     already left out): [{target, session, damage, by: {who: damage}, hits, misses, first, last, killed_by, killed_at,
@@ -2930,7 +2926,7 @@ def enemy_tally(rows):
                             "first": t, "last": t, "killed_by": "", "killed_at": None, "last_hit": ""}
             out.append(e)
         e["last"] = max(e["last"], t)
-        who = _r_who(r) or "(not set)"
+        who = by(r) or "(not set)"
         if kind == "damage" and r.get("damage") is not None:
             e["damage"] += int(r["damage"]); e["by"][who] = e["by"].get(who, 0) + int(r["damage"]); e["last_hit"] = who
         if is_attack and r.get("outcome") == "pass":
@@ -3017,22 +3013,21 @@ def result_lines(segments, dm, after, window=20.0, upto=3, gap=3.0):
     worked or not ("you're in", "we all believe you"), else the first line of 4 words or more that is not a question
     or a number; with the DM's next lines while they keep talking (up to 3, less than 3 s apart).
     -> (pass / fail / None, [lines])."""
+    return dm_says(segments, dm, after, lambda text: None if read_results(text) else "fail" if _FAIL.search(text) else "pass" if _PASS.search(text) else None,
+                   4, window, upto, gap)
+
+
+def dm_says(segments, dm, after, word_in, least, window=20.0, upto=3, gap=3.0):
+    """The DM's answer after a number: the first line within `window` seconds, no question, in which word_in(text) finds a word; else the first of
+    `least` words or more that is no question and no number; with the DM's next lines while they keep talking. -> (the word / None, [lines])."""
     dm = set(dm or ())
-    if not dm:
-        return None, []
     cands = [s for s in sorted(segments, key=lambda s: float(s["start"])) if s.get("speaker_id", "") in dm
-             and after < float(s["start"]) <= after + window]
-    first, outcome = None, None
-    for s in cands:
-        text = str(s.get("text") or "").strip()
-        if text.endswith("?") or read_results(text):
-            continue
-        if _FAIL.search(text) or _PASS.search(text):
-            first, outcome = s, ("fail" if _FAIL.search(text) else "pass")
-            break
+             and after < float(s["start"]) <= after + window] if dm else []
+    said = [(s, str(s.get("text") or "").strip()) for s in cands]
+    said = [(s, text) for s, text in said if not text.endswith("?")]
+    first, outcome = next(((s, word) for s, text in said for word in [word_in(text)] if word), (None, None))
     if first is None:
-        first = next((s for s in cands if len(str(s.get("text") or "").split()) >= 4
-                      and not str(s.get("text") or "").strip().endswith("?") and not read_results(str(s.get("text") or ""))), None)
+        first = next((s for s, text in said if len(text.split()) >= least and not read_results(text)), None)
     if first is None:
         return None, []
     out = [first]

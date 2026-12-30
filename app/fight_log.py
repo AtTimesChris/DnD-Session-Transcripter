@@ -12,6 +12,7 @@ from .dnd_track import game_time
 from .hp_said import hp_readings
 from .roll_finder import _NUM, number
 from .stats_more import fights, happened
+from .whose import by, whose
 
 CONTEST_KEY = "fight|"      # a roll finder choice: fight|<start second> · contest → "<start>-<end>"
 
@@ -109,16 +110,12 @@ def mark_contests(rows, overrides):
 
 
 # ---- one fight ---------------------------------------------------------------------------------------------------
-def _who(r):
-    return r.get("target") if r.get("kind") == "taken" else (r.get("character") or r.get("player") or "")
-
-
 def damage_to(rows, party):
     """[(time, character, amount, row)] of damage taken by the party, a number said again within 30 s once."""
     low, out = {p.casefold(): p for p in party}, []
     for r in rows:
         n = r.get("amount") if r.get("kind") == "taken" else r.get("damage") if r.get("kind") == "dm_damage" else None
-        who = low.get(str(_who(r) or "").casefold())
+        who = low.get(whose(r).casefold())
         if who is None or n is None or r.get("twice") or r.get("no_one"):
             continue
         t = float(r["start"])
@@ -136,12 +133,12 @@ def initiative(rows, start, end, party):
             groups.setdefault(r.get("order_of") or 0, []).append(r)
     mine = groups[max(groups, key=lambda g: (len(groups[g]), g))] if groups else []
     number = lambda r: int(r["total"] if r.get("total") is not None else r["nat"])
-    order = [(r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or "someone (name not set)", number(r))
+    order = [(r.get("npc") or (whose(r) if r.get("role") != "DM" else "") or "someone (name not set)", number(r))
              for r in sorted(mine, key=lambda r: (r["place"] if r.get("place") is not None else 99, -number(r)))]
     names = {n.casefold() for n, _x in order}
     # who came in later has a number of another group (two latecomers are one of their own): put where the number belongs. Said before the fight, it is another fight's
     for r in sorted((r for g in groups.values() if g is not mine for r in g if start <= float(r["start"])), key=lambda r: float(r["start"])):
-        name = r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or ""
+        name = r.get("npc") or (whose(r) if r.get("role") != "DM" else "") or ""
         if name and name.casefold() not in names:
             names.add(name.casefold()); order.insert(next((i for i, (_n, x) in enumerate(order) if x < number(r)), len(order)), (name, number(r)))
     return order, ([p for p in party if p.casefold() not in names] if order else [])
@@ -217,10 +214,10 @@ def fight_details(rows, segments=(), dm=(), who=None, max_hp=None, party=(), eve
         dealt = {}
         for r in inside:
             if r.get("kind") == "damage" and r.get("damage") is not None and r.get("role") != "DM":
-                name = _who(r) or "(name not set)"
+                name = whose(r) or "(name not set)"
                 dealt[name] = dealt.get(name, 0) + int(r["damage"])
         f["dealt"] = sorted(dealt.items(), key=lambda kv: (-kv[1], kv[0]))
-        f["kills"] = [{"start": float(r["start"]), "who": _who(r) or "(name not set)", "target": r.get("vs") or "", "damage": r.get("damage"),
+        f["kills"] = [{"start": float(r["start"]), "who": whose(r) or "(name not set)", "target": r.get("vs") or "", "damage": r.get("damage"),
                        "sure": r.get("effect") == "killed"} for r in inside
                       if (r.get("effect") or r.get("effect_suggest")) == "killed" and r.get("role") != "DM"]
         f["falls"] = _falls(inside, saves, rows, a, b)
@@ -228,7 +225,7 @@ def fight_details(rows, segments=(), dm=(), who=None, max_hp=None, party=(), eve
         f["temp"] = [(t, n) for t, n in temp if a - 30 <= t <= b + 30]
         f["hp"] = party_hp(rows, party, max_hp, said, rests, b, a) if not mark else {}
         f["hp_start"] = {p: d["left"] for p, d in party_hp(rows, party, max_hp, said, rests, a - 0.001).items()} if not mark else {}
-        f["no_sign"] = [p for p in party if not any(str(_who(r) or "").casefold() == p.casefold() or str(r.get("vs") or "").casefold() == p.casefold() for r in inside)
+        f["no_sign"] = [p for p in party if not any(whose(r).casefold() == p.casefold() or str(r.get("vs") or "").casefold() == p.casefold() for r in inside)
                         and p.casefold() not in {n.casefold() for n, _x in f["order"]} and not any(a <= t <= b for t, _h, _x in said.get(p, ()))]   # v2.144
         f["missed"] = [(p, d["low_at"]) for p, d in f["hp"].items() if d["low_at"] is not None
                        and not any(x["who"].casefold() == p.casefold() for x in f["falls"])]
@@ -246,8 +243,8 @@ def _falls(inside, saves, rows, a, b):
     out = []
     for r in inside:
         effect = r.get("effect") or r.get("effect_suggest")
-        if effect in ("down", "died") and _who(r):
-            out.append({"start": float(r["start"]), "who": _who(r), "what": effect, "sure": bool(r.get("effect")), "saves": None})
+        if effect in ("down", "died") and whose(r):
+            out.append({"start": float(r["start"]), "who": whose(r), "what": effect, "sure": bool(r.get("effect")), "saves": None})
     for s in saves:
         if not s["marked"] and not any(x["nat"] or x["total"] is not None for x in s["saves"]):
             continue   # "make a death save" with no number: whose it is is not known

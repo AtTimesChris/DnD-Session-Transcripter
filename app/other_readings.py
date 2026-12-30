@@ -278,13 +278,10 @@ class Reader:
             return part
 
     def _whisper(self):
-        from .runtime import cuda_runtime_status, register_nvidia_dll_dirs
+        from .runtime import need_cuda
         from .media import normalise_audio
         recording_id, audio_path, recordings_dir, size, device, compute = self.args
-        register_nvidia_dll_dirs()
-        missing = [name for name, ok in cuda_runtime_status().items() if not ok]
-        if missing:
-            raise RuntimeError("Missing or unloadable CUDA libraries: " + ", ".join(missing))
+        need_cuda()
         from pathlib import Path
         from faster_whisper import WhisperModel
         wav = normalise_audio(audio_path, str(Path(recordings_dir) / "processed_audio" / f"{recording_id}.wav"), lambda _t: None)

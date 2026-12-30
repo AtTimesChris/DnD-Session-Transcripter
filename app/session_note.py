@@ -118,15 +118,12 @@ def fights_line(roll_rows, ends=()):
 
 def character_of(speaker_map, characters=None):
     """speaker id -> the character name used in notes ('' for the DM)."""
-    chars = {str(p).casefold(): c for p, c in (characters or {}).items() if c}
+    from .people import plays
 
     def who(sid):
         m = (speaker_map or {}).get(sid)
         m = m if isinstance(m, dict) else {}
-        if (m.get("role") or "") == "DM":
-            return ""
-        player = (m.get("player") or "").strip()
-        return (m.get("character") or "").strip() or chars.get(player.casefold(), "") or player
+        return "" if (m.get("role") or "") == "DM" else plays(m, characters) or (m.get("player") or "").strip()
     return who
 
 

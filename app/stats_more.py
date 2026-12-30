@@ -4,13 +4,14 @@ Your order of 2026-12-09: hit rate by weapon or spell, damage and length per fig
 who the DM targets and what advantage did. Rows not counted elsewhere (ignored, repeats, re-rolls, the other side
 of a contest, No roll) are left out here too."""
 from .coverage import fight_spans
+from .whose import by
 
 SKIP = {"ignored", "cancelled", "roll_repeat", "damage_repeat", "dm_attack_repeat", "against", "reroll"}
 FIGHT_KINDS = {"attack", "spell_attack", "dm_attack", "damage", "initiative"}
 
 
 def _who(r):
-    return r.get("character") or r.get("player") or "(not set)"
+    return by(r) or "(not set)"
 
 
 def _rows(rows):

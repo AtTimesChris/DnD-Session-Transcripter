@@ -13,6 +13,8 @@ import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QGroupBox, QTextBrowser, QRadioButton,
                                QPushButton, QDialogButtonBox, QButtonGroup, QScrollArea, QWidget, QPlainTextEdit)
+from .window_state import EnterStays
+from .words import plain
 from .theme import tone, DIM, dim_span   # v2.46.1: shared colours
 
 _TOKEN = re.compile(r"\S+")
@@ -22,18 +24,14 @@ def version_text(segments, fmt_time):
     return "\n".join(f"{fmt_time(float(s['start']))[:8]}  {s.get('text', '').strip()}" for s in segments if s.get("text", "").strip())
 
 
-def _norm(word):
-    return re.sub(r"[^a-z0-9']", "", word.casefold())
-
-
 def changed_words(current_text, segments):
     """For each segment, the set of word positions that differ from the current transcript (v2.46)."""
-    now = [_norm(w) for w in _TOKEN.findall(current_text) if _norm(w)]
+    now = [plain(w) for w in _TOKEN.findall(current_text) if plain(w)]
     tokens = []   # (segment index, word index in segment, normalised)
     for i, s in enumerate(segments):
         for j, w in enumerate(_TOKEN.findall(s.get("text", "") or "")):
-            if _norm(w):
-                tokens.append((i, j, _norm(w)))
+            if plain(w):
+                tokens.append((i, j, plain(w)))
     sm = difflib.SequenceMatcher(None, now, [t[2] for t in tokens], autojunk=False)
     out = {i: set() for i in range(len(segments))}
     for tag, _a1, _a2, b1, b2 in sm.get_opcodes():
@@ -66,7 +64,7 @@ def version_html(segments, fmt_time, start, end, current_text=""):
     return "".join(lines) or "<i>(no speech found)</i>"
 
 
-class AlternativesDialog(QDialog):
+class AlternativesDialog(EnterStays, QDialog):
     def __init__(self, current, versions, start, end, fmt_time, play=None, pause=None, settings_text="", parent=None, padding=2.0):
         super().__init__(parent)
         self.versions, self.start, self.end, self.play, self.pause = versions, start, end, play, pause
@@ -144,11 +142,6 @@ class AlternativesDialog(QDialog):
             a = self._play_end
             self._play_end = a + 5
             self.play(a, a + 5)
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            event.accept(); return
-        super().keyPressEvent(event)
 
     def chosen(self):
         i = self.group.checkedId()

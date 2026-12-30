@@ -14,9 +14,10 @@ from .quality import looks_repetitive
 from .compare_logic import split_sentence_candidates, split_context_indexes, heard_words_index, words_as_heard
 from .media import LISTEN_OPTIONS, listening_cache_path, listening_command
 from .name_review import NameIndex, lowercase_vocabulary, apply_to_text
-from .people import with_people
+from .people import plays, with_people
 from .theme import tone   # v2.46.1: shared colours
 from .elided_label import ElidedLabel, SoundNote
+from .window_state import EnterStays
 
 EDITOR_LAYOUT=284   # v2.83, v2.84: raised when the window is laid out anew; sizes saved under another number are not used
 
@@ -161,7 +162,7 @@ def text_row_height(lines,line_spacing,margin=4,frame=1,most=TEXT_ROW_MAX):
     return max(30,min(most,px))
 
 
-class TranscriptEditor(QDialog):
+class TranscriptEditor(EnterStays,QDialog):
     def __init__(self, run, parent=None, audio_path=None, vocabulary_terms=None, edit_events=None, vocabulary_aliases=None, backup_dir="backups", autosave_callback=None, database_path=None, logger=None, name_db=None, campaign_id=None, book_terms=None):
         build_started=time.perf_counter()
         super().__init__(parent)
@@ -438,7 +439,11 @@ class TranscriptEditor(QDialog):
 
     def _voices_busy(self):
         """Why voices cannot be compared now, or ""."""
-        if not self.audio_path or not Path(self.audio_path).is_file(): return "the recording file is not available, so its voices cannot be compared"
+        return self._listening_busy(", so its voices cannot be compared")
+
+    def _listening_busy(self,so=""):
+        """Why no model can listen to this recording now, or "". so: what that means, when it is the recording that is missing."""
+        if not self.audio_path or not Path(self.audio_path).is_file(): return "the recording file is not available"+so
         if getattr(self,"_range_thread",None) is not None: return "another run is still going or stopping. Try again when it has finished"
         if self._card_busy():
             return "a transcription, speaker identification or other listening is going on in another window. Wait for it to finish: the graphics card holds one large model at a time"
@@ -2909,13 +2914,6 @@ class TranscriptEditor(QDialog):
         self._rebuild_playback_index()
         return added
 
-    def keyPressEvent(self,event):
-        """v2.46: Enter in a box (Find, a time) never closes the editor. Qt passes an Enter the box does not use on to the
-        window, which pressed its default button: searching for "gonna slash" and pressing Enter closed the editor."""
-        if event.key() in (Qt.Key_Return,Qt.Key_Enter):
-            event.accept(); return
-        super().keyPressEvent(event)
-
     _LOOKED_AT=frozenset((QEvent.MouseButtonPress,QEvent.MouseButtonRelease,QEvent.Resize,QEvent.ShortcutOverride,QEvent.KeyPress))
 
     def eventFilter(self,obj,event):
@@ -3316,14 +3314,9 @@ class TranscriptEditor(QDialog):
 
     def _may_listen(self,title):
         """Whether Whisper can run on this recording now; says why not."""
-        if not self.audio_path or not Path(self.audio_path).is_file():
-            QMessageBox.information(self,title,"The recording file is not available, so Whisper cannot run on it."); return False
-        if getattr(self,"_range_thread",None) is not None:
-            QMessageBox.information(self,title,"Another run is still going or stopping. Try again when it has finished."); return False
-        if self._card_busy():
-            QMessageBox.information(self,title,"A transcription, speaker identification or other listening is going on in another window. "
-                                    "Wait for it to finish: the graphics card holds one large model at a time."); return False
-        return True
+        why=self._listening_busy(", so Whisper cannot run on it")
+        if why: QMessageBox.information(self,title,why[0].upper()+why[1:]+".")
+        return not why
 
     def _listen_to(self,title,clips,options,finished,followup=None):
         """v2.83 (one way for Listen again for numbers and Missed speech): Whisper on many short clips, with a Stop window."""
@@ -3441,7 +3434,7 @@ class TranscriptEditor(QDialog):
         from .config import load_config
         from .campaign_settings import settings_for
         from .range_transcribe import RangeTranscriptionWorker,ALTERNATIVES
-        why=self._voices_busy().replace(", so its voices cannot be compared","")
+        why=self._listening_busy()
         if why: raise ValueError(why[0].upper()+why[1:]+".")
         cfg=settings_for(load_config(),self.name_db,self.campaign_id); more={}
         if what=="missed":
@@ -4229,12 +4222,11 @@ class TranscriptEditor(QDialog):
         """v2.83: what the What happened window works from, read from the editor as it is now."""
         db,camp=self.name_db,self.campaign_id
         current=self._read_rows(); mapping=self._values_raw(current)[2]
-        pc={str(k).casefold():v for k,v in (db.player_characters(camp,self.run['recording_id']) if camp and hasattr(db,"player_characters") else {}).items() if v}
+        pc=db.player_characters(camp,self.run['recording_id']) if camp and hasattr(db,"player_characters") else {}
         def character(sid):
             m=mapping.get(sid) if isinstance(mapping.get(sid),dict) else {}
             if (m.get("role") or "") not in ("Player","Guest"): return ""
-            player=(m.get("player") or "").strip()
-            return pc.get(player.casefold()) or (m.get("character") or "").strip() or player
+            return plays(m,pc) or (m.get("player") or "").strip()
         dm={sid for sid,m in mapping.items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
         name=lambda sid: "DM" if sid in dm else character(sid)
         people=sorted({f"{name(sid)} (player {m.get('player')})" for sid,m in mapping.items() if isinstance(m,dict) and m.get("player") and name(sid)})
@@ -4467,9 +4459,7 @@ class TranscriptEditor(QDialog):
         def role(sid):
             return ((self.speaker_map.get(sid,{}) or {}).get("role") or "").strip()
         def character_of(sid):
-            m=self.speaker_map.get(sid,{}) or {}
-            player=(m.get("player") or "").strip()
-            return self.name_db.player_characters(self.campaign_id,self.run['recording_id']).get(player) or (m.get("character") or "").strip()
+            return plays(self.speaker_map.get(sid,{}) or {},self.name_db.player_characters(self.campaign_id,self.run['recording_id']))
         def lookup(sid):
             if role(sid)=="DM": return ("",None,"DM")
             character=character_of(sid)
@@ -4548,7 +4538,7 @@ class TranscriptEditor(QDialog):
             from .stat_blocks import creature_names as names_in
             from .rules_edition import is_campaign_book
             books=[s for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]
-            name=(self.name_db.conn.execute("SELECT name FROM campaigns WHERE id=?",(self.campaign_id,)).fetchone() or [""])[0]
+            name=(self.name_db.get_campaign(self.campaign_id) or {"name":""})["name"]
             own=[s for s in books if is_campaign_book(s["source_name"],name)]; monsters=[s for s in books if "monster manual" in str(s["source_name"]).casefold()]
             return names_in([(s["source_name"],self.name_db.reference_content(s["id"])) for s in own+sorted(monsters,key=lambda s: "2014" in str(s["source_name"]))[:1]])
         known_creatures={}

@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 from .media import normalise_audio
+from .clock import length
 from .runtime import register_nvidia_dll_dirs
 from .local_model import goes_first
 
@@ -142,17 +143,6 @@ class TranscriptionWorker(QObject):
             return 0.0
 
     @staticmethod
-    def _clock(seconds):
-        seconds = max(0, int(seconds))
-        hours, rem = divmod(seconds, 3600)
-        minutes, secs = divmod(rem, 60)
-        if hours:
-            return f"{hours}h {minutes:02d}m"
-        if minutes:
-            return f"{minutes}m {secs:02d}s"
-        return f"{secs}s"
-
-    @staticmethod
     def _supports_hotwords(model):
         try:
             return "hotwords" in inspect.signature(model.transcribe).parameters
@@ -215,7 +205,7 @@ class TranscriptionWorker(QObject):
                 if output and (not total_seconds or begin < total_seconds - 1):
                     sound, offset = read_clip(audio_path, begin, total_seconds or begin + 86400)
                     plain = [str(s.get("text") or "") for s in output]
-                    self.progress_detail.emit(f"Going on from {self._clock(offset)}, where the last run was cut off…", 0.0)
+                    self.progress_detail.emit(f"Going on from {length(offset)}, where the last run was cut off…", 0.0)
                 else:
                     output = []
             resumed_lines = len(output)
@@ -256,10 +246,10 @@ class TranscriptionWorker(QObject):
                 now = time.monotonic()
                 if now - last_emit >= 0.15:
                     if total_seconds and done > 1:
-                        message = (f"Transcribing · {self._clock(done)} / {self._clock(total_seconds)}"
-                                   f" · about {self._clock(remaining)} remaining")
+                        message = (f"Transcribing · {length(done)} / {length(total_seconds)}"
+                                   f" · about {length(remaining)} remaining")
                     else:
-                        message = f"Transcribing · {self._clock(done)} processed"
+                        message = f"Transcribing · {length(done)} processed"
                     self.progress_detail.emit(message, pct)
                     last_emit = now
             payload = json.dumps({"text": "\n".join(plain), "segments": output}, ensure_ascii=False)

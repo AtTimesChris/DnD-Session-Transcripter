@@ -213,6 +213,7 @@ class _DoorHandler(_Handler):
             return
         if page is None:
             super().handle(); return
+        self.owner._started = None   # it is open: closed after this is closed, not still starting
         with page:
             hand_through(self.connection, page, self.rfile.read(len(self.rfile.peek())))
 

@@ -110,6 +110,30 @@ def test_it_hands_through_to_the_programs_page(door):
     assert ask(door)[1]["door"] == "closed"   # and it answers itself again
 
 
+def test_a_program_closed_after_it_was_open_is_closed_not_starting(door):
+    ask(door, "start"); assert ask(door)[1]["door"] == "starting"
+    real = PhoneServer(Pairing(), lambda name, args: {}, lambda r: "", "x", door.page_port); real.device = DEV; real.let_in(["pc.example.ts.net"], HOME["login"], Link().who); real.start()
+    assert ask(door, "sessions") == (200, {}); real.stop(); assert ask(door)[1]["door"] == "closed"
+
+
+def test_started_by_the_watcher_it_gets_no_window_of_its_own(tmp_path):
+    """The real start command with another last step: has what runs there a console window?"""
+    import sys
+    from pathlib import Path
+    root = Path(D.__file__).resolve().parent.parent; p = D.Program("x", root, tmp_path); full = p.command()
+    base = Path(sys.executable).with_name("pythonw.exe")
+    if not base.is_file(): pytest.skip("no pythonw here")
+    p.command = lambda: [str(base), *full[1:5], sys.executable, "-c", "import ctypes; k = ctypes.windll.kernel32; k.GetConsoleWindow.restype = ctypes.c_void_p; print('window', k.GetConsoleWindow())"]
+    p.start(); log = tmp_path / "LocalSessionKeeper.log"; end = time.time() + 20
+    while time.time() < end and not (log.is_file() and "ENDED" in log.read_text()): time.sleep(0.1)
+    assert "window None" in log.read_text() and "exit code 0" in log.read_text()
+
+
+def test_the_phone_page_waits_and_goes_on_by_itself():
+    from app.phone_page import PAGE
+    assert "if(away(d)){await join();continue}" in PAGE and "Start SessionKeeper" in PAGE and "visibilitychange" in PAGE and PAGE.count("fetch(") == 1
+
+
 def test_two_cannot_listen_on_one_port(door):
     with pytest.raises(OSError): D.Door(door.path, Program(), door.port, free())
 

@@ -20,7 +20,8 @@ button:disabled{opacity:.45}button.main{background:var(--act);color:var(--act-in
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--act);outline-offset:1px}option{background:var(--card);color:var(--ink)}
 input,select,textarea{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
 textarea{min-height:110px;resize:vertical}
-header{padding:calc(6px + env(safe-area-inset-top)) 10px 6px;background:var(--card);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+/* newer iPhones blur what is just under the clock as well: 28px more, only where there is a clock over the page */
+header{padding:calc(6px + env(safe-area-inset-top) + min(28px,env(safe-area-inset-top))) 10px 6px;background:var(--card);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
 header h1{font-size:17px;margin:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 nav{display:flex;background:var(--card);border-bottom:1px solid var(--line)}
 nav button{flex:1 1 auto;font-size:15px;border:0;border-radius:0;border-bottom:3px solid transparent;background:none;padding:6px 4px}
@@ -59,7 +60,7 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);co
 <header><button id="back" aria-label="Back" hidden>‹ Back</button><h1 id="title">SessionKeeper</h1><button id="undo" hidden>Undo</button></header>
 <nav id="tabs" hidden><button data-t="rolls">Rolls</button><button data-t="table">Table</button><button data-t="possible">Missed?</button><button data-t="text">Text</button><button data-t="stats">Stats</button></nav>
 <main id="main" tabindex="-1"><div id="view"></div></main><footer id="foot" hidden></footer>
-<div id="toast" role="status" hidden></div><dialog id="box"></dialog><audio id="audio" preload="auto"></audio>
+<div id="toast" role="status" hidden></div><dialog id="box"></dialog><dialog id="door"><h2>SessionKeeper</h2><p id="doorsay" role="status"></p><div class="row"><button id="doorgo" class="main" type="button" hidden></button></div></dialog><audio id="audio" preload="auto"></audio>
 <script nonce="NONCE">
 "use strict";
 const $=id=>document.getElementById(id), view=$("view"), foot=$("foot"), audio=$("audio");
@@ -76,14 +77,36 @@ const btn=(text,on,cls)=>el("button",{on,cls:cls||"",type:"button"},text);
 let toastTimer;function toast(t){$("toast").textContent=t;$("toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").hidden=true,Math.min(9000,2500+t.length*45))}
 $("toast").onclick=()=>$("toast").hidden=true;
 class Stop extends Error{constructor(d,s){super(d.error||"That did not work.");this.data=d;this.status=s}}
+/* the watcher on the PC (phone_door) answers with "door" while the page there is off or the program closed: wait here, then go on where you were */
+const post=(name,body)=>fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:body||"{}",credentials:"same-origin"});
+const pause=ms=>new Promise(ok=>setTimeout(ok,ms)), away=d=>!!d.door&&d.door!=="no";
+let joining=null;function join(){return joining||(joining=joinAgain().finally(()=>{joining=null;$("door").close()}))}
+async function joinAgain(){const say=$("doorsay"),go=$("doorgo");let name="door",began=Date.now();
+ const press=(text,word)=>new Promise(ok=>{say.textContent=text;go.textContent=word;go.hidden=false;go.onclick=()=>{go.hidden=true;began=Date.now();ok()}});
+ audio.pause();go.hidden=true;say.textContent="Connecting to the PC…";if(!$("door").open)$("door").showModal();
+ for(;;){let d;try{d=await(await post(name)).json()}catch{d=null}
+  name="door";
+  if(!d)await press("The PC cannot be reached. Is it on, and Tailscale connected here?","Try again");
+  else if(!away(d))return;
+  else if(d.door==="closed"){await press(d.error||"SessionKeeper is closed on the PC.","Start SessionKeeper");name="start";say.textContent="Starting SessionKeeper on the PC…"}
+  else if(Date.now()-began>150000)await press("It is taking long. The program may be asking something on the PC.","Try again");
+  else{say.textContent={starting:"Starting SessionKeeper on the PC…",opening:"Connecting to the PC…",silent:"The program is open but busy. Waiting…"}[d.door]||"Waiting…";await pause(1200)}}}
+$("door").addEventListener("cancel",e=>e.preventDefault());
+/* back on this page after a while: connect before you tap */
+let hiddenAt=0;document.addEventListener("visibilitychange",async()=>{if(document.hidden){hiddenAt=Date.now();return}
+ if(joining||busy||Date.now()-hiddenAt<15000)return;try{if(away(await(await post("door")).json()))await join()}catch{}});
 /* quiet: loading beside what you do, so it holds no tap back */
 async function call(name,args,quiet){
  if(!quiet){busy++;$("busy").hidden=false}
- try{let r;try{r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-SessionKeeper":"1"},body:JSON.stringify(S.n&&args&&args.run?Object.assign({has:S.n},args):args||{}),credentials:"same-origin"})}
-  catch{throw new Stop({error:"The PC cannot be reached. Is Tailscale connected here, and the program open on the PC?"},0)}
+ try{let r;for(;;){try{r=await post(name,JSON.stringify(S.n&&args&&args.run?Object.assign({has:S.n},args):args||{}))}
+  catch{let there=null;try{there=await(await post("door")).json()}catch{}
+   if(!there)throw new Stop({error:"The PC cannot be reached. Is it on, and Tailscale connected here?"},0);
+   if(away(there))await join();
+   throw new Stop({error:"The connection was gone for a moment and is back. Look whether that was done, then go on."},0)}
   let d;try{d=await r.json()}catch{d={error:"The PC gave no answer. Try again."};if(r.ok)throw new Stop(d,0)}
+  if(away(d)){await join();continue}   /* it never reached the program: asked again */
   if(r.status===401){pairing();throw new Stop(d,401)}
-  if(!r.ok)throw new Stop(d,r.status);return d}
+  if(!r.ok)throw new Stop(d,r.status);return d}}
  finally{if(!quiet&&!--busy)$("busy").hidden=true}}
 /* one tap at a time: a second one while the first is on its way would act on a list that is about to change */
 async function act(fn){if(busy)return;try{await fn()}catch(e){if(!(e instanceof Stop)){toast("Something went wrong on this page: "+e.message);throw e}

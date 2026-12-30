@@ -25,7 +25,9 @@ with log.open("a", encoding="utf-8", errors="replace", newline="") as out:
     env = dict(os.environ, LSK_MIRRORED_LOG=str(log.resolve()), PYTHONUNBUFFERED="1")
     # v2.77: started without a console (pythonw, RUN_HIDDEN.bat or the desktop shortcut): no console window for the
     # app either, and its output goes only to the log
-    hidden = sys.stdout is None
+    # v2.145.1: pythonw started by the watcher (phone_door) does have a stdout, one that leads nowhere: Windows then opened a
+    # black window for the app, and closing it ended the app
+    hidden = sys.stdout is None or Path(sys.executable).stem.lower() == "pythonw"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if hidden else 0
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL if hidden else None,
                             text=True, encoding="utf-8", errors="replace", bufsize=1, universal_newlines=True, creationflags=flags)

@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.145
+# Local SessionKeeper — v2.145.1
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,13 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.145 (current)
+## v2.145.1 (current)
 
-- **The phone page is on https.** Tailscale holds the certificate; HTTPS certificates must be switched on in your Tailscale account. The address changes from http to https: put it on the Home Screen again, and pair again if a code is asked. This is also what working without the PC will need later.
-- **File → Work from your phone… → Let the phone's link switch this on by itself** (off until you tick it). A small watcher then starts with Windows and waits. Is the program open, opening the link switches the page on. Is it closed, the phone shows Start SessionKeeper.
-- **What the watcher can do is only that:** switch the page on, or start this program with one fixed command. It does not open the database, listens on this PC only, and lets in the same phones as the page. Forget phones and another choice under Who may use it count at once. Untick it and it stops and is taken out of Windows' startup.
-- **A page that the phone switched on goes off after half an hour without a tap or sound,** so the PC may sleep again. A tap after that switches it on again.
-- It cannot wake a PC that is asleep or off.
+- **Started from the phone, no black window opens any more.** Closing that window closed the program with it, without its own way of closing.
+- **The phone connects again by itself.** A page still open on the phone, when the program was closed and opened again or its page had gone off, now shows Connecting to the PC… and goes on where you were. Coming back to it after a while connects before you tap. Is the program closed, Start SessionKeeper is offered there too.
+- **The title on the phone is lower,** clear of the part below the clock that newer iPhones blur.
 
 ## v2.124
 

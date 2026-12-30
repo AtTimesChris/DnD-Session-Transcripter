@@ -193,17 +193,20 @@ def advantage_effect(rows):
     return {k: tuple(v) for k, v in out.items()}
 
 
-def report(rows, clock):
-    """The More stats tab as plain text (one block per stat). clock: seconds -> 'h:mm:ss'."""
+def report(rows, clock, found=None):
+    """The More stats tab as plain text (one block per stat). clock: seconds -> 'h:mm:ss'. found: the fights of the Fights tab,
+    so that both tabs say the same start and end (v2.144)."""
     lines = ["Hit rate by weapon or spell (Used; set Used on attacks to split them)"]
     for who, what, n, hits, misses, dmg, avg in by_weapon(rows):
         lines.append(f"  {who} · {what}: {hits} of {n} hit ({pct(hits, n)})" + (f" · {dmg} damage, {avg} per hit" if avg else ""))
     if len(lines) == 1:
         lines.append("  No attacks with a Pass / fail yet.")
-    lines += ["", "Fights (rolls no more than 5 minutes apart)"]
-    fs = fights(rows)
+    lines += ["", "Fights"]
+    fs = fights(rows) if found is None else found
     for i, f in enumerate(fs, 1):
-        lines.append(f"  Fight {i} at {(f['session'] + ' · ') if f.get('session') else ''}{clock(f['start'])}: {f['minutes']} min · "
+        if f.get("contest"):
+            continue   # the same numbers as in the Fights tab
+        lines.append(f"  Fight {i} at {(f['session'] + ' · ') if f.get('session') else ''}{clock(f['start'])} to {clock(f['end'])}: {f['minutes']} min · "
                      + (f"{f['hits']} of {f['attacks']} player attacks hit · " if f["attacks"] else "no player attack rolls · ")
                      + f"{f['damage_dealt']} damage dealt · {f['damage_taken']} taken" + (f" · {f['downs']} down" if f["downs"] else ""))
     if not fs:

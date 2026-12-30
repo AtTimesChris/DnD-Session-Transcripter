@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.143)
+# CLAUDE.md (current: v2.144)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -91,9 +91,9 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   `activity_log.result(...)` (never typed text); windows, buttons and menus are logged by themselves (`activity_watch`).
 - Releases follow the `release` skill. A release zip **never contains config.json, data/, recordings/, logs/ or book
   folders.**
-- `.gitignore` is an allow-list (a new file type must be added to it). The GitHub repository is private. App code,
+- `.gitignore` is an allow-list (a new file type must be added to it). The GitHub repository is **public** (the user's choice, 30 Dec 2026): anybody can read what is pushed, its history too. App code,
   tooltips, the README and tests (uploaded since 2026-12-03) must not contain real player or character names or quoted
-  session lines: use made-up ones, even though the repository is private.
+  session lines: use made-up ones. The same for this PC's Tailscale name and addresses, keys, cookies and e-mail addresses (tests use `example.ts.net`, `100.64.0.x`).
 
 # Compact instructions
 

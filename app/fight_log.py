@@ -222,6 +222,9 @@ def fight_details(rows, segments=(), dm=(), who=None, max_hp=None, party=(), eve
         f["enemies"] = [(t, w) for t, w in words if a - 30 <= t <= b + 60]
         f["temp"] = [(t, n) for t, n in temp if a - 30 <= t <= b + 30]
         f["hp"] = party_hp(rows, party, max_hp, said, rests, b, a) if not mark else {}
+        f["hp_start"] = {p: d["left"] for p, d in party_hp(rows, party, max_hp, said, rests, a - 0.001).items()} if not mark else {}
+        f["no_sign"] = [p for p in party if not any(str(_who(r) or "").casefold() == p.casefold() or str(r.get("vs") or "").casefold() == p.casefold() for r in inside)
+                        and p.casefold() not in {n.casefold() for n, _x in f["order"]} and not any(a <= t <= b for t, _h, _x in said.get(p, ()))]   # v2.144
         f["missed"] = [(p, d["low_at"]) for p, d in f["hp"].items() if d["low_at"] is not None
                        and not any(x["who"].casefold() == p.casefold() for x in f["falls"])]
         out.append(f)
@@ -305,15 +308,18 @@ def details_html(f, i, clock):
         out.append("<p><b>Conditions said by the DM</b><br>" + "<br>".join(e(x) for x in condition_lines(f["conditions"], clock)) + "</p>")
     if f["enemies"]:
         out.append("<p><b>The DM on enemies</b><br>" + "<br>".join(f"{e(at(t))} {e(w)}" for t, w in f["enemies"]) + "</p>")
-    known = {w: d for w, d in f["hp"].items() if d["taken"] or d["healed"] or d["left"] < d["max"] or d["from"] == "what was said"}
+    # v2.144: everybody who was in it has a row ("Nothing said about: ..." read as if they were not in the fight)
+    known = {w: d for w, d in f["hp"].items() if w not in f["no_sign"]}
     if known:
-        rows = "<tr><td><b>Party hit points</b>&nbsp;&nbsp;</td><td>at the end&nbsp;&nbsp;</td><td>taken&nbsp;&nbsp;</td><td>healed&nbsp;&nbsp;</td><td>counted from</td></tr>"
+        rows = "<tr><td><b>Party hit points</b>&nbsp;&nbsp;</td><td>at the start&nbsp;&nbsp;</td><td>at the end&nbsp;&nbsp;</td><td>taken&nbsp;&nbsp;</td><td>healed&nbsp;&nbsp;</td><td>counted from</td></tr>"
         for who, d in known.items():
             est = f" ({d['estimated']} an estimate)" if d["estimated"] else ""
-            rows += (f"<tr><td>{e(who)}&nbsp;&nbsp;</td><td>about {d['left']} of {d['max']}&nbsp;&nbsp;</td><td>{d['taken']}&nbsp;&nbsp;</td>"
-                     f"<td>{d['healed']}{est}&nbsp;&nbsp;</td><td>{e(d['from'])}</td></tr>")
-        rest = [w for w in f["hp"] if w not in known]
-        out.append(f"<table>{rows}</table>" + (f"<p>Nothing said about: {e(', '.join(rest))}.</p>" if rest else "") + "<p>A guide only: damage and healing nobody said aloud are not in it.</p>")
+            source = d["from"] + ("" if d["taken"] or d["healed"] else "; no damage or healing heard")
+            rows += (f"<tr><td>{e(who)}&nbsp;&nbsp;</td><td>about {f['hp_start'].get(who, d['max'])}&nbsp;&nbsp;</td><td>about {d['left']} of {d['max']}&nbsp;&nbsp;</td><td>{d['taken']}&nbsp;&nbsp;</td>"
+                     f"<td>{d['healed']}{est}&nbsp;&nbsp;</td><td>{e(source)}</td></tr>")
+        out.append(f"<table>{rows}</table><p>A guide only: damage and healing nobody said aloud are not in it.</p>")
+    if f["no_sign"] and not f["contest"]:
+        out.append(f"<p>No roll, damage or healing found in this fight for {e(', '.join(f['no_sign']))}: not in it, or not heard.</p>")
     if f["temp"]:
         out.append("<p><b>Temporary hit points</b> (not healing, not counted above): " + ", ".join(f"{n} at {e(at(t))}" for t, n in f["temp"]) + "</p>")
     for who, t in f["missed"]:

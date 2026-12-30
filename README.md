@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.143
+# Local SessionKeeper — v2.144
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,11 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.143 (current)
+## v2.144 (current)
 
-- Fixed: **Reading characters from D&D Beyond** (and every other short wait) could seem stuck. The busy window came after 4 seconds instead of 0.3, and a window opened in between held everything up until it was closed. It comes at once now and stops other clicks.
-- **Fights:** a quiet spell of up to 10 minutes no longer cuts a fight in two; it ends when initiative is rolled again or the DM says it is over. Damage at the end of a fight counts with it also when its roll was not recognised. What you marked as Not a fight stays apart, and titles you gave stay.
-- **Fights tab:** a fight without a title shows a suggested name with a question mark, from who was attacked. **Name this fight…** has it filled in, to keep or change.
+- **Fights tab:** an End column beside Start. More stats says the end too, and now lists the same fights as the Fights tab.
+- **Fights tab, hit points:** everybody who was in the fight has a row, also when no damage or healing was heard for them (they were listed under "Nothing said about", which read as if they had not been there). New: hit points at the start, so what was left from the fight before is in sight. Only somebody with no roll, damage or healing at all in the fight is named apart.
+- **Compare and merge re-transcribed range:** the new text can be corrected before it is used: double-click it, press F2 or **Edit new text…**. The current text is shown above it to compare or copy from, an emptied box leaves that line out, and the row is set to Use new. A row with Reviewed lines stays kept until you choose otherwise. Closing the window asks first when you corrected something.
 
 ## v2.124
 

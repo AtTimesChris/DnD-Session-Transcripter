@@ -6,9 +6,10 @@ window can play every row one after another and split a new line between two spe
 import time
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit, QComboBox,
                                QCheckBox, QDoubleSpinBox, QDialogButtonBox, QMessageBox, QTableWidget,
-                               QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QWidget, QListWidget)
+                               QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QWidget, QListWidget, QPlainTextEdit, QScrollArea)
 
 from .range_merge import (build_slots_multi, can_use_new, can_replace_reviewed, can_remove, preview_speakers, split_segment,
                           KEEP, NEW, NEW_ALL, REMOVE)
@@ -138,7 +139,7 @@ class RangeMergeDialog(QDialog, _RowPlayback):
                       "then press Apply. Rows with a Reviewed segment are kept unless you pick “Use new, replace Reviewed lines too” "
                       "for that row. An old line that repeats Reviewed lines is a row of its own (“Remove old line”). "
                       "New segments are unreviewed; "
-                      "check their speakers. If two people speak in one new line, select the row and press “Split new line…”.")
+                      "check their speakers. Double-click a new text to correct it; if two people speak in one new line, press “Split new line…”.")
         info.setWordWrap(True); layout.addWidget(info)
         self.table = QTableWidget(len(self.slots), len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -151,8 +152,10 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._edited = set()   # v2.144: rows whose new text you changed
         for r in range(len(self.slots)):
             self._fill_row(r)
+        self.table.cellDoubleClicked.connect(lambda r, c: self._edit_row(r) if c == C_NEW else None)
         self.table.resizeRowsToContents()
         layout.addWidget(self.table, 1)
         # v2.64: rows are measured again once the window is open and when a column is resized (measured while the text
@@ -168,7 +171,10 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         split = QPushButton("Split new line…"); split.clicked.connect(self._split_selected)
         split.setToolTip("Split the selected row's new text into two lines (for example “Yes.” from one person and the rest from "
                          "another), so each part can get its own speaker.")
-        for b in (holes, all_new, keep, split):
+        edit = QPushButton("Edit new text…"); edit.clicked.connect(lambda: self._edit_row(self.table.currentRow()))
+        edit.setToolTip("Correct the selected row's new text before it is used (double-click the text, or F2). The row is then set to Use new.")
+        QShortcut(QKeySequence(Qt.Key_F2), self.table, activated=lambda: self._edit_row(self.table.currentRow()))
+        for b in (holes, all_new, keep, edit, split):
             row.addWidget(b)
         row.addStretch()
         self.play_all_btn = QPushButton("▶ Play all from selected"); self.play_all_btn.clicked.connect(self._play_all)
@@ -179,7 +185,6 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         pause_btn.setToolTip("Pause what is playing, or carry on from where it stopped. Space does the same; on a different row, "
                              "Space plays that row.")
         QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self._toggle_current)
-        row.addWidget(self.play_all_btn); row.addWidget(pause_btn)
         layout.addLayout(row)
         self.names_box = QCheckBox("After applying, check names in the new lines (opens Correct names on just those lines)")
         self.names_box.setChecked(True)
@@ -190,7 +195,8 @@ class RangeMergeDialog(QDialog, _RowPlayback):
                                    "editor. Reviewed lines are locked: speaker identification never changes them and uses them as "
                                    "examples. The names check above runs first, so names can still be corrected.")
         layout.addWidget(self.review_box)
-        self.status = QLabel(); layout.addWidget(self.status)
+        self.status = QLabel()
+        under = QHBoxLayout(); under.addWidget(self.status, 1); under.addWidget(self.play_all_btn); under.addWidget(pause_btn); layout.addLayout(under)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.apply_btn = buttons.addButton("Apply…", QDialogButtonBox.AcceptRole)
         self.apply_btn.clicked.connect(self._apply); buttons.rejected.connect(self.reject)
@@ -296,16 +302,49 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         k, (first, second) = dlg.result_split
         keep_choice = self._combo(r).currentData()
         old_speakers = [c.currentData() for c in self.table.cellWidget(r, C_SPK).combos]
-        self.slots[r]["new"][k:k + 1] = [first, second]
-        self._fill_row(r, NEW if keep_choice == NEW else None)
         # keep the speakers already picked for the other lines; both halves of the split line start on Automatic
-        combos = self.table.cellWidget(r, C_SPK).combos
-        mapping = old_speakers[:k] + [AUTO, AUTO] + old_speakers[k + 1:]
-        for c, sid in zip(combos, mapping):
+        self._new_lines(r, self.slots[r]["new"][:k] + [first, second] + self.slots[r]["new"][k + 1:], NEW if keep_choice == NEW else None,
+                        old_speakers[:k] + [AUTO, AUTO] + old_speakers[k + 1:])
+
+    def _new_lines(self, r, lines, choice, speakers):
+        """The row again with other new lines, its choice and the speaker picked for each."""
+        self.slots[r]["new"] = lines
+        self._fill_row(r, choice)
+        for c, sid in zip(self.table.cellWidget(r, C_SPK).combos, speakers):
             if sid and c.findData(sid) >= 0:
                 c.setCurrentIndex(c.findData(sid))
         self.table.resizeRowToContents(r)
         self._update_status()
+
+    # ---- correct the new text ----
+    def _edit_row(self, r):
+        """v2.144: type in the new text before it is used. Only the new lines change: a row with Reviewed lines keeps its choice."""
+        if r < 0 or not self.slots[r]["new"]:
+            from .notices import notify
+            notify("Select a row that has new text. A line you keep is corrected in the editor afterwards.", self); return
+        slot, choice = self.slots[r], self._combo(r).currentData()
+        speakers = [c.currentData() for c in self.table.cellWidget(r, C_SPK).combos]
+        dlg = EditNewDialog(slot, self._who, (lambda: self._toggle_row(r)) if self.play else None, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        texts = dlg.texts()
+        if texts == [s["text"].strip() for s in slot["new"]]:
+            return
+        left = [(dict(s, text=t), sid) for s, t, sid in zip(slot["new"], texts, speakers) if t]
+        self._edited.add(id(slot))
+        self._new_lines(r, [s for s, _sid in left], NEW if can_use_new(slot) else choice, [sid for _s, sid in left])
+        from .activity_log import result
+        result("New text corrected", "compare window")
+        if self._combo(r).currentData() not in (NEW, NEW_ALL):
+            from .notices import notify
+            notify("This row has Reviewed lines and is still kept: choose “Use new, replace Reviewed lines too” to use your text.", self)
+
+    def reject(self):
+        """v2.144: text you typed is not thrown away without asking."""
+        if self._edited and QMessageBox.question(self, "Compare and merge", f"You corrected the new text of {len(self._edited)} row(s). Close without using it?",
+                                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        super().reject()
 
     # ---- playback ----
     def _play_row_audio(self, r):
@@ -391,7 +430,9 @@ class RangeMergeDialog(QDialog, _RowPlayback):
                 f"set to “Use new, replace Reviewed lines too”. Only those rows change; Ctrl+Z in the editor undoes it. Go on?",
                 QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
+        unused = sum(1 for slot, c in zip(self.slots, picks) if id(slot) in self._edited and c not in (NEW, NEW_ALL))
         if QMessageBox.question(self, "Apply re-transcribed rows",
+                                (f"{unused} row(s) whose new text you corrected are set to Keep: that text is not used.\n\n" if unused else "") +
                                 f"Replace {old} current segment(s) with {new} new segment(s) in {used} row(s)?\n\n"
                                 + ("" if reviewed else "Reviewed segments are not changed. ")
                                 + ("New lines whose speaker you picked will be marked Reviewed; the rest are unreviewed. "
@@ -401,6 +442,43 @@ class RangeMergeDialog(QDialog, _RowPlayback):
             return
         self._all_timer.stop()
         self.accept()
+
+
+class EditNewDialog(QDialog):
+    """v2.144: the new lines of one row, each in a box to type in, with the current text above to compare or copy from.
+    texts() -> one text for each new line ("" = leave that line out)."""
+
+    def __init__(self, slot, who, listen=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Edit new text")
+        layout = QVBoxLayout(self)
+        old = "\n".join(f"[{who(s)}] {s['text']}" for s in slot["current"])
+        if old:
+            layout.addWidget(QLabel("Current transcript (to compare or copy from):"))
+            now = QPlainTextEdit(old); now.setReadOnly(True); now.setMaximumHeight(110); layout.addWidget(now)
+        many = len(slot["new"]) > 1
+        layout.addWidget(QLabel("New lines, one box each. An emptied box leaves that line out." if many else "New text:"))
+        inside = QWidget(); rows = QVBoxLayout(inside); rows.setContentsMargins(0, 0, 0, 0)
+        self.boxes = []
+        for s in slot["new"]:
+            box = QPlainTextEdit(s["text"].strip()); box.setTabChangesFocus(True); box.setMinimumHeight(64)
+            box.textChanged.connect(self._check); rows.addWidget(box); self.boxes.append(box)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QScrollArea.NoFrame); scroll.setWidget(inside)
+        layout.addWidget(scroll, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.ok = buttons.addButton("Keep this text", QDialogButtonBox.AcceptRole)
+        if listen:
+            play = buttons.addButton("▶ Listen / pause", QDialogButtonBox.ActionRole); play.setAutoDefault(False); play.clicked.connect(lambda: listen())
+        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.resize(760, min(620, 260 + 90 * len(self.boxes)))
+        self.boxes[0].setFocus(); self.boxes[0].moveCursor(QTextCursor.End)
+
+    def _check(self):
+        self.ok.setEnabled(any(self.texts()))
+
+    def texts(self):
+        return [" ".join(b.toPlainText().split()) for b in self.boxes]
 
 
 class SplitLineDialog(QDialog):

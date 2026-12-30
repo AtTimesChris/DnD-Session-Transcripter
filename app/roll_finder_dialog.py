@@ -6200,7 +6200,7 @@ class SessionSummaryDialog(QDialog):
         if not self.rows:
             return
         box = QPlainTextEdit(); box.setReadOnly(True)
-        box.setPlainText(report(self.rows, lambda t: self.fmt_time(float(t))[:8]))
+        box.setPlainText(report(self.rows, lambda t: self.fmt_time(float(t))[:8], getattr(self, "fights", None) or None))
         layout.addWidget(box)
 
     def _tab(self, title):
@@ -6348,8 +6348,8 @@ class SessionSummaryDialog(QDialog):
         if not self.fights:
             return
         from PySide6.QtWidgets import QSplitter, QTextBrowser
-        tbl = QTableWidget(0, 7)
-        tbl.setHorizontalHeaderLabels(["Fight", "Start", "Minutes", "Damage dealt", "Damage taken", "Kills", "Down"])
+        tbl = QTableWidget(0, 8)
+        tbl.setHorizontalHeaderLabels(["Fight", "Start", "End", "Minutes", "Damage dealt", "Damage taken", "Kills", "Down"])
         tbl.setEditTriggers(QAbstractItemView.NoEditTriggers)
         tbl.setSelectionBehavior(QAbstractItemView.SelectRows); tbl.setSelectionMode(QAbstractItemView.SingleSelection)
         tbl.verticalHeader().setVisible(False); tbl.setWordWrap(False)
@@ -6382,7 +6382,7 @@ class SessionSummaryDialog(QDialog):
         self.fight_table.setRowCount(len(self.fights))
         for i, f in enumerate(self.fights):
             name = heading(f, i + 1) + (" (contest or game)" if f["contest"] else " ⚑" if f["maybe_contest"] or f["missed"] else "")
-            for c, v in enumerate((name, self.fmt_time(f["start"])[:8], f"{f['minutes']:g}", f["damage_dealt"], f["damage_taken"],
+            for c, v in enumerate((name, self.fmt_time(f["start"])[:8], self.fmt_time(f["end"])[:8], f"{f['minutes']:g}", f["damage_dealt"], f["damage_taken"],
                                    count(f["kills"]), count(f["falls"]))):
                 self.fight_table.setItem(i, c, QTableWidgetItem(str(v)))
         self.fight_table.resizeRowsToContents()

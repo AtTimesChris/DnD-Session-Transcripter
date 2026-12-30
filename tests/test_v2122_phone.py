@@ -30,7 +30,7 @@ class Link:
     def status(self):
         if self.wrong: raise ValueError(self.wrong)
         return HOME
-    def switch_on(self, port): self.did.append(("on", port))
+    def switch_on(self, port, to=None): self.did.append(("on", port, to) if to else ("on", port))
     def switch_off(self, port): self.did.append(("off", port)); return True
     def check(self, address): self.did.append("checked")
     def who(self, address): return {MINE: ("Me@example.com", "dev1", "my-phone"), "100.64.0.3": ("me@example.com", "dev2", "my-tablet"), "100.64.0.9": ("other@example.com", "dev9", "x")}.get(address, ("", "", ""))
@@ -78,7 +78,7 @@ def window(app, tmp_path_factory):
     from app.config import load_config
     from app.database import Database
     from app.main_window import MainWindow
-    cfg = copy.deepcopy(load_config()); theme.configure(cfg); tmp = tmp_path_factory.mktemp("phone")
+    cfg = copy.deepcopy(load_config()); theme.configure(cfg); tmp = tmp_path_factory.mktemp("phone"); cfg["data_dir"] = str(tmp)   # phone_door.json is written there
     db = Database(str(tmp / "probe.sqlite3")); db.create_campaign("Probe")
     w = MainWindow(db, cfg, logging.getLogger("probe")); w.show(); app.processEvents()
     w.campaign_list.setCurrentRow(-1); w.campaign_list.setCurrentRow(0); app.processEvents()
@@ -183,7 +183,7 @@ def test_tailscale_is_asked_and_other_things_you_share_are_left():
     did = []
     def call(args): did.append(args); return True, "{}" if "status" in args else ""
     L.switch_on(8765, call); L.switch_off(8765, call)
-    assert did[1:] == [["serve", "--bg", "--tcp=8765", "--proxy-protocol=1", "tcp://127.0.0.1:8765"], ["serve", "--tcp=8765", "off"]] and not any("funnel" in a for a in sum(did, []))
+    assert did[1:] == [["serve", "--bg", "--tls-terminated-tcp=8765", "--proxy-protocol=1", "tcp://127.0.0.1:8765"], ["serve", "--tls-terminated-tcp=8765", "off"]] and not any("funnel" in a for a in sum(did, []))
     with pytest.raises(ValueError): L.switch_on(8765, lambda a: (True, mine.replace("127.0.0.1:8765", "127.0.0.1:3000")))
 
 
@@ -539,7 +539,7 @@ def test_the_window_that_switches_it_on(window, app):
     pump(lambda: win._found or win.who.count() > 1); win._show(); assert [win.who.itemText(i) for i in range(3)] == ["Any device of mine, paired with a code", "Only my-phone, no code", "Only my-tablet, no code"]
     page.link.wrong = "Tailscale is not connected on this PC."; win.switch.click(); pump(lambda: not win._waiting); assert "not connected" in win.state.text() and page.server is None
     page.link.wrong = ""; win.switch.click(); pump(lambda: not win._waiting)
-    assert "http://pc.example.ts.net:" in win.state.text() and len(win.code.text()) == 9 and w.phone_awake
+    assert "https://pc.example.ts.net:" in win.state.text() and len(win.code.text()) == 9 and w.phone_awake
     win.who.setCurrentIndex(1); win.who.activated.emit(1); assert page.server.device["id"] == "dev1" and not win.code.text() and "Only my-phone" in win.state.text(); page.only({})
     win.close(); assert page.server is not None; page.off(); assert not w.phone_awake
 

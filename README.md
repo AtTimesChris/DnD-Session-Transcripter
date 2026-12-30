@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.144
+# Local SessionKeeper — v2.145
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,11 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.144 (current)
+## v2.145 (current)
 
-- **Fights tab:** an End column beside Start. More stats says the end too, and now lists the same fights as the Fights tab.
-- **Fights tab, hit points:** everybody who was in the fight has a row, also when no damage or healing was heard for them (they were listed under "Nothing said about", which read as if they had not been there). New: hit points at the start, so what was left from the fight before is in sight. Only somebody with no roll, damage or healing at all in the fight is named apart.
-- **Compare and merge re-transcribed range:** the new text can be corrected before it is used: double-click it, press F2 or **Edit new text…**. The current text is shown above it to compare or copy from, an emptied box leaves that line out, and the row is set to Use new. A row with Reviewed lines stays kept until you choose otherwise. Closing the window asks first when you corrected something.
+- **The phone page is on https.** Tailscale holds the certificate; HTTPS certificates must be switched on in your Tailscale account. The address changes from http to https: put it on the Home Screen again, and pair again if a code is asked. This is also what working without the PC will need later.
+- **File → Work from your phone… → Let the phone's link switch this on by itself** (off until you tick it). A small watcher then starts with Windows and waits. Is the program open, opening the link switches the page on. Is it closed, the phone shows Start SessionKeeper.
+- **What the watcher can do is only that:** switch the page on, or start this program with one fixed command. It does not open the database, listens on this PC only, and lets in the same phones as the page. Forget phones and another choice under Who may use it count at once. Untick it and it stops and is taken out of Windows' startup.
+- **A page that the phone switched on goes off after half an hour without a tap or sound,** so the PC may sleep again. A tap after that switches it on again.
+- It cannot wake a PC that is asleep or off.
 
 ## v2.124
 

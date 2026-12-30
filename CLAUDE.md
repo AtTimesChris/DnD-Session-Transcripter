@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.144)
+# CLAUDE.md (current: v2.145)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Local SessionKeeper: an offline Windows desktop app (Python 3.11, PySide6, SQLite) that turns D&D session recordings into
 reviewed transcripts and campaign notes. Pipeline: FFmpeg (16 kHz mono WAV in `recordings/processed_audio/`) →
 faster-whisper large-v3 (CUDA) → pyannote speaker identification → transcript editor (review, names, rolls) → Obsidian
-Markdown export. Network use: D&D Beyond (characters, book list, the game log on a click), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); the phone page (off until switched on) listens on 127.0.0.1 only and is passed on by `tailscale serve --tcp --proxy-protocol=1` (its `--http` mode gave 404s), never Funnel; What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
+Markdown export. Network use: D&D Beyond (characters, book list, the game log on a click), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); the phone page (off until switched on) listens on 127.0.0.1 only and is passed on over https by `tailscale serve --tls-terminated-tcp --proxy-protocol=1` (its `--http` mode gave 404s), never Funnel; What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
 
 ## Commands
 
@@ -46,6 +46,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Missed speech rows (v2.140): `who` (chosen by the user, never changed by voices), `voice` [speaker, score], `group`; read them with `missed_speech.speaker_of`. `|` and `{name}` there go through the editor's `_markup_plan`.
 - The phone page (v2.122, docs/PHONE_PAGE_PLAN.md): `phone_server` (HTTP, checks who asks) → `phone_desk` (on the GUI thread, one request at a time) drives the real editor and a roll finder that is not shown (`for_phone`).
   No roll or line rules in `phone_*`; nothing a request reaches may open a question on the PC (pass the answer in: `_set_outcome(reason=)`, `_save_roll(how=)`, `apply_line_changes(ask=False)`). A roll is added or edited by filling in the real `AddRollDialog` (`app/roll_form.py`) (`_roll_form(fill=)`), never shown.
+  The watcher (v2.145, `phone_door`, a process of its own, no Qt, no database): while it is on, Tailscale leads to it (8764) and it hands the connection through to the page (8765), or asks the open program for the page through
+  `one_copy`'s pipe (`main_window.phone_called`). It reads only `data/phone_door.json`; whoever changes who may use the page must `_tell` it. Tests must set `data_dir` to a folder of their own.
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the
   main window's `processing_tasks` queue starts them one at a time.
 - `transcript_editor.TranscriptEditor` rows are lazy and recycled: always use `_row_text`, `_set_row_text`,

@@ -75,6 +75,18 @@ def main():
     let_this_program_save(window._notify_main)
     window.show()
     only.on_show(lambda: one_copy.to_front(window))
+    only.on_phone(window.phone_called)   # v2.145: the phone's link was opened
+
+    def look_after_the_watcher():
+        try:
+            from . import phone_door
+            from .config import app_root
+            if phone_door.look_after(phone_door.settings_file(config["data_dir"]), app_root()):
+                logger.info("Phone link: the watcher was started afresh")
+        except Exception:
+            logger.exception("Phone link: the watcher")
+    import threading
+    threading.Thread(target=look_after_the_watcher, daemon=True, name="phone link").start()
     if note:
         from PySide6.QtCore import QTimer
         QTimer.singleShot(1500, lambda: window._notify_main(note))

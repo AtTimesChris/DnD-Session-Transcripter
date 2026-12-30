@@ -116,7 +116,7 @@ def test_the_lines_after_a_correction_are_heard_again_with_the_corrected_talk(ed
     panel.apply(0); ed.table.setCurrentCell(6, 3)
     wait(lambda: panel.kept[ed._row_edit_id(6)]["c"] != before[6], ed.app)
     assert panel.kept[ed._row_edit_id(7)]["c"] != before[7] and panel.kept[ed._row_edit_id(20)]["c"] == before[20]
-    ed._discard_unsaved = True; ed.reject(); assert ed.made[0]._ended.is_set() and panel.reader is None   # closing ends it
+    ed._discard_unsaved = True; ed.reject(); assert panel.reader is None and ed.made[0]._ended.wait(5)   # closing ends it
 
 
 def test_it_says_why_it_cannot_start(ed):

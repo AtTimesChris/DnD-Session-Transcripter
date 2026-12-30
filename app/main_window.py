@@ -2251,9 +2251,8 @@ class MainWindow(QMainWindow):
 
     def work_from_phone(self):
         """v2.122: File → Work from your phone… The page belongs to this window: closing that one leaves it on."""
-        from .phone_window import PhonePage, PhoneWindow
-        if getattr(self, "_phone", None) is None:
-            self._phone = PhonePage(self)
+        from .phone_window import PhoneWindow
+        self._phone_page()
         win = getattr(self, "_phone_win", None)
         try:
             if win is not None and win.isVisible():
@@ -2262,6 +2261,16 @@ class MainWindow(QMainWindow):
             pass   # closed before
         win = self._phone_win = PhoneWindow(self._phone, self); win.setAttribute(Qt.WA_DeleteOnClose, True)
         win.show()   # not modal: the phone is told to wait while a question is open here
+
+    def _phone_page(self):
+        from .phone_window import PhonePage
+        if getattr(self, "_phone", None) is None:
+            self._phone = PhonePage(self)
+        return self._phone
+
+    def phone_called(self):
+        """v2.145: the phone's link was opened and the watcher (phone_door) asks for the page."""
+        self._phone_page().called()
 
     def _daily_backup(self):
         """v2.88: once a day, a minute after the start, in a plain thread (a window closed meanwhile cannot crash it)."""

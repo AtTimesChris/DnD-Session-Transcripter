@@ -6,6 +6,7 @@ import gzip
 import json
 import logging
 import secrets
+import sys
 import threading
 import time
 import wave
@@ -26,19 +27,27 @@ class Refused(Exception):
         super().__init__(text); self.status, self.extra = status, extra
 
 
+class _Http(ThreadingHTTPServer):
+    allow_reuse_address = sys.platform != "win32"   # v2.145: on Windows that would let a second program listen on the same port
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        log.warning("Phone page: a connection ended early", exc_info=True)
+
+
 class PhoneServer:
     """ask(name, args) -> dict, called from the server's threads. sound(run id) -> path of its prepared recording."""
 
-    def __init__(self, pairing, ask, sound, page, port=PORT):
+    def __init__(self, pairing, ask, sound, page, port=PORT, handler=None):
         self.pairing, self.ask, self.sound, self.page = pairing, ask, sound, page
         self.hosts, self.login, self._who, self._known = {"127.0.0.1", "localhost"}, "", None, {}
         self.device, self.icon = {}, b""   # {"id", "name"}: only this device, and without a code
+        self.asked = time.monotonic()   # when somebody who may use it last asked something
         outer = self
 
-        class Handler(_Handler):
+        class Handler(handler or _Handler):
             owner = outer
-        self._http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        self._http.daemon_threads = True
+        self._http = _Http(("127.0.0.1", port), Handler)
         self.port = self._http.server_address[1]
         self._thread = threading.Thread(target=self._http.serve_forever, kwargs={"poll_interval": 0.3}, daemon=True, name="phone page")
 
@@ -131,10 +140,10 @@ class _Handler(BaseHTTPRequestHandler):
         device = self.owner.device
         if device.get("id"):
             if self.owner.is_the_device(self.caller):
-                return True
+                self.owner.asked = time.monotonic(); return True
             self._stop(403, f"This page is set to work on {device.get('name') or 'another device'} only. On the PC: File, Work from your phone."); return False
         if self._paired():
-            return True
+            self.owner.asked = time.monotonic(); return True
         self._stop(401, "Pair this phone first."); return False
 
     def _paired(self):
@@ -206,7 +215,7 @@ class _Handler(BaseHTTPRequestHandler):
             key, why = self.owner.pairing.pair(args.get("code"), args.get("name"))
             if key is None:
                 self._json(403, {"error": why}); return
-            self._json(200, {"ok": True}, [("Set-Cookie", f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")]); return
+            self._json(200, {"ok": True}, [("Set-Cookie", f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict")]); return
         if not self._may():
             return
         try:

@@ -62,23 +62,23 @@ def taken(text, port):
     except ValueError:
         return False
     mine = (data.get("TCP") or {}).get(str(port))
-    return mine is not None and mine.get("TCPForward") not in (f"127.0.0.1:{port}", f"localhost:{port}")
+    return mine is not None and mine.get("TCPForward") not in [f"{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (port, port - 1)]   # port - 1: phone_door
 
 
-def switch_on(port, call=run):
-    """The connection is passed on as it is, with the caller's address in front (PROXY protocol), so who() can say whose device it is. Not
-    `--http`: Tailscale 1.104.5 answered every request with a 404 of its own there (28 Dec 2026)."""
+def switch_on(port, call=run, to=None):
+    """v2.145: https. Tailscale holds the certificate and passes on what was said, with the caller's address in front (PROXY protocol), so who() can
+    say whose device it is. to: another port on this PC than the phone's (phone_door). A phone keeps a page for later only over https. Not `--http`: Tailscale 1.104.5 answered every request with a 404 of its own there (28 Dec 2026)."""
     ok, text = call(["serve", "status", "--json"])
     if ok and taken(text, port):
         raise ValueError(f"Tailscale already passes port {port} on to something else. That was left as it is.")
-    ok, text = call(["serve", "--bg", f"--tcp={port}", "--proxy-protocol=1", f"tcp://127.0.0.1:{port}"])
+    ok, text = call(["serve", "--bg", f"--tls-terminated-tcp={port}", "--proxy-protocol=1", f"tcp://127.0.0.1:{to or port}"])
     if not ok:
         raise ValueError(text or "Tailscale could not pass the page on.")
 
 
 def switch_off(port, call=run):
     """Only this page's own port: anything else you share with Tailscale stays."""
-    return call(["serve", f"--tcp={port}", "off"])[0]
+    return call(["serve", f"--tls-terminated-tcp={port}", "off"])[0]
 
 
 def who(address, call=run):
@@ -106,8 +106,8 @@ def devices(call=run):
     return read_devices(text) if ok else []
 
 
-def check(address, seconds=8):
-    """Loads the page the way a phone does. ValueError when that does not work: better known here than on the phone."""
+def check(address, seconds=40):
+    """Loads the page the way a phone does (the first time Tailscale fetches the certificate, which takes a while). ValueError when that does not work: better known here than on the phone."""
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(address, timeout=seconds) as r:
             if b"SessionKeeper" in r.read():

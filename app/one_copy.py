@@ -14,12 +14,18 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 FREE, SHOWN, SILENT = "free", "shown", "silent"
 
 
+def pipe_name(data_dir):
+    """What the open copy of this data folder listens to."""
+    return "LocalSessionKeeper-" + hashlib.sha1(str(Path(data_dir).resolve()).casefold().encode("utf-8")).hexdigest()[:16]
+
+
 class OneCopy:
     def __init__(self, data_dir):
         folder = Path(data_dir).resolve()
-        self.name = "LocalSessionKeeper-" + hashlib.sha1(str(folder).casefold().encode("utf-8")).hexdigest()[:16]
+        self.name = pipe_name(folder)
         self._lock = QLockFile(str(folder / "app.lock")); self._lock.setStaleLockTime(0)   # by program only, never by age
         self._server, self._show, self._asked = None, None, False
+        self._phone, self._phone_asked = None, False   # v2.145: the watcher (phone_door) asks for the phone page
 
     def claim(self, wait_ms=4000):
         """FREE: this is the only copy (or the folder cannot hold a lock: then there is no guard). SHOWN: another copy is
@@ -47,13 +53,32 @@ class OneCopy:
         if self._asked:
             self._asked = False; fn()
 
+    def on_phone(self, fn):
+        """fn(): switch the phone page on. The watcher asks again until it is, so a call that came too early is only kept."""
+        self._phone = fn
+        if self._phone_asked:
+            self._phone_asked = False; fn()
+
     def _called(self):
         s = self._server.nextPendingConnection()
         if s is None:
             return
         s.disconnected.connect(s.deleteLater)
+        s.readyRead.connect(lambda: self._said(s))
+        if s.bytesAvailable():
+            self._said(s)
+
+    def _said(self, s):
+        word = bytes(s.readAll())
+        if not word:
+            return
         s.write(b"ok"); s.flush()
-        if self._show is None:
+        if word.startswith(b"phone"):
+            if self._phone is None:
+                self._phone_asked = True
+            else:
+                self._phone()
+        elif self._show is None:
             self._asked = True
         else:
             self._show()

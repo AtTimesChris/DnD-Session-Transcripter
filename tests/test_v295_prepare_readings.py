@@ -21,12 +21,12 @@ def session(w, db, tmp, name, n=30):
 
 @pytest.fixture
 def heard(monkeypatch):
-    calls = []
+    calls = type("Calls", (list,), {})()
 
     def listen(model, wav, part, stop=None, progress=None, batch=8):
         calls.append([j["id"] for j in part])
         if progress: progress("x")
-        time.sleep(0.02)
+        time.sleep(calls.takes if hasattr(calls, "takes") else 0.02)
         return {j["id"]: {"text": j["text"], "r": [[9.0, j["text"].replace("wrong", "right")]]} for j in part}
     monkeypatch.setattr(o, "listen", listen); monkeypatch.setattr(o.Reader, "_whisper", lambda self: (None, None))
     return calls
@@ -59,6 +59,7 @@ def test_every_selected_session_is_read_and_kept(window, app, heard, monkeypatch
 
 
 def test_stop_keeps_what_was_heard_and_leaves_the_other_sessions(window, app, heard, monkeypatch):   # noqa: F811
+    heard.takes = 0.5   # time to press Stop between two pieces, also on a busy PC
     w, db, tmp = window; w.config["whisper_device"] = "cuda"
     a, run_a = session(w, db, tmp, "one", 600); b, run_b = session(w, db, tmp, "two")
     monkeypatch.setattr(QMessageBox, "question", lambda *x, **k: QMessageBox.Yes)

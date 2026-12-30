@@ -130,14 +130,18 @@ def damage_to(rows, party):
 def initiative(rows, start, end, party):
     """([(name, number)] highest first, [party members with no number]) of the fight. A name's last number counts. Equal numbers stand as in
     the roll finder's folder (the row's "place", v2.132)."""
-    said, place = {}, {}
+    said, place, only_die = {}, {}, {}
     for r in rows:
-        if r.get("check_kind") != "initiative" or r.get("kind") != "roll" or r.get("total") is None or not start - 180 <= float(r["start"]) <= end:
+        if r.get("check_kind") != "initiative" or r.get("kind") != "roll" or (r.get("total") is None and r.get("nat") is None) or not start - 180 <= float(r["start"]) <= end:
             continue
         name = r.get("npc") or (_who(r) if r.get("role") != "DM" else "") or "someone (name not set)"
         k = name if "not set" not in name else (name, r.get("key") or r["start"])
-        said[k], place[k] = int(r["total"]), r.get("place") if r.get("place") is not None else 99
-    order = [(k if isinstance(k, str) else k[0], n) for k, n in sorted(said.items(), key=lambda x: (-x[1], place[x[0]]))]
+        bare = r.get("total") is None   # "Nat 20", with no total said: it stands first, as in the folder
+        if bare and k in said and not only_die[k]:
+            continue   # the total they said counts, not the die they name after it
+        only_die[k] = bare
+        said[k], place[k] = int(r["nat"] if bare else r["total"]), (not (bare and r["nat"] == 20), r.get("place") if r.get("place") is not None else 99)
+    order = [(k if isinstance(k, str) else k[0], n) for k, n in sorted(said.items(), key=lambda x: (place[x[0]][0], -x[1], place[x[0]][1]))]
     names = {n.casefold() for n, _x in order}
     return order, ([p for p in party if p.casefold() not in names] if order else [])
 

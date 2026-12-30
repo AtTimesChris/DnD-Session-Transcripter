@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .run_checks import copy_db
 from .transcript_search import speaker_name
+from .clock import clock as _clock
 
 BACKUP, SETTINGS, TEXTS = "Backup", "Settings", "Current Transcriptions"
 KEEP_NEWEST, KEEP_WEEKS = 7, 8
@@ -94,11 +95,6 @@ def zip_checked(source, target, inner=None):
 
 def safe_name(text):
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(text or "")).strip(" .") or "Untitled"
-
-
-def _clock(seconds):
-    s = int(float(seconds or 0))
-    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
 
 
 def transcript_text(session, segments, speaker_map, made):

@@ -14,7 +14,7 @@ Two kinds of suggestion:
 import difflib
 import re
 
-from .rules_edition import LEVEL_THRESHOLD, LEVEL_RANK, LEVEL_LABEL
+from .rules_edition import LEVEL_THRESHOLD, LEVEL_RANK
 
 _TOKEN = re.compile(r"[A-Za-z][A-Za-z'’-]{3,}")
 _POSSESSIVE = re.compile(r"(['’]s|['’])$")
@@ -223,7 +223,7 @@ class NameIndex:
                 self.book.setdefault((key[0], len(key)), []).append(name)
             self.book_source[key] = (source, level)
 
-    def book_near(self, heard, threshold=0.0, n_words=None):
+    def book_near(self, heard, threshold=0.0):
         """The best book name for a heard word or two words, or None: (score, name, book, level). v2.47: the highest
         level with a name close enough wins (Campaign book 80%, Rules 85%, Other 92%, never below `threshold`); within
         a level, the closest. It used to be the closest of all books, any book."""
@@ -275,7 +275,6 @@ class NameIndex:
         return (heard.casefold().strip(), intended.casefold().strip()) in self.rejected
 
 
-BOOK_THRESHOLD = 0.85
 
 
 # v2.67: ordinary English words that are written with a capital (or start a sentence) and so slip past the lower-case
@@ -341,10 +340,10 @@ def sound_key(word):
 
 
 def find_suggestions(segments, index, lower_vocab, threshold=DEFAULT_THRESHOLD, skip_known=False, use_books=False,
-                     book_threshold=BOOK_THRESHOLD, include_reviewed=False):
+                     include_reviewed=False):
     """segments: dicts with _edit_id, start, speaker_id, text, speaker_confirmed.
     v2.46: skip_known: a word spelled exactly like a known name (index.known_words) is not offered. use_books: when no
-    campaign name is close, a book name at least book_threshold close is offered (kind 'book', with 'book').
+    campaign name is close, a book name close enough for its level (LEVEL_THRESHOLD) is offered (kind 'book', with 'book').
 
     Returns (suggestions, skipped_reviewed). Each suggestion is a dict:
     edit_id, start, speaker_id, heard, offset, length, options, kind ('known'|'near'), score, text.

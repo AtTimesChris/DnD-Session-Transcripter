@@ -1,6 +1,6 @@
 """Character history (v2.34): every D&D Beyond refresh of each character, newest first, with what changed."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QTableWidget,
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QListWidget, QListWidgetItem, QTableWidget,
                                QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit, QDialogButtonBox, QSplitter,
                                QTabWidget, QTreeWidget, QTreeWidgetItem)
 

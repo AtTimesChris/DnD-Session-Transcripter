@@ -6,7 +6,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.148.2"
+APP_VERSION = "2.148.4"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -22,7 +22,6 @@ def default_config() -> dict:
         "obsidian_export_vault": "",
         "obsidian_folder": "SessionKeeper",
         "allowed_extensions": [".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".mp4", ".mkv", ".webm"],
-        "auto_create_campaign_folder": True,
         "whisper_model": "large-v3",
         "whisper_device": "cuda",
         "whisper_compute_type": "int8_float16",

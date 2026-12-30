@@ -3,7 +3,7 @@ the session: hear it, read in one sentence what was understood, press Right, Fix
 folders, ticks, answers and Ctrl+Z are the same as in its list."""
 import html
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QTextBrowser, QVBoxLayout
 

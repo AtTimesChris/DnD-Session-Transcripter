@@ -10,7 +10,7 @@ to pick the lock". Nothing is summarised, so a point can be plain or a little od
 import re
 from difflib import SequenceMatcher
 
-from .points_text import KIND_NAMES, clock
+from .points_text import clock
 from .quotes import _FILLER, _TABLE
 from .stats_more import SKIP, fights
 

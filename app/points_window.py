@@ -149,10 +149,7 @@ class PointsDialog(QDialog):
         for key, fn in (("K", lambda: self.set_state("kept")), ("D", lambda: self.set_state("dismissed")), ("Space", self._play)):
             QShortcut(QKeySequence(key), self.table, activated=fn, context=Qt.WidgetShortcut)
         self.refill()
-        from .window_state import remember, separate
-        remember(self, layout=283); separate(self)
-        from .notices import attach
-        attach(self)
+        from .window_state import finish; finish(self, layout=283)
         if not self.points:   # the first time: start with what the transcript gives
             QTimer.singleShot(0, self, self._first_look)
 

@@ -252,8 +252,7 @@ class BookManagerDialog(QDialog):
         self.status = QLabel(); self.status.setWordWrap(True); layout.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
         self._fill()
-        from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, layout=283, own=False)
 
     # ---- the list ----
     def _folder(self):

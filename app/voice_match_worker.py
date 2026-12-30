@@ -1,16 +1,13 @@
 """v2.82 (B1): makes the voice fingerprint of each line and compares them (line_voice), on a thread of its own."""
 import logging
-import os
 import threading
 import time
-import warnings
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
 from . import line_voice as lv
 from .range_transcribe import SAMPLE_RATE
-from .runtime import register_nvidia_dll_dirs
 from .local_model import goes_first
 
 EDGE = 0.25          # the second fingerprint hears this much more on each side
@@ -60,14 +57,10 @@ class VoiceMatchWorker(QObject):
     cancel = stop   # v2.83: the main window's Stop and closing call it like the speaker identification worker's
 
     def _load(self):
-        register_nvidia_dll_dirs()
-        os.environ["PYANNOTE_METRICS_ENABLED"] = "0"   # no telemetry, as in diarization.py
-        warnings.filterwarnings("ignore", message=r"[\s\S]*torchcodec is not installed correctly.*")
+        from .speaker_model import load
+        pipeline, _cuda = load(self.token, self.device)
         import numpy as np
         import torch
-        from pyannote.audio import Pipeline
-        pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-community-1", token=self.token or None)
-        pipeline.to(torch.device("cuda" if self.device == "cuda" and torch.cuda.is_available() else "cpu"))
         if self.find_overlaps is None:
             self.find_overlaps = lambda samples: self._two_voices(pipeline, torch, samples)
         model = pipeline._embedding   # the voice model inside Community-1 (pyannote.audio is pinned at 4.0.7)

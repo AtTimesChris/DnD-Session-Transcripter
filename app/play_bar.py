@@ -8,8 +8,8 @@ STEP = 5   # seconds back and forward
 
 
 def clock(ms):
-    s = max(0, int(ms or 0)) // 1000
-    return f"{s // 3600}:{s % 3600 // 60:02}:{s % 60:02}"
+    from .clock import clock as of
+    return of(int(ms or 0) // 1000)
 
 
 class _Slider(QSlider):

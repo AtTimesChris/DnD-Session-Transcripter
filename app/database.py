@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS processing_tasks (
 );
 
 
+-- From before a recording could have several versions (transcript_runs). Since v2.148.4 nothing is written here any more: it was a second copy of the
+-- newest version at every save. Old rows stay; get_transcript and the start read them only for a recording without a version.
 CREATE TABLE IF NOT EXISTS transcripts (
     id TEXT PRIMARY KEY,
     recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
@@ -743,13 +745,6 @@ class Database:
                 (run_id, recording_id, language, model_name, device, compute_type,
                  text_content, segments_json, metadata_json, text_content, segments_json, stamp)
             )
-            self.conn.execute(
-                "INSERT INTO transcripts(id,recording_id,language,model_name,text_content,segments_json,created_at) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(recording_id) DO UPDATE SET "
-                "language=excluded.language, model_name=excluded.model_name, text_content=excluded.text_content, "
-                "segments_json=excluded.segments_json, created_at=excluded.created_at",
-                (str(uuid.uuid4()), recording_id, language, model_name, text_content, segments_json, stamp)
-            )
             self.conn.execute("UPDATE recordings SET status=? WHERE id=?", ("Partially transcribed" if partial else "Transcribed", recording_id))
             self.conn.execute("UPDATE processing_jobs SET stage=?, progress=?, updated_at=? WHERE recording_id=?",
                               (job_stage, progress, stamp, recording_id))
@@ -861,10 +856,6 @@ class Database:
             self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM roll_log WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM roll_overrides WHERE run_id=?", (run_id,))
-            newest = self.conn.execute("SELECT * FROM transcript_runs WHERE recording_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (recording_id,)).fetchone()
-            if newest:
-                self.conn.execute("UPDATE transcripts SET language=?,model_name=?,text_content=?,segments_json=?,created_at=? WHERE recording_id=?",
-                    (newest["language"], newest["model_name"], newest["text_content"], newest["segments_json"], newest["created_at"], recording_id))
         return True
 
     def _history_snapshot_due(self, run_id):
@@ -939,8 +930,6 @@ class Database:
             total, reviewed, samples = self._segment_counts(new_segments)
             self.conn.execute("UPDATE transcript_runs SET text_content=?,segments_json=?,speaker_map_json=?,segment_count=?,reviewed_count=?,sample_count=? WHERE id=?",
                               (text_content, segments_json, speaker_map_json, total, reviewed, samples, run_id))
-            self.conn.execute("UPDATE transcripts SET text_content=?,segments_json=?,language=?,model_name=?,created_at=? WHERE recording_id=?",
-                              (text_content, segments_json, row['language'], row['model_name'], stamp, row['recording_id']))
 
     def transcript_edit_events(self, run_id):
         return self.conn.execute("SELECT * FROM transcript_edit_events WHERE run_id=? ORDER BY edited_at, rowid", (run_id,)).fetchall()

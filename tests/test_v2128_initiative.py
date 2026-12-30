@@ -89,3 +89,17 @@ def test_a_familiars_number_stays_and_one_said_again_does_not_count(app):
     d = _dialog(lines, {}); got = [(r["character"], r["total"]) for r in d.log_rows() if r["check_kind"] == "initiative" and r["kind"] == "roll"]
     assert got == [("Mira", 20), ("Mira", 15), ("Tov", 18)] and sum(any("two numbers for Mira" in f for f in x.get("flags") or []) for x in d.all_rows) == 2
     d.close()
+
+
+def test_a_new_row_in_a_long_list_is_brought_into_view(app):
+    """v2.148.4: "+ Creature or guest" with nine people there already put its row out of sight, as if nothing had happened."""
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+    from app.initiative_dialog import InitiativeDialog
+    d = _dialog(FIGHT, {}); w = InitiativeDialog(d, d.initiative_table(_init(d))); w.resize(900, 560); w.show()
+    plus = next(b for b in w.findChildren(QPushButton) if b.text() == "+ Creature or guest")
+    for _ in range(14):
+        plus.click(); QTest.qWait(120)
+    new = w.rows[-1]["name"]
+    assert w.scroll.verticalScrollBar().maximum() > 0 and new.visibleRegion().boundingRect().height() == new.height()
+    w.close(); d.close()

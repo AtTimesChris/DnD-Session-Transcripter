@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTable
                                QDoubleSpinBox, QMessageBox, QDialogButtonBox, QInputDialog)
 
 from .corrections_dialog import ShiftCheckTable
-from .name_review import find_suggestions, context_snippet, DEFAULT_THRESHOLD, BOOK_THRESHOLD
+from .name_review import find_suggestions, context_snippet, DEFAULT_THRESHOLD
+from .clock import clock as _clock
 
 COLUMNS = ["Use", "Listen", "Time", "Speaker", "Heard", "Change to", "Why", "Context"]
 C_USE, C_PLAY, C_TIME, C_SPEAKER, C_HEARD, C_CHANGE, C_WHY, C_CONTEXT = range(len(COLUMNS))
@@ -26,11 +27,6 @@ def _why(s):
     if s["kind"] == "sound":   # v2.136
         return f"Sounds like it ({s['score']:.0%})"
     return (f"Split name ({s['score']:.0%} close)" if s["kind"] == "split" else f"Near miss ({s['score']:.0%} close)")
-
-
-def _clock(seconds):
-    s = max(0, int(seconds or 0))
-    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 class NameReviewDialog(QDialog):
@@ -155,9 +151,7 @@ class NameReviewDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._scan()
-        from .window_state import remember, separate; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
-        separate(self)   # v2.54: its own window, not always in front of the one it was opened from
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, layout=283)
 
     def keyPressEvent(self, event):
         """v2.46: Enter in the filter box does not press Apply."""

@@ -56,7 +56,7 @@ def book_edition(source_name, rules=""):
 _CORE = re.compile(r"player'?s handbook|dungeon master'?s guide|monster manual", re.I)
 
 
-def is_core(source_name, category=""):
+def is_core(source_name):
     return bool(_CORE.search((source_name or "").replace("’", "'")))
 
 
@@ -80,7 +80,7 @@ def default_level(source_name, category, rules, campaign_name, edition, title=""
     """The level a book starts at (see the module notes)."""
     if is_campaign_book(source_name, campaign_name, title):
         return "campaign"
-    if is_core(source_name, category):
+    if is_core(source_name):
         ed = book_edition(source_name, rules)
         if edition.startswith("mixed") or not edition or not ed:
             return "rules"

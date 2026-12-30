@@ -223,12 +223,11 @@ class AddRollDialog(QDialog):
                              "pick that attack and this damage goes in its folder.")
         for label, w in (("To whom", self.hurt), ("Belongs to", self.link), ("Used", self.dealt_used), ("Damage type", self.dealt_type), ("Taken as", self.dealt_as), ("", self.dealt_hint)):
             df.addRow(label, w)
-        self.link_box = self.dealt_box
         lay.addWidget(self.dealt_box)
 
         # v2.65: a saving throw (and a concentration save: the DC from the damage taken)
         self.save_box = QGroupBox("Saving throw")
-        sf = self.save_form = form(self.save_box)
+        sf = form(self.save_box)
         self.cause = combo(True, [""] + list(targets))
         self.cause.setToolTip("What it was against: the spell, trap or creature (Fireball, the hag's Frightful Presence…).")
         self.save_damage = num("not said", 0); self.save_type = combo(True, [""] + list(DAMAGE_TYPES)); self.save_type.lineEdit().setPlaceholderText("type")

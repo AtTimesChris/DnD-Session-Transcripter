@@ -13,6 +13,7 @@ What makes a line a likely quote (each adds to its score, and is named in "why")
 v2.72: each suggestion has tags (funny, campaign, in character, said again, called a quote) to filter the list by;
 table talk is marked and sorted last, and a quote can be several lines (a set-up and its pay-off)."""
 import re
+from .clock import clock
 
 MIN_WORDS, MAX_WORDS = 4, 22
 REACT_SECONDS = 8.0
@@ -177,11 +178,6 @@ def suggest_quotes(segments, kept=(), dismissed=(), limit=60, names=(), dm=(), t
     return out[:limit] if limit else out
 
 
-def clock(seconds):
-    s = int(float(seconds or 0))
-    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
-
-
 def combine_lines(lines, who):
     """Several lines kept as one quote (a set-up and its pay-off). lines: transcript lines in any order; who: a
     speaker id -> name. -> {"edit_id" (the first line's), "start", "end", "speaker_id", "speaker_name", "text"}.
@@ -220,9 +216,6 @@ def extend_text(quote_text, speaker_name, line, who, before=True):
     extra = f"{name}: {' '.join(str(line.get('text') or '').split())}"
     body = quote_text if "\n" in quote_text else f"{speaker_name or 'Unknown'}: {quote_text}"   # one line had no name on it
     return f"{extra}\n{body}" if before else f"{body}\n{extra}"
-
-
-SAID_AS = (("character", "In character"), ("table", "At the table"))
 
 
 def guess_said_as(text):

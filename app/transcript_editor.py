@@ -3,11 +3,10 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QTimer, QThread, Signal, QProcess
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QToolButton, QSizePolicy as _Policy
+from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
-    QTableWidgetItem, QPushButton, QDialogButtonBox, QHeaderView, QLineEdit, QFormLayout,
-    QGroupBox, QMessageBox, QComboBox, QInputDialog, QCheckBox, QPlainTextEdit, QSplitter, QListWidget,
-    QListWidgetItem, QAbstractItemView, QScrollArea, QTabWidget, QGridLayout, QSlider, QWidget)
+    QTableWidgetItem, QPushButton, QHeaderView, QLineEdit, QMessageBox, QComboBox, QInputDialog, QCheckBox, QPlainTextEdit, QSplitter, QListWidget,
+    QListWidgetItem, QAbstractItemView, QTabWidget, QGridLayout, QSlider, QWidget)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
 from .run_import import possible_duplicates
 from .quality import looks_repetitive
@@ -834,7 +833,6 @@ class TranscriptEditor(QDialog):
         self.pause_btn.setToolTip("Pause or resume (Ctrl+Space)")
         self.coverage_label=ElidedLabel("")
         self._coverage_tip=("Segments ticked 'Reviewed' are locked: Identify / re-check speakers never changes them, and uses them to fix the rest. About a minute per person, in short clips from different parts of the session, is a good start.")
-        self.dupe_label=QLabel(""); tone(self.dupe_label,"warn"); self.dupe_label.setWordWrap(True); self.dupe_label.hide()
         # v2.47: how much of the transcript is ticked Reviewed, as a bar
         self.review_bar=QProgressBar(); self.review_bar.setRange(0,1); self.review_bar.setValue(0); self.review_bar.setFormat("Reviewed: %v / %m lines (%p%)")
         self.review_bar.setToolTip("Lines ticked Reviewed, out of all lines in this transcript (whatever the Show filter shows).")
@@ -850,7 +848,7 @@ class TranscriptEditor(QDialog):
         review_row.addWidget(self.ear_box)
         for b in self.voice_guess_btns: review_row.addWidget(b)
         review_row.addStrut(self.tool_points_btn.sizeHint().height())
-        root.addLayout(review_row); root.addWidget(self.dupe_label)
+        root.addLayout(review_row)
         self._coverage_timer=QTimer(self); self._coverage_timer.setSingleShot(True); self._coverage_timer.setInterval(900)
         self._coverage_timer.timeout.connect(self._update_coverage)
         self.table=QTableWidget(0,7); self.table.setHorizontalHeaderLabels(["Start","End","Speaker","Transcript text","Reviewed","Sample","Said as"])

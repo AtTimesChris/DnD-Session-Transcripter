@@ -9,6 +9,7 @@ from pathlib import Path
 
 LEAST = 120.0     # seconds transcribed: less is not worth joining on to
 NEWEST_DAYS = 7
+UNSAVED = "UNSAVED"   # a checkpoint's state: done, but the version could not be saved
 
 
 def signature(model, device, compute, language, vad, style_hint, context, hotwords, levelling):
@@ -54,3 +55,18 @@ def load(path):
         return kept(json.loads(Path(path).read_text(encoding="utf-8")).get("segments"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return [], 0.0
+
+def mark_unsaved(path):
+    """v2.148.3: this run was done, but its version could not be saved: Recover offers it, and Free disk space leaves it. -> True when marked."""
+    from .transcription import replace_with_retry
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not data.get("segments"):
+        return False
+    if data.get("state") == "RUNNING":   # its last write failed too, so the end is missing: Recover offers it as it is, as a partial one
+        return True
+    temp = path.with_suffix(path.suffix + ".tmp"); temp.write_text(json.dumps(dict(data, state=UNSAVED), ensure_ascii=False), encoding="utf-8")
+    replace_with_retry(temp, path); return True

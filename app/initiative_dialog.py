@@ -1,6 +1,6 @@
 """v2.128: everybody's initiative for one fight in one table: name, number, the line it was said on. Saved by the roll finder
 (`save_initiative`), each number as a roll of its own, so stats and the Fights tab read them as before."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
@@ -29,8 +29,8 @@ class InitiativeDialog(QDialog):
         for c, t in enumerate(("Who", "Number", "Natural", "Adv / Dis", "Said on", "", "")):
             self.grid.addWidget(tone(QLabel(t), "dim"), 0, c)
         self.grid.setColumnStretch(0, 2); self.grid.setColumnStretch(4, 5)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(body); lay.addWidget(scroll, 3)
-        self.rows, self.current = [], None
+        scroll = self.scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(body); lay.addWidget(scroll, 3)
+        self.rows, self.current, self._new = [], None, None; scroll.verticalScrollBar().rangeChanged.connect(self._show_new)
         for r in table["rows"]:
             self.add(r)
         add = QPushButton("+ Creature or guest"); add.clicked.connect(lambda: self.add({"npc": True}, focus=True))
@@ -62,7 +62,7 @@ class InitiativeDialog(QDialog):
 
     # ---- the rows ----
     def _lines(self, chosen, empty="—"):
-        from .roll_finder_dialog import LineCombo
+        from .roll_form import LineCombo
         c = LineCombo(lambda: self.table.get("near")); c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); c.setMinimumContentsLength(14)
         c.addItem(empty, "")
         for s in self.table["lines"]:
@@ -94,7 +94,13 @@ class InitiativeDialog(QDialog):
             box.installEventFilter(self)
         if focus:
             self._mark(w); w["name"].setFocus()
+            self._new = w["name"]   # v2.148.4: brought into view once the list has grown (_show_new); in a long list it was added out of sight
+            QTimer.singleShot(60, self, self._show_new); QTimer.singleShot(400, self, lambda: (self._show_new(), setattr(self, "_new", None)))
         return w
+
+    def _show_new(self, *_):
+        if self._new is not None:
+            self.scroll.ensureWidgetVisible(self._new)
 
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent

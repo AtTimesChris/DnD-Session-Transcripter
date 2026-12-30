@@ -204,8 +204,7 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         self._all_timer = QTimer(self); self._all_timer.setInterval(150); self._all_timer.timeout.connect(self._play_all_tick)
         self._playing_all, self._user_paused = False, False
         self._update_status()
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, own=False)
 
     # ---- rows ----
     def _fill_row(self, r, choice=None):
@@ -623,8 +622,7 @@ class SuggestedRangesDialog(QDialog, _RowPlayback):
         self.go.clicked.connect(self._choose); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._recompute()
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, own=False)
 
     def _recompute(self, *_):
         self.ranges = self.compute(self.loose.isChecked())

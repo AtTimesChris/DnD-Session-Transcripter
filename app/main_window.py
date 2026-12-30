@@ -4,8 +4,8 @@ from PySide6.QtCore import Qt, QThread, QTimer, QProcess, QItemSelectionModel
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QListWidget, QSizePolicy,
     QListWidgetItem, QPushButton, QLabel, QTableWidget, QTableWidgetItem,
-    QFileDialog, QMessageBox, QLineEdit, QFormLayout, QGroupBox, QStatusBar,
-    QHeaderView, QAbstractItemView, QPlainTextEdit, QDialog, QDialogButtonBox, QComboBox, QToolButton, QWidget, QInputDialog, QProgressBar, QProgressDialog, QScrollArea, QGridLayout
+    QFileDialog, QMessageBox, QLineEdit, QGroupBox, QStatusBar,
+    QHeaderView, QAbstractItemView, QDialog, QDialogButtonBox, QToolButton, QWidget, QInputDialog, QProgressBar, QProgressDialog, QGridLayout
 )
 from .config import APP_VERSION
 from .dialogs import CampaignDialog
@@ -20,8 +20,7 @@ from .speaker_recheck import prune_speaker_map, summarise_report
 from .run_import import import_reviewed, summarise_import, edited_clip_keys, describe_clips
 from .corrections_dialog import LearnedCorrectionsDialog, TextReportDialog, ImportClipsDialog
 from .transcript_compare import TranscriptComparisonDialog
-from .reference_library import (read_reference, candidate_terms, source_record, DND_BOOK_CATEGORIES, guess_book_title, lookup_book_metadata, suggest_dnd_category)
-from .reference_terms_dialog import ReferenceTermReviewDialog
+from .reference_library import (source_record, DND_BOOK_CATEGORIES)
 from .campaign_dictionary import CampaignDictionaryDialog
 from .background import run_blocking_in_thread
 import json, re
@@ -86,8 +85,7 @@ class MainWindow(QMainWindow):
         self.refresh_gpu_memory()
         self._gpu_refresh_timer=QTimer(self); self._gpu_refresh_timer.setInterval(10000); self._gpu_refresh_timer.timeout.connect(self.refresh_gpu_memory); self._gpu_refresh_timer.start()
         self.statusBar().showMessage("Ready · Offline-first")
-        from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, layout=283, own=False)
 
     notice_name = "Main window"
 
@@ -498,7 +496,7 @@ class MainWindow(QMainWindow):
         self.audio_settings_btn = make_btn("Audio settings", self.audio_settings,
             "Whisper model, device and accuracy options, audio levelling, and speaker identification settings.")
         self.recover_checkpoint_btn = make_btn("Recover checkpoint", self.recover_transcription_checkpoint,
-            "Save the finished part of a transcription that was interrupted (crash or closed program) as a partial version.")
+            "Save a transcription that was cut off (a crash, a power cut) or could not be saved as a version of its own.")
         self.view_transcript_btn = make_btn("Edit transcript", self.view_selected_transcript,
             "Open the transcript version the ◀ ▶ arrows show for the selected recording in the editor. Hold Shift while clicking to choose from a list.")
         self.compare_versions_btn = make_btn("Compare versions", self.compare_selected_versions,
@@ -1931,26 +1929,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "CUDA runtime unavailable",
                     f"GPU transcription cannot start.\n\n{exc}\n\nRun INSTALL.bat and install the CUDA runtime, or select CPU / int8 in Audio settings.")
                 return
-        # v2.77 (N7): asked each time: carry your Reviewed lines into the new version
-        if not hasattr(self, "_keep_reviewed"):
-            self._keep_reviewed = {}
-        self._keep_reviewed.pop(rid, None)
-        try:
-            from .reviewed_carry import best_reviewed_run
-            old_run, n_reviewed = best_reviewed_run(self.db.transcript_runs(rid))
-        except Exception:
-            old_run, n_reviewed = None, 0
-        if old_run is not None and n_reviewed:
-            answer = QMessageBox.question(
-                self, "Keep your Reviewed lines?",
-                f"This recording has a version with {n_reviewed:,} Reviewed line(s) ({self._version_label(old_run)}).\n\n"
-                "Yes: the new version keeps those lines exactly as you left them (text, speaker, times) and uses Whisper's "
-                "new text only between them.\nNo: the new version is all new text (the old version stays as it is).",
-                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
-            if answer == QMessageBox.Cancel:
-                return
-            if answer == QMessageBox.Yes:
-                self._keep_reviewed[rid] = old_run["id"]
+        if not self._ask_keep_reviewed(rid):
+            return
         from .campaign_settings import settings_for
         cfg = settings_for(self.config, self.db, rec["campaign_id"])   # v2.82 (N170): the recording's campaign may have its own
         use_context = cfg.get("use_campaign_context", False)
@@ -2014,10 +1994,43 @@ class MainWindow(QMainWindow):
             worker.resume()
             self.statusBar().showMessage("Transcription resumed")
 
-    def _carry_reviewed(self, rid, run_id, new_segments):
+    def _ask_keep_reviewed(self, rid):
+        """v2.77 (N7): asked each time a recording with Reviewed lines gets a new version, also a recovered one (v2.148.3): carry them into it?
+        _carry_reviewed does what was answered. -> False when cancelled."""
+        if not hasattr(self, "_keep_reviewed"):
+            self._keep_reviewed = {}
+        self._keep_reviewed.pop(rid, None)
+        old_id = self._which_reviewed(rid)
+        if old_id:
+            self._keep_reviewed[rid] = old_id
+        return old_id is not None
+
+    def _which_reviewed(self, rid):
+        """The question itself. -> the version whose Reviewed lines are kept, "" for none, None when cancelled. Nothing is remembered: a recovery
+        asks while a transcription of the same recording may be running or waiting with an answer of its own."""
+        try:
+            from .reviewed_carry import best_reviewed_run
+            old_run, n_reviewed = best_reviewed_run(self.db.transcript_runs(rid))
+        except Exception:
+            old_run, n_reviewed = None, 0
+        if old_run is not None and n_reviewed:
+            answer = QMessageBox.question(
+                self, "Keep your Reviewed lines?",
+                f"This recording has a version with {n_reviewed:,} Reviewed line(s) ({self._version_label(old_run)}).\n\n"
+                "Yes: the new version keeps those lines exactly as you left them (text, speaker, times) and uses Whisper's "
+                "new text only between them.\nNo: the new version is all new text (the old version stays as it is).",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+            if answer == QMessageBox.Cancel:
+                return None
+            if answer == QMessageBox.Yes:
+                return old_run["id"]
+        return ""
+
+    def _carry_reviewed(self, rid, run_id, new_segments, old_id=None):
         """v2.77 (N7): when you said Yes at the start, put the old version's Reviewed lines into the new one (Whisper's own
         output stays as the version's raw text). -> (kept, dropped) or None."""
-        old_id = getattr(self, "_keep_reviewed", {}).pop(rid, None)
+        if old_id is None:
+            old_id = getattr(self, "_keep_reviewed", {}).pop(rid, None)
         if not old_id:
             return None
         try:
@@ -2078,7 +2091,7 @@ class MainWindow(QMainWindow):
             metadata['text_export'] = str(txt_path)
             metadata['json_export'] = str(json_path)
             self.db.update_transcript_metadata(run_id, json.dumps(metadata, ensure_ascii=False))
-            carried = self._carry_reviewed(rid, run_id, data["segments"])   # v2.77 (N7)
+            self._carry_reviewed(rid, run_id, data["segments"])   # v2.77 (N7)
             self._write_run_exports(run_id)
             partial = bool(metadata.get("stopped_early"))
             if partial:
@@ -2103,6 +2116,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             if self._queue_active_task_id: self._queue_active_task_failed=True
             self.logger.exception("Could not save transcript output")
+            kept = self._keep_unsaved(rid, payload)
             jobs = [j for j in self.db.all_jobs() if j["recording_id"] == rid]
             if jobs:
                 self.db.set_job_stage(jobs[0]["id"], "Failed", str(exc))
@@ -2110,7 +2124,8 @@ class MainWindow(QMainWindow):
             self.progress_bar.setValue(0)
             self.active_recording_id = None
             self.refresh_jobs(); self.refresh_recordings()
-            QMessageBox.critical(self, "Transcript save failed", str(exc))
+            QMessageBox.critical(self, "Transcript save failed", str(exc) + (
+                "\n\nThe transcribed text is not lost. When the cause is solved, select the recording and choose Recover interrupted transcription…" if kept else ""))
 
     def on_transcription_thread_finished(self):
         self.transcription_thread = None
@@ -2339,6 +2354,15 @@ class MainWindow(QMainWindow):
             from .notices import notify
             notify(f"Transcription failed: {self._last_task_error} (full text in logs\\LocalSessionKeeper.log)", self)
 
+    def _keep_unsaved(self, rid, payload):
+        """v2.148.3: a run that was done but could not be saved: its checkpoint is marked, so Recover offers it. -> True when it will."""
+        from .transcription_resume import mark_unsaved
+        try:
+            path = json.loads(payload.partition("\n__METADATA__\n")[2] or "{}").get("checkpoint_file")
+            return bool(path) and Path(path).name not in self._used_checkpoints(rid) and mark_unsaved(path)
+        except Exception:
+            self.logger.exception("The checkpoint of the run that could not be saved was not marked"); return False
+
     def _used_checkpoints(self, rid):
         """The checkpoint files whose lines are in a saved version already."""
         used = set()
@@ -2378,12 +2402,15 @@ class MainWindow(QMainWindow):
         candidates=sorted(folder.glob(f"{rid}_*.checkpoint.json"),key=lambda x:x.stat().st_mtime,reverse=True) if folder.exists() else []
         # Stopping a transcription already saves a partial transcript version. A checkpoint is only
         # offered when no saved version came from it (crash, closed app, failed save).
+        from .transcription_resume import UNSAVED
         saved=self._used_checkpoints(rid)
+        live=getattr(self.transcription_worker,"checkpoint_path",None) if self._audio_worker_running() else None   # the one a run is writing now is not cut off
+        if live: saved.add(Path(live).name)
         incomplete=[]
         for candidate in candidates:
             try:
                 state=json.loads(candidate.read_text(encoding="utf-8")).get("state")
-                if state in {"RUNNING","INTERRUPTED","STOPPED"} and candidate.name not in saved: incomplete.append(candidate)
+                if state in {"RUNNING","INTERRUPTED","STOPPED",UNSAVED} and candidate.name not in saved: incomplete.append(candidate)
             except Exception: continue
         candidates=incomplete
         if not candidates:
@@ -2391,7 +2418,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,"Nothing to recover",
                 "There is no unsaved transcription for this recording.\n\nWhen you press Stop, the part transcribed so far is saved automatically as a transcript version marked PARTIAL / STOPPED"
                 +(f" (this recording has {len(partial)}): open it with Edit transcript." if partial else ".")
-                +"\nRecover checkpoint is only for runs that were cut off by a crash, a power loss or closing the app.")
+                +"\nRecover checkpoint is only for runs that were cut off by a crash, a power loss or closing the app, or that could not be saved.")
             return
         path,ok=QInputDialog.getItem(self,"Recover transcription checkpoint","Choose a checkpoint:",[p.name for p in candidates],0,False)
         if not ok:return
@@ -2407,23 +2434,26 @@ class MainWindow(QMainWindow):
             payload=json.loads(selected.read_text(encoding="utf-8"))
             if not payload.get("segments"):
                 QMessageBox.information(self,"Empty checkpoint","This checkpoint does not contain any completed transcript segments."); return
+            keep=self._which_reviewed(rid)
+            if keep is None: return
             state=payload.get("state","RUNNING")
             metadata=payload.get("metadata",{})
-            metadata.update({"completion_status":"PARTIAL_INTERRUPTED" if state in {"RUNNING","INTERRUPTED"} else "PARTIAL_STOPPED",
-                             "recovered_from_checkpoint":str(selected),"checkpoint_state":state,"stopped_early":True})
+            metadata.update({"recovered_from_checkpoint":str(selected),"checkpoint_state":state})
+            if state!=UNSAVED:   # a run that was done and could not be saved says itself whether it is whole
+                metadata.update({"completion_status":"PARTIAL_INTERRUPTED" if state in {"RUNNING","INTERRUPTED"} else "PARTIAL_STOPPED","stopped_early":True})
             data_segments=payload["segments"]; text_content=payload.get("text","\n".join(x.get("text","") for x in data_segments))
             rec=self.db.get_recording(rid); campaign=self.db.get_campaign(rec['campaign_id']) if rec else None
             base=Path(self.config.get("recordings_dir","recordings"))/"Transcripts"/self._safe_name(campaign['name'] if campaign else 'Unknown Campaign')/self._safe_name(rec['filename'] if rec else rid)
             base.mkdir(parents=True,exist_ok=True); stamp=datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            stem=f"{metadata.get('model_name','unknown')}_{metadata.get('device','cpu')}_{metadata.get('compute_type','int8')}_{stamp}_PARTIAL_INTERRUPTED"
+            stem=f"{metadata.get('model_name','unknown')}_{metadata.get('device','cpu')}_{metadata.get('compute_type','int8')}_{stamp}_{metadata.get('completion_status','COMPLETE')}"
             txt_path=base/f"{stem}.txt"; json_path=base/f"{stem}.json"
             metadata.update({"text_export":str(txt_path),"json_export":str(json_path),"transcribed_until_seconds":data_segments[-1].get("end",0)})
             run_id=self.db.save_transcript(rid,metadata.get("language",""),metadata.get("model_name","unknown"),text_content,json.dumps(data_segments,ensure_ascii=False),
                 metadata.get("device","cpu"),metadata.get("compute_type","int8"),json.dumps(metadata,ensure_ascii=False))
-            txt_path.write_text(text_content,encoding="utf-8")
+            self._carry_reviewed(rid,run_id,data_segments,keep)   # v2.148.3
             self._write_run_exports(run_id)
             self.logger.info("Recovered transcription checkpoint %s as run %s (state=%s)",selected,run_id,state)
-            QMessageBox.information(self,"Checkpoint recovered",f"Recovered {len(data_segments)} completed segments as a new partial transcript version.\n\nExports saved to:\n{base}\n\nOriginal checkpoint retained:\n{selected}")
+            QMessageBox.information(self,"Checkpoint recovered",f"Recovered {len(data_segments)} completed segments as a new {'partial ' if metadata.get('stopped_early') else ''}transcript version.\n\nExports saved to:\n{base}\n\nOriginal checkpoint retained:\n{selected}")
             self.refresh_recordings()
         except Exception as exc:
             self.logger.exception("Checkpoint recovery failed")

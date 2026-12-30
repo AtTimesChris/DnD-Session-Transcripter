@@ -1,11 +1,8 @@
 """v2.83: the second voice where people talk at once, on a thread of its own: who speaks when (once per recording, kept),
 then DiCoW on the pieces with much talk-over. It only offers lines; nothing is written to a transcript."""
 import logging
-import os
 import threading
 import time
-import warnings
-from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
@@ -39,14 +36,9 @@ class TalkOverWorker(QObject):
             raise RuntimeError("Stopped.")
 
     def _who_speaks(self, samples):
-        from .runtime import register_nvidia_dll_dirs
-        register_nvidia_dll_dirs()
-        os.environ["PYANNOTE_METRICS_ENABLED"] = "0"
-        warnings.filterwarnings("ignore", message=r"[\s\S]*torchcodec is not installed correctly.*")
+        from .speaker_model import load
+        pipeline, _cuda = load(self.token, self.device)
         import torch
-        from pyannote.audio import Pipeline
-        pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-community-1", token=self.token or None)
-        pipeline.to(torch.device("cuda" if self.device == "cuda" and torch.cuda.is_available() else "cpu"))
         out = pipeline({"waveform": torch.from_numpy(samples.copy()).unsqueeze(0), "sample_rate": dicow.RATE}, hook=self._check)
         return [(round(t.start, 3), round(t.end, 3), str(g)) for t, _n, g in out.speaker_diarization.itertracks(yield_label=True)]
 

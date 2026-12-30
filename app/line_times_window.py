@@ -96,8 +96,7 @@ class TidyTimesWindow(QDialog):
         self.table.cellDoubleClicked.connect(lambda *_: self.hear()); self.table.currentCellChanged.connect(lambda *_: self.tell())
         self.group.currentIndexChanged.connect(lambda *_: self.fill())
         self.refresh(first=True)
-        from .window_state import remember, separate; remember(self); separate(self)
-        from .notices import attach; attach(self)
+        from .window_state import finish; finish(self)
 
     def refresh(self, at=0, first=False, stay=None):
         """Read afresh: the editor's lines change while this window is open."""

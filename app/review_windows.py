@@ -11,9 +11,8 @@ KEEP, REMOVE_A, REMOVE_B, MERGE = "keep", "a", "b", "merge"
 
 
 def _finish(dlg):
-    from .window_state import remember
-    from .notices import attach
-    remember(dlg); attach(dlg)
+    from .window_state import finish
+    finish(dlg, own=False)
 
 
 class DuplicateReviewDialog(QDialog):

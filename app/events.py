@@ -8,13 +8,9 @@ added by itself."""
 import re
 
 from .stats_more import fights
+from .clock import clock
 
 STATUSES = ("Open", "Done", "Dropped")
-
-
-def clock(seconds):
-    s = int(float(seconds or 0))
-    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 def overlaps(a0, a1, b0, b1):

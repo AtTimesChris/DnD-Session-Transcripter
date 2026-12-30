@@ -124,10 +124,7 @@ class RecapDialog(QDialog):
         for k, fn in (("Space", self._play), ("Delete", self.remove)):
             QShortcut(QKeySequence(k), self.table, activated=fn, context=Qt.WidgetShortcut)
         self.refill()
-        from .window_state import remember, separate
-        remember(self, layout=286); separate(self)
-        from .notices import attach
-        attach(self)
+        from .window_state import finish; finish(self, layout=286)
 
     def showEvent(self, event):
         super().showEvent(event); self._fit.start()

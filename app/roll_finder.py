@@ -292,7 +292,7 @@ _MISHEARD = [   # v2.78 (#14): words Whisper writes for roll words; flagged only
     (re.compile(r"\bnot (?:a |an )?(?:20|twenty)\b", re.I), "“not 20” may be “nat 20”"),
     (re.compile(r"\bnot (?:a )?(?:1|one)\b(?!\s+(?:of|more|bit|thing|time))", re.I), "“not 1” may be “nat 1”"),
     (re.compile(r"\b(?:two|too|2) hit\b", re.I), "“two hit” may be “to hit”"),
-    (re.compile(r"\b(?:rolled|got|roll|a|is|that's)\s+(?:a\s+)?for\b(?!\s+(?:the|a|an|my|your|his|her|it|this|that|me|you|him|them|us))", re.I),
+    (re.compile(r"\b(?:(?:rolled|got|a|is|that's)\s+(?:a\s+)?|roll\s+a\s+)for\b(?!\s+(?:the|a|an|my|your|his|her|it|this|that|me|you|him|them|us))", re.I),
      "“for” may be “four”"),
     (re.compile(r"\b(?:rolled|got|a|an|is|that's)\s+ate\b", re.I), "“ate” may be “eight”"),
 ]
@@ -870,7 +870,7 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 check = ("healing", None); unasked = True   # v2.58: "You get seven." after "Can anyone heal him?"
         if not check and not in_window:
             check = unasked_roll(text); unasked = bool(check)
-            if check == ("damage", None) and speaker not in dm and dm and _echo_of_taken(ordered, i, t, dm, text):
+            if check == ("damage", None) and speaker not in dm and dm and _echo_of_taken(ordered, i, t, text):
                 check, unasked = None, False   # v2.61: "You deserve that two bludgeoning damage": the DM's damage said again
         elif not check and current["check"][0] in ("damage", "dc") and unasked_roll(text) == ("unknown", None):
             check = ("unknown", None); unasked = True   # "17 plus 6" just after someone talked about damage is a new d20 roll
@@ -1487,7 +1487,7 @@ def _dm_number_soon(ordered, i, t, dm, within=20.0):
     return False
 
 
-def _echo_of_taken(ordered, i, t, dm, text, within=10.0):
+def _echo_of_taken(ordered, i, t, text, within=10.0):
     """v2.61: a player repeating the damage the DM just said someone took ("You deserve that two bludgeoning damage"
     after "You took two bludgeoning damage"): not a damage roll of their own. -> bool."""
     said = {r["total"] for r in read_damage(text) if r.get("total") is not None}
@@ -2028,7 +2028,6 @@ _TAKEN = re.compile(rf"\b(?:take|takes|took|taking|suffer|suffers)\s+(?:a\s+)?(?
                     rf"|\b(?P<m>{_NUM})\s*(?:points? of\s*)?(?:\w+\s)?damage\s+(?:to you|as you|on you|to him|to her)\b", re.I)
 _NOT_TAKEN = re.compile(r"\b(?:would(?:'ve| have)?|could(?:'ve| have)?|might(?:'ve| have)?|should(?:'ve| have)?|if (?:you|he|she|they|it|i|we) "
                          r"(?:had|hadn'?t|did|didn'?t|were|weren'?t))\b[^.?!]{0,40}$", re.I)
-_DEALT_BY_YOU = re.compile(rf"\byou\s+(?:do|deal|did|dealt|hit (?:it |him |her |them )?for)\s+(?P<n>{_NUM})\b", re.I)
 
 
 def detect_outcome(event, segments, window=20.0):
@@ -2294,7 +2293,6 @@ STAT_KEYS = ("rolls", "pass", "fail", "unknown", "nat20", "nat1", "attacks", "hi
 
 
 # ---------- v2.53: combat: targets, kills, going down, dying -------------------------------------
-EFFECTS = {"killed": "Killed it", "down": "Went down", "died": "Died"}
 _KILLED = re.compile(r"\b(?:that|this|it|which) (?:kills|killed)\b|\bkills? (?:it|him|her|them|the \w+)\b|\byou kill(?:ed)?\b"
                      r"|\b(?:it|he|she|they) dies\b|\b(?:it|he|she|they)(?:'s| is| are|'re) dead\b|\bdead on the floor\b"
                      r"|\bdrops? (?:dead|to the (?:ground|floor))\b|\bfalls? (?:dead|down dead)\b|\bhis head off\b"

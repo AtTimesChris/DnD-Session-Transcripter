@@ -135,8 +135,7 @@ class PeopleWindow(QDialog):
         self.show_about(); self.show_differences(); QTimer.singleShot(0, self, self._read_voices)   # after the window is there: it reads every Reviewed transcript
         self.note.setText("Nothing is saved until you press Save. A character that is not in Campaign names yet can be typed too; add it there for its other names."
                           if self.first else "Nobody yet: add the people at your table, and they are offered in the editor from the first session on.")
-        from .window_state import remember, separate; remember(self); separate(self)
-        from .notices import attach; attach(self)
+        from .window_state import finish; finish(self)
 
     def _read_names(self):
         """Campaign names as they are now: every name, the characters to choose from, and each one's other names."""

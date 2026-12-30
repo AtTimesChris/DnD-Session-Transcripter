@@ -5,7 +5,7 @@ nothing plays on in an empty room; what you start on the PC yourself is left alo
 import time
 
 from PySide6.QtCore import QTimer
-from PySide6.QtMultimedia import QMediaDevices, QMediaPlayer
+from PySide6.QtMultimedia import QMediaDevices
 
 from .phone_server import Refused
 

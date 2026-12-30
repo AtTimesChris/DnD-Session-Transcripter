@@ -6,17 +6,13 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QComboBox, QTe
 
 from .compare_logic import load_segments, build_view, describe_run, edit_report
 from .theme import tone, dim_span   # v2.46.1: shared colours
+from .clock import long_clock as _clock
 
 MAX_PANELS = 4
 YELLOW = "background-color:#c99700; color:#000000;"   # word differs
 GREEN = "background-color:#2f7d4f; color:#ffffff;"    # line only exists in this version
 RED = "background-color:#a8453a; color:#ffffff;"      # reference line missing from another version
 STYLE_FOR_KIND = {"changed": YELLOW, "only": GREEN, "missing": RED}
-
-
-def _clock(seconds):
-    s = int(max(0, seconds))
-    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 class _Panel(QWidget):
@@ -91,8 +87,7 @@ class TranscriptComparisonDialog(QDialog):
             w.toggled.connect(self.refresh)
         self.min_changed.valueChanged.connect(self.refresh)
         self.refresh()
-        from .window_state import remember; remember(self)   # v2.46.1: opens at the size and place you left it
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, own=False)
 
     # ---- panels
     def _label(self, r):

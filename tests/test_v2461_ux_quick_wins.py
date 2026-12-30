@@ -66,7 +66,7 @@ def test_every_working_window_remembers_its_size():
     from app.transcript_compare import TranscriptComparisonDialog
     for cls in (MainWindow, TranscriptEditor, RollFinderDialog, NameReviewDialog, AlternativesDialog, RangeMergeDialog,
                 SuggestedRangesDialog, BookManagerDialog, CampaignDictionaryDialog, TranscriptComparisonDialog):
-        assert "remember(self" in inspect.getsource(cls.__init__), cls.__name__
+        assert any(w in inspect.getsource(cls.__init__) for w in ("finish(self", "remember(self")), cls.__name__   # window_state.finish: size and place, own window, note bar
 
 
 def test_tones_are_one_palette(app):

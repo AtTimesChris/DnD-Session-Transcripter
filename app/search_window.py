@@ -10,11 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QVBoxLayout)
 
 from .transcript_search import highlight_html, search_runs
-
-
-def fmt_time(t):
-    t = int(float(t or 0))
-    return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}"
+from .clock import clock as fmt_time
 
 
 class TranscriptSearchDialog(QDialog):

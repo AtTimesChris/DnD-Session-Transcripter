@@ -4,7 +4,6 @@ Only its rolls that no row stands for are offered, in Possible rolls; nothing of
 The file: {"run", "made_by", "rolls": [{"t", "edit_id", "who", "kind", "skill", "total", "nat", "adv", "outcome", "sure", "why"}]}."""
 from .roll_eval import answer_family, row_family, row_total
 
-FOLDER = "second_reading"
 SAME_NUMBER = 20.0   # seconds: the same number of the same family
 NEAR = 6.0           # ... or any number of the same family
 LEFT_OUT = ("npc", "other")   # no figure uses them

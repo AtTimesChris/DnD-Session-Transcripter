@@ -28,8 +28,7 @@ class SessionCheckWindow(QDialog):
         close = QPushButton("Close"); close.setAutoDefault(False); close.clicked.connect(self.close); row.addWidget(close); layout.addLayout(row)
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(150); self._timer.timeout.connect(self.refresh)
         self.refresh()
-        from .window_state import remember, separate; remember(self); separate(self)
-        from .notices import attach; attach(self)
+        from .window_state import finish; finish(self)
 
     def refresh(self):
         QApplication.setOverrideCursor(Qt.WaitCursor)

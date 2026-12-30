@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.148.2
+# Local SessionKeeper — v2.148.4
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,11 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.148.2 (current)
+## v2.148.4 (current)
 
-- **Fixed:** pressing Pause just after ■ Stop now could leave a transcription waiting for ever, with the partial transcript not saved. Pause now only tells you that it is stopping.
-- **Tidied:** three old transcription buttons that were hidden and in no menu (Transcribe selected, Pause, Stop) are gone. Whether a transcription is paused is now kept by the transcription itself. Everything you can see works as before.
-- **Tests** for pausing, going on, stopping and closing the program during a transcription: there were none.
+- **Session summary → Fights** left out anybody whose initiative was only said as "nat 20" and called them "no number found", while the Initiative folder had them. They stand first now, as in the folder.
+- **Edit initiative…**: "+ Creature or guest" in a fight with nine or more people put its new row below the part you see, as if nothing had happened. The list goes to it now.
+- **A transcript is written once at each save.** Every save also wrote a second full copy into a table from before a recording could have several versions. Nothing reads that copy when a version exists. The old copies are left where they are.
+- **Recover interrupted transcription** no longer touches the answer you gave ("keep my Reviewed lines") for a transcription of the same recording that is still running or waiting; the checkpoint a running transcription is writing is not offered; and a run that could not be saved and whose last lines are missing is recovered as a partial version, not as a whole one.
+- **Roll finder**: "Roll for stealth" no longer gets the ⚑ "“for” may be “four”"; "I rolled a for" still does.
+- Tidied inside, nothing to see: how a time is written (11 copies), the loading of the speaker model (3) and the end of every working window (19) each have one place: `clock`, `speaker_model`, `window_state.finish`.
 
 ## v2.124
 

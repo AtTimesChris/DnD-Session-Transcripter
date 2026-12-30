@@ -9,6 +9,7 @@ import difflib
 import json
 import re
 from datetime import datetime
+from .clock import long_clock as _hms
 
 _TOKEN = re.compile(r"\S+")
 _STRIP = re.compile(r"[^\w']+", re.UNICODE)
@@ -312,12 +313,6 @@ def edit_report(run, max_items=40):
     out += ["", "## Stretches of 8+ seconds where Whisper heard nothing", ""]
     out += [f"- {_hms(a)}–{_hms(b)}: {t[:120]}" for a, b, t in long_gaps[:max_items]] or ["- none"]
     return "\n".join(out) + "\n", stats
-
-
-def _hms(seconds):
-    s = int(max(0, seconds))
-    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
-
 
 
 class HeardWords:

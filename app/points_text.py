@@ -7,6 +7,7 @@ One format is used by every route (a local model, an AI of your choice through a
 Nothing read back is trusted: a time outside the session, an unknown kind or a person who is not in the session is put
 right or marked, and every point arrives as a suggestion to keep, change or dismiss (session_points)."""
 import re
+from .clock import clock
 
 KINDS = (("Fight", "⚔"), ("Down", "☠"), ("Did", "✋"), ("Said", "💬"), ("Roll", "🎲"), ("Place", "🧭"), ("Met", "👤"), ("Learned", "💡"),
          ("Plan", "📌"), ("Item", "🎒"), ("Magic", "✨"), ("Rest", "🌙"), ("Other", "•"))
@@ -19,11 +20,6 @@ _ALIAS = {"combat": "Fight", "battle": "Fight", "kill": "Down", "killed": "Down"
           "check": "Roll", "time": "Rest", "dialogue": "Said", "talk": "Said", "quote": "Said", "promise": "Said", "threat": "Said", "lie": "Said", "game": "Did"}
 _TIME = r"(\d{1,2}:\d{2}:\d{2}|\d{1,3}:\d{2})"
 _LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*\[?" + _TIME + r"\]?(?:\s*[-–]\s*\[?" + _TIME + r"\]?)?\s*\|\s*(.+)$")
-
-
-def clock(seconds):
-    s = int(float(seconds or 0))
-    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 def seconds_of(text):

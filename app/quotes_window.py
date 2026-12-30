@@ -106,10 +106,7 @@ class QuotesDialog(QDialog):
         self.refill()
         for combo in (self.kind, self.order, self.table_talk):
             combo.currentIndexChanged.connect(self._view_changed)
-        from .window_state import remember, separate
-        remember(self, layout=283); separate(self)
-        from .notices import attach
-        attach(self)
+        from .window_state import finish; finish(self, layout=283)
 
     # ---- data ----
     def _dismissed(self):

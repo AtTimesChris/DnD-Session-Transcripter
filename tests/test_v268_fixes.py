@@ -1,4 +1,4 @@
-"""v2.68: fixes from the v2.66 / v2.67 screen tests (the busy window that stayed, fold titles, rows as tall as their
+"""v2.68: fixes from the v2.66 / v2.67 screen tests (the busy window that stayed, rows as tall as their
 text, two rolls added on one ask, sorting the session list, Add roll's line lists). Made-up names only."""
 import json
 
@@ -29,17 +29,6 @@ def test_busy_window_does_not_appear_after_quick_work(app):
     loop = QEventLoop(); QTimer.singleShot(450, loop.quit); loop.exec()   # past the dialog's own 300 ms timer
     assert not [d for d in app.topLevelWidgets() if isinstance(d, QProgressDialog) and d.isVisible() and d.labelText() == "v268 probe"]
     parent.close()
-
-
-def test_fold_title_spans_the_box_and_folds_on_a_click(app):
-    from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy
-    from app.fold_box import FoldBox
-    box = FoldBox("Segments", QLabel("inside"))
-    assert isinstance(box.header, QPushButton) and box.header.sizePolicy().horizontalPolicy() == QSizePolicy.Expanding
-    assert "window-text" in box.header.styleSheet() and ":checked" in box.header.styleSheet()
-    assert box.is_open() and box.header.text().startswith("▾")
-    box.header.click()
-    assert not box.is_open() and box.header.text().startswith("▸")
 
 
 def test_two_rolls_added_on_one_ask_keep_their_own_result(app):
@@ -80,7 +69,7 @@ def test_session_list_sorts_by_a_column():
 
 
 def test_add_roll_line_lists_show_more_of_the_line(app):
-    from app.roll_finder_dialog import LINE_LABEL, LineCombo
+    from app.roll_form import LINE_LABEL, LineCombo
     assert LINE_LABEL >= 120
     c = LineCombo(lambda: "b")
     c.addItem("—", ""); c.addItem("first", "a"); c.addItem("second", "b")

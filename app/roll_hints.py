@@ -6,7 +6,7 @@ Notes, flags and guesses only: nothing here changes a choice of yours or a numbe
 import bisect
 import re
 
-from .roll_finder import _DC_SAID, _NUM, _WOULD_HAVE, check_label, detect_check, number
+from .roll_finder import _DC_SAID, _NUM, check_label, detect_check, number
 
 CHECKS = ("skill", "check", "save")
 ATTACKS = ("attack", "spell_attack", "unknown")

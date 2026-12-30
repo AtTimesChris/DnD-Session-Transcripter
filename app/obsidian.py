@@ -2,6 +2,7 @@ from pathlib import Path
 import hashlib
 import re
 from datetime import datetime
+from .clock import long_clock as _clock
 
 SUBFOLDERS = ("Sessions", "Characters", "NPCs", "Locations", "Items", "Quests", "Events", "Transcripts", "Attachments")
 
@@ -68,9 +69,6 @@ def campaign_folder(vault_path, root_folder, campaign) -> Path:
 
 
 # ----------------------------------------------------------------- transcript notes
-def _clock(seconds) -> str:
-    s = int(max(0, float(seconds or 0)))
-    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 def speaker_display(sid, speaker_map) -> str:

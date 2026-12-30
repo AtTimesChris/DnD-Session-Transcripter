@@ -91,8 +91,7 @@ class CampaignDictionaryDialog(QDialog):
         for r in range(self.table.rowCount()):
             if self._text(r,C_NAME).casefold() in played:
                 item=self.table.item(r,C_URL); item.setFlags(item.flags() & ~Qt.ItemIsEditable); item.setToolTip("A player's character: its link is set in Campaign → Player Assignment….")
-        from .window_state import remember; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, layout=283, own=False)
 
     def _append(self,name="",aliases="",category="Character",source="Manual",approved=True,url="",refreshed="",status="",aka=""):
         r=self.table.rowCount(); self.table.insertRow(r)

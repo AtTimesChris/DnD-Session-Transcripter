@@ -1,9 +1,7 @@
 import json
-import os
 import threading
 import time
 import wave
-import warnings
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 from .speaker_recheck import recheck_segments, voiceprints_to_save
@@ -106,19 +104,12 @@ class DiarizationWorker(QObject):
     def run(self):
         try:
             self._step("Loading PyTorch and checking the GPU runtime…")
+            from . import speaker_model
             register_nvidia_dll_dirs()
             import numpy as np
             import torch
-            # pyannote.audio 4.x has optional usage telemetry. This app is
-            # offline-first and does not send telemetry, so disable it before
-            # importing pyannote or constructing its pipeline.
-            os.environ["PYANNOTE_METRICS_ENABLED"] = "0"
             self._step("Loading pyannote speaker-identification components…")
-            # TorchCodec is deliberately absent: this worker supplies an in-memory
-            # waveform, so pyannote's file decoder is not used. Suppress only its
-            # expected optional-decoder warning; other warnings remain visible.
-            warnings.filterwarnings("ignore", message=r"[\s\S]*torchcodec is not installed correctly.*")
-            from pyannote.audio import Pipeline
+            speaker_model.ready()
 
             self._step("Preparing audio for speaker diarization…")
             # Resolve paths before handing them to FFmpeg or opening the WAV.
@@ -160,13 +151,7 @@ class DiarizationWorker(QObject):
             waveform = torch.from_numpy(np.ascontiguousarray(samples)).unsqueeze(0)
 
             self._step("Loading Community-1 model (first load may take a few minutes)…")
-            pipeline = Pipeline.from_pretrained(
-                "pyannote/speaker-diarization-community-1",
-                token=self.token,
-            )
-            use_cuda = self.device == "cuda" and torch.cuda.is_available()
-            self._step("Moving speaker model to GPU…" if use_cuda else "Preparing speaker model on CPU…")
-            pipeline.to(torch.device("cuda" if use_cuda else "cpu"))
+            pipeline, use_cuda = speaker_model.load(self.token, self.device, self._step)
 
             speaker_options, speaker_note = self._speaker_options()
             self._step(f"Analysing recording and identifying speakers ({speaker_note})…")

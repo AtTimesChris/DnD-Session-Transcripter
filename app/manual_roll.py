@@ -539,8 +539,6 @@ LABELS["initiative"] = {"ask": "Asked for on", "intent": None, "roll": "Roll sai
 # v2.73: what Edit roll can put on a row the finder found (as that row's choices). Anything else the window holds
 # (a natural 1 on a roll whose number was never said, a DC, re-rolls, another "Roll said on" line...) has no place on
 # the finder's row; it used to be dropped without a word.
-FILL_FIELDS = ("check", "who", "adv", "outcome", "target", "used", "effect", "note", "checked", "total")
-FILL_LINES = ("intent", "ask", "result", "target", "leap")
 _PLAIN = {"nat": "Natural", "dc": "DC", "damage": "Damage", "rerolls": "Re-rolled", "against": "Against", "cause": "Cause",
           "half": "Half damage", "order": "Initiative order", "extra_from": "Extra damage from", "extra_damage": "Extra damage",
           "ac": "AC", "shield": "Shield", "link_to": "Belongs to", "die": "Die", "dice": "Dice", "found": "Found",

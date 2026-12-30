@@ -102,6 +102,16 @@ def remember(window, key=None, layout=None):
     window.installEventFilter(_Keeper(window, key, layout))
 
 
+def finish(window, layout=None, own=True):
+    """The last line of a working window's __init__: its size and place kept, a window of its own (own=False: it stays in front of the one it
+    came from, as a window that holds up the rest does), and the yellow note bar at the bottom."""
+    remember(window, layout=layout)
+    if own:
+        separate(window)
+    from .notices import attach
+    attach(window)
+
+
 def separate(window):
     """v2.54: a window opened from another one (the editor from the main window, the roll finder from the editor) is
     its own window, not kept above the window it came from. On Windows a window with a parent is "owned": it always

@@ -12,7 +12,6 @@ Reasons it flags:
 
 Reviewed segments are not flagged (the user has already checked them); gaps are still flagged.
 """
-import math
 import re
 import wave
 

@@ -19,7 +19,7 @@ from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armo
                           detect_advantage, link_damage, repeat_flags, check_choices, DM_CHOICES, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, named, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
-                          intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later, against_with_adv,
+                          intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later,
                           against_each_adv)
 from . import fight_cast, initiative, turn_order, roll_hints   # v2.84 (initiative: v2.128)
 from .choice_steps import ChoiceSteps, certain_new_place, leave_answered, news   # v2.84
@@ -243,7 +243,6 @@ class RollFinderDialog(QDialog, _RowPlayback):
         corrected = QPushButton("What you corrected…"); corrected.clicked.connect(self._what_you_corrected)
         corrected.setToolTip("v2.69: your choices in this session grouped by what the finder got wrong (missed rolls, not a "
                              "roll, wrong Who, wrong Asked for, Pass / fail, Adv / Dis), biggest group first. Nothing changes.")
-        self.corrected_btn = corrected
         again = QPushButton("↻ Look again"); again.clicked.connect(self._look_again)
         again.setToolTip("Find the rolls again from the transcript as it is now in the editor (done by itself when you come "
                          "back to this window after editing, unless you have unapplied changes in the lines panel).")
@@ -491,9 +490,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         last = getattr(ctx, "last_log", None)
         self._log_now = last() if callable(last) else []
         self._reload()
-        from .window_state import remember, separate; remember(self, layout=283)   # v2.46.1: opens at the size and place you left it
-        separate(self)   # v2.54: its own window, not always in front of the one it was opened from
-        from .notices import attach; attach(self)   # v2.47: yellow note bar at the bottom
+        from .window_state import finish; finish(self, layout=283)
         self.table.setFocus()   # v2.121: the keys work at once (the Show list had the focus)
         if self._opened_news:   # v2.84 (N74)
             from .notices import notify
@@ -1419,7 +1416,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         people = getattr(self, "_enemy_names", {}); known = [*called, *(people.values() if isinstance(people, dict) else people)]
         return fight_cast.cast(self.segments, self._rows_now, start, until, self._enemy_ways(), lambda sid: sid in dm, party, known)
 
-    def _others_in(self, g, start, until, mine, out):
+    def _others_in(self, g):
         """Who may be in the fight too: named, but not certain, or not in the list you made."""
         have = [p["name"] for p in g["places"]] + [initiative.name_of(x) for x in g["counted"]]
         return [c for c in g.get("cast") or [] if not any(fight_cast.same(c["name"], n) for n in have)]
@@ -1480,7 +1477,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             order = initiative.order(g["counted"], **g["how"])
             until = min(fight_cast.fight_end(out, start), self._initiatives[n]["rows"][0]["start"] - 5 if n < len(self._initiatives) else 1e9)
             g["places"], mine = self._places(key, g, order, start, until)
-            g["perhaps"] = self._others_in(g, start, until, mine, out)
+            g["perhaps"] = self._others_in(g)
             for x in g["counted"]:
                 if x.get("joined"):
                     x["odd"] = "; ".join(p for p in (f"joined the fight at {self.fmt_time(x['start'])[:8]}", x["odd"]) if p)
@@ -2117,7 +2114,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
         miss on the same enemy is flagged."""
         attacks = [x for x in out if x["type"] == "roll" and not x["dm_attack"] and x["kind"] == "roll"
                    and x["check"][0] in ("attack", "spell_attack") and not x.get("repeat")]
-        self.ac_bounds = bounds = creature_ac_bounds(attacks)
+        bounds = creature_ac_bounds(attacks)
         for x in attacks:
             total = (x.get("result") or {}).get("total")
             if x.get("outcome") or x.get("manual") or not x.get("vs") or total is None:
@@ -5748,8 +5745,7 @@ class PossibleRollsDialog(QDialog):
             QShortcut(QKeySequence(str(n)), self.table, activated=lambda k=kind: self.accept_current(k))
         self.table.cellDoubleClicked.connect(lambda *_: self.accept_current())
         self.refill()
-        from .window_state import remember; remember(self, layout=283)
-        from .notices import attach; attach(self)
+        from .window_state import finish; finish(self, layout=283, own=False)
 
     def refill(self):
         keep = self.table.currentRow()
@@ -5894,8 +5890,7 @@ class OpenAsksDialog(QDialog):
             QShortcut(QKeySequence(key), self.table, activated=fn)
         self.table.cellDoubleClicked.connect(lambda *_: self.play_current())
         self.refill()
-        from .window_state import remember, separate; remember(self); separate(self)
-        from .notices import attach; attach(self)
+        from .window_state import finish; finish(self)
 
     def refill(self):
         keep = self.table.currentRow()
@@ -6561,7 +6556,7 @@ class SessionSummaryDialog(QDialog):
             QTimer.singleShot(0, lambda: opener(wanted))
 
 
-from .roll_form import AddRollDialog, LineCombo, LINE_LABEL   # v2.129: the Add / Edit roll window has a file of its own
+from .roll_form import AddRollDialog   # v2.129: the Add / Edit roll window has a file of its own
 
 
 def _mix_up(x):
@@ -6613,8 +6608,7 @@ class CorrectionsDialog(QDialog):
             row.addWidget(undo)
         row.addWidget(self.note, 1); row.addWidget(close); lay.addLayout(row)
         self.fill(groups)
-        from .window_state import remember; remember(self)
-        from .notices import attach; attach(self)
+        from .window_state import finish; finish(self, own=False)
 
     def fill(self, groups):
         from PySide6.QtWidgets import QTreeWidgetItem

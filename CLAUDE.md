@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.148.2)
+# CLAUDE.md (current: v2.148.4)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -22,7 +22,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_le
 .venv/Scripts/python.exe tools/screen_test.py [--setup] [--only ID ...] [--record]   # Claude's own tests in real windows off screen, on a copy
 ```
 
-Whole suite in about 1.5 minutes, on a copy, also while you edit: `bash tools/fast_tests.sh` (`bash tools/fast_tests.sh -k word` for a part). Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; steps in `autotest_project.py`; never two at once) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder
+Whole suite in about 1.5 minutes, on a copy, also while you edit: `bash tools/fast_tests.sh` (`bash tools/fast_tests.sh -k word` for a part). Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; steps in `autotest_project.py`; never two at once; never edit it or `app/` during a run; a step presses what the user presses with `hands.py` (`ctx.press`, `menu`, `context`, `cell`, `line`, `choose`, `fill`; boxes are answered from `ctx.next`), names in `breaks=` what is broken to prove it can fail, else its pass is refused, and in `also=` other tests it answers; `--todo` lists the tests without a step) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder
 on `PYTHONPATH`; do not change the venv. No linter or build step. New tests go in `tests/test_vNNN_*.py`.
 Patch scripts written through a Bash heredoc lose backslashes (`\\` becomes `\`, a backslash at a line end joins lines):
 use the Edit tool for lines with backslashes, and re-check with grep. Score detection changes with `app.roll_eval`
@@ -82,8 +82,9 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - `roll_finder.RESULTS_SINCE`: raise it to the new version with every change of what is found or counted, so the Campaign summary offers to work old figures out again.
 - Whisper settings (prompt = campaign names only, hotwords off, punctuation hint, faster-whisper 1.2.1) and book-name
   levels: docs/DESIGN_NOTES "Whisper settings in force". Re-test before changing them.
+- One home each (v2.148.4): `clock` (how a time is written), `speaker_model` (loads pyannote), `transcript_runs` (the table `transcripts` is only read, for recordings without a version).
 - UI: short notes via `notices.notify` / `self._notify` (yellow bar, not pop-ups); colours from `theme.tone`; working
-  windows end `__init__` with `window_state.remember(self)`, `window_state.separate(self)`, `notices.attach(self)`.
+  windows end `__init__` with `window_state.finish(self)` (size and place, a window of its own, note bar).
   A literal `&` on a button, check box or group title is written `&&`.
 
 ## Documents and releases

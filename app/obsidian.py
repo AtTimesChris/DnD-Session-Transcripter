@@ -1,15 +1,15 @@
 from pathlib import Path
 import hashlib
-import re
 from datetime import datetime
 from .clock import long_clock as _clock
+from .file_names import clean
+from .people import dm_ids
 
 SUBFOLDERS = ("Sessions", "Characters", "NPCs", "Locations", "Items", "Quests", "Events", "Transcripts", "Attachments")
 
 
 def safe_folder_name(name: str) -> str:
-    name = re.sub(r'[<>:"/\\|?*]', "-", name).strip(" .")
-    return name or "Untitled Campaign"
+    return clean(name, "-", "Untitled Campaign")
 
 
 def yaml_quote(value: str) -> str:
@@ -175,7 +175,7 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
         title = it.get("title") or Path(it["recording_name"]).stem
         transcript = it.get("transcript_name") or (safe_folder_name(Path(it["recording_name"]).stem) + " - transcript")
         who = character_of(it.get("speaker_map"), it.get("characters"))
-        dm = {sid for sid, m in (it.get("speaker_map") or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+        dm = dm_ids(it.get("speaker_map"))
         carried = carried_lines(state, it.get("segments") or (), who, clock)
         if before:   # v2.83: the last things that happened, from the points you kept
             carried = before + ([""] + carried if carried else [])

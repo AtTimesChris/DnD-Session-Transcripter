@@ -14,7 +14,7 @@ from .quality import looks_repetitive
 from .compare_logic import split_sentence_candidates, split_context_indexes, heard_words_index, words_as_heard
 from .media import LISTEN_OPTIONS, listening_cache_path, listening_command
 from .name_review import NameIndex, lowercase_vocabulary, apply_to_text
-from .people import plays, with_people
+from .people import dm_ids, plays, with_people
 from .theme import tone   # v2.46.1: shared colours
 from .elided_label import ElidedLabel, SoundNote
 from .window_state import EnterStays
@@ -199,9 +199,9 @@ class TranscriptEditor(EnterStays,QDialog):
         self._audio_recovery_attempted=False
         self._speaker_merge_undo=None
         self._draft_recovered = False
-        if self.draft_path.is_file():
+        draft = self._read_draft()
+        if draft is not None:
             try:
-                draft = json.loads(self.draft_path.read_text(encoding="utf-8"))
                 with asking():   # the note "Opening the transcript editor" waits
                     recover = QMessageBox.question(self, "Recover transcript draft", "An autosaved draft exists for this transcript. Recover the draft instead of the last saved version?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
                 if recover == QMessageBox.Yes:
@@ -335,6 +335,11 @@ class TranscriptEditor(EnterStays,QDialog):
     def _remember_removed(self,segs):
         if self.name_db is None or not hasattr(self.name_db,"meta_set") or not segs: return
         from .dedupe import fingerprint
+        raw=self.name_db.meta_get(self._removed_key())
+        try: json.loads(raw or "[]")
+        except ValueError:   # v2.152: kept beside the new list instead of written over
+            self.name_db.meta_set(f"removed_lines_damaged|{self.run.get('id','')}",raw)
+            self._notify("The list of lines you removed earlier from this transcript cannot be read: an import may bring some of them back. A new list is started; the old one is kept.")
         old=self.removed_lines(); old+= [fingerprint(x) for x in segs]
         try: self.name_db.meta_set(self._removed_key(),json.dumps(old[-2000:],ensure_ascii=False))
         except Exception: pass
@@ -1563,6 +1568,7 @@ class TranscriptEditor(EnterStays,QDialog):
         try:
             snapshot_started=time.perf_counter()
             payload = self._snapshot_payload(shared=True)
+            self._save_error=""   # the lines can be read (again): the next fault is said again
             if self.logger:
                 self.logger.debug("Transcript autosave snapshot captured | run=%s | segments=%s | capture_ms=%.1f",
                     self.run["id"], len(payload["segments"]), (time.perf_counter()-snapshot_started)*1000)
@@ -1590,8 +1596,9 @@ class TranscriptEditor(EnterStays,QDialog):
             self.playback_label.setToolTip("Autosave paused until this is fixed: "+str(exc))
             if self.logger: self.logger.warning("Transcript autosave skipped: %s", exc)
         except Exception as exc:
-            self._save_error=str(exc)
+            said, message = self._save_error, str(exc) or type(exc).__name__
             if self.logger: self.logger.exception("Could not capture transcript autosave snapshot")
+            if said!=message: self._save_failed(message)   # v2.152: it was only in the log
 
     def _start_background_save(self, payload):
         worker=TranscriptSaveWorker(self.database_path,self.run["id"],self.draft_path,payload)
@@ -1677,6 +1684,22 @@ class TranscriptEditor(EnterStays,QDialog):
             if self.autosave_callback:
                 self.autosave_callback(latest["text"],json.dumps(latest["segments"],ensure_ascii=False),json.dumps(latest["speaker_map"],ensure_ascii=False))
         self._final_autosave_flushed=True
+
+    def _read_draft(self):
+        """The draft kept on the disk, or None. v2.152: one that cannot be read is kept under another name and said (it was passed over in silence, and
+        the next edit wrote over it)."""
+        if not self.draft_path.is_file(): return None
+        try:
+            draft=json.loads(self.draft_path.read_text(encoding="utf-8"))
+            if isinstance(draft,dict) and isinstance(draft.get("segments"),list): return draft
+            why="it holds no lines"
+        except (OSError,ValueError) as exc: why=str(exc)
+        aside=self.draft_path.with_name(f"{self.draft_path.stem}.damaged_{datetime.datetime.now():%Y-%m-%d_%H%M%S}.txt")
+        try: self.draft_path.replace(aside); kept=f"It is kept as {aside.name} in the folder {aside.parent}."
+        except OSError: kept="It could not be put aside: your next change writes over it."
+        if self.logger: self.logger.warning("Autosaved draft of %s cannot be read (%s). %s",self.run["id"],why,kept)
+        QTimer.singleShot(0,self,lambda: self._notify("The autosaved draft of this transcript is damaged and cannot be used; you see the last saved version. "+kept))
+        return None
 
     def mark_saved(self):
         if self._discard_unsaved:
@@ -1840,7 +1863,7 @@ class TranscriptEditor(EnterStays,QDialog):
         return self._talk_cache
 
     def _dm_ids(self):
-        return {sid for sid,m in self.speaker_map.items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        return dm_ids(self.speaker_map)
 
     def _show_talk(self,button,seg):
         from .talk_kind import talk_of, ICON, LABEL
@@ -4124,7 +4147,7 @@ class TranscriptEditor(EnterStays,QDialog):
         def lines():
             try: return self._read_rows()
             except Exception: return []
-        dm={sid for sid,m in (self.speaker_map or {}).items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        dm=dm_ids(self.speaker_map)
         characters={}
         try:   # v2.73: to credit in-character quotes to the character
             rec=db.get_recording(self.run["recording_id"]) if hasattr(db,"get_recording") else None
@@ -4227,7 +4250,7 @@ class TranscriptEditor(EnterStays,QDialog):
             m=mapping.get(sid) if isinstance(mapping.get(sid),dict) else {}
             if (m.get("role") or "") not in ("Player","Guest"): return ""
             return plays(m,pc) or (m.get("player") or "").strip()
-        dm={sid for sid,m in mapping.items() if isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        dm=dm_ids(mapping)
         name=lambda sid: "DM" if sid in dm else character(sid)
         people=sorted({f"{name(sid)} (player {m.get('player')})" for sid,m in mapping.items() if isinstance(m,dict) and m.get("player") and name(sid)})
         return {"segments":current,"who":character,"dm":dm,"people":people,"party":sorted({character(s) for s in mapping if character(s)},key=str.casefold),
@@ -4493,7 +4516,7 @@ class TranscriptEditor(EnterStays,QDialog):
                     out[c]=c; out.setdefault(c.split()[0],c)
             return out
         for_phone=quiet and getattr(self,"from_phone",False)
-        dm_ids={k for k,m in self.speaker_map.items() if not str(k).startswith("_") and isinstance(m,dict) and (m.get("role") or "")=="DM"}
+        dm_set=dm_ids(self.speaker_map)
         first_data=[]   # v2.41: the rolls found for the "none found?" check are reused when the window opens
         found={}   # v2.124: for the phone page: the rolls are only looked for again when the lines or the people changed (0.8 s for every roll saved)
         def data():
@@ -4505,7 +4528,7 @@ class TranscriptEditor(EnterStays,QDialog):
             return dict(d)
         def find_all():
             rows=self._read_rows()
-            events=find_rolls(rows,people=spoken_names(),dm=dm_ids)
+            events=find_rolls(rows,people=spoken_names(),dm=dm_set)
             pc=self.name_db.player_characters(self.campaign_id,self.run['recording_id'])
             names=[c for c in pc.values() if c]+list(pc)
             taken=find_damage_taken(rows,names)

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import uuid
 
 from .activity_log import log_saves, result as log_result
+from .roll_refresh import VERSION_KEY
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -611,6 +612,12 @@ class Database:
                                    "WHERE r.campaign_id=? ORDER BY t.created_at DESC, t.rowid DESC", (campaign_id,)):
             best.setdefault(r["recording_id"], r)
         return list(best.values())
+
+    def best_run(self, recording_id):
+        """The version that stands for a session: the one with most Reviewed lines, the newest of those; None without a transcript. (Identify speakers
+        in the queue takes the newest on purpose: with "Both" that is the one just made. The phone puts an open one first.)"""
+        best = max(self.run_stats_list(recording_id), key=lambda r: r["reviewed"], default=None)   # newest first, and max keeps the first
+        return self.run(best["id"]) if best else None
 
     def save_line_ids(self, run_id, segments):
         """The same lines with the ids they were given (line_voice.give_ids): no text, time or speaker of a line is changed."""
@@ -1545,7 +1552,7 @@ class Database:
         """version (v2.111): the program version that worked them out (roll_refresh.out_of_date)."""
         with self.conn:
             if version:
-                self.conn.execute("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)", (f"roll_log_version|{run_id}", str(version)))
+                self.conn.execute("INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)", (VERSION_KEY.format(run_id), str(version)))
             self.conn.execute("INSERT OR REPLACE INTO roll_log(run_id,saved_at,rows_json) VALUES(?,?,?)",
                               (run_id, now_iso(), json.dumps(rows, ensure_ascii=False)))
 
@@ -1652,7 +1659,7 @@ class Database:
             log = self.conn.execute("SELECT saved_at FROM roll_log WHERE run_id=?", (run["id"],)).fetchone()
             last = self.conn.execute("SELECT MAX(edited_at) FROM transcript_edit_events WHERE run_id=?", (run["id"],)).fetchone()
             out.append({"run": run["id"], "recording": rec["id"], "name": rec["filename"], "saved": log[0] if log else None,
-                        "version": self.meta_get(f"roll_log_version|{run['id']}"), "edited": last[0] if last else None})
+                        "version": self.meta_get(VERSION_KEY.format(run['id'])), "edited": last[0] if last else None})
         return out
 
     def player_characters(self, campaign_id, recording_id=None):

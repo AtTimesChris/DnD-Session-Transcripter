@@ -18,6 +18,7 @@ import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .file_names import clean as safe_name
 from .run_checks import copy_db
 from .transcript_search import speaker_name
 from .clock import clock as _clock
@@ -136,8 +137,6 @@ def zip_checked(source, target, inner=None):
     return target
 
 
-def safe_name(text):
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(text or "")).strip(" .") or "Untitled"
 
 
 def transcript_text(session, segments, speaker_map, made):

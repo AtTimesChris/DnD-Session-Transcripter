@@ -25,6 +25,11 @@ def plays(entry, characters):
     return next((c for p, c in (characters or {}).items() if c and player and str(p).casefold() == player), "") or str(entry.get("character") or "").strip()
 
 
+def dm_ids(speaker_map):
+    """{the speaker ids of the DM} in a transcript's speaker map (names that start with "_" are notes, not speakers)."""
+    return {sid for sid, m in (speaker_map or {}).items() if not str(sid).startswith("_") and isinstance(m, dict) and (m.get("role") or "") == "DM"}
+
+
 def load(db, campaign_id):
     """[{"player", "role", "nicknames", "character", "other_characters", "also", "hidden", "kept", "voices", "seconds", "sessions"}],
     the DM first, then by how many sessions they are in. kept: saved in the People window."""

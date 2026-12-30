@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from .clock import length
 from .config import APP_VERSION
 from .dialogs import CampaignDialog
+from .file_names import clean as safe_name
 from .obsidian import export_campaign_stub, export_session_transcripts
 from .recap_window import for_note as recap_for_note, stale as recap_stale
 from .vault_import import scan_vault
@@ -401,7 +402,7 @@ class MainWindow(QMainWindow):
         if not path or getattr(self, "_copying", False):
             return
         import threading
-        logger, backups = self.logger, self.config.get("backups_dir", "backups")
+        logger, backups, answer = self.logger, self.config.get("backups_dir", "backups"), []
 
         def work():
             from .run_checks import copy_before_run
@@ -409,12 +410,22 @@ class MainWindow(QMainWindow):
                 out, removed = copy_before_run(path, backups)
                 if out:
                     logger.info("Database copy before the run: %s (older ones removed: %d)", out, len(removed))
-            except Exception:
+                answer.append("")
+            except Exception as exc:
                 logger.exception("Database copy before the run failed")
+                answer.append(str(exc) or type(exc).__name__)
             finally:
                 self._copying = False
         self._copying = True
         threading.Thread(target=work, daemon=True, name="database copy").start()
+        poll = QTimer(self); poll.setInterval(500)
+
+        def look():   # on the window's own thread
+            if answer:
+                poll.stop(); poll.deleteLater()
+                if answer[0]:   # v2.152: it was only in the log
+                    self._notify_main(f"No safety copy of the database was made before this run: {answer[0]}. The run goes on.")
+        poll.timeout.connect(look); poll.start()
 
     def _note_disk_space(self):
         """v2.82 (N152): only a note; the run goes on."""
@@ -2108,7 +2119,7 @@ class MainWindow(QMainWindow):
             self._carry_reviewed(rid, run_id, data["segments"])   # v2.77 (N7); v2.149: before the text files, which may fail
             rec = self.db.get_recording(rid)
             campaign = self.db.get_campaign(rec['campaign_id']) if rec else None
-            base = Path(self.config.get("recordings_dir", "recordings")) / "Transcripts" / self._safe_name(campaign['name'] if campaign else 'Unknown Campaign') / self._safe_name(rec['filename'] if rec else rid)
+            base = Path(self.config.get("recordings_dir", "recordings")) / "Transcripts" / safe_name(campaign['name'] if campaign else 'Unknown Campaign') / safe_name(rec['filename'] if rec else rid)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             stem = f"{model_name}_{device}_{compute_type}_{stamp}_{run_id[:8]}_{metadata.get('completion_status', 'COMPLETE')}"
             txt_path = base / f"{stem}.txt"
@@ -2224,10 +2235,6 @@ class MainWindow(QMainWindow):
                        "raw_segments":json.loads(row['raw_segments_json'] or "[]") if 'raw_segments_json' in row.keys() else segments,
                        "edit_history_count":self.db.transcript_edit_history_count(run_id)}   # v2.80.2: counted, not loaded (was up to 1.6 GB)
             Path(json_path).write_text(json.dumps(payload,ensure_ascii=False),encoding='utf-8')
-
-    @staticmethod
-    def _safe_name(value):
-        return re.sub(r'[<>:"/\\|?*]', "_", str(value)).strip(" .") or "Untitled"
 
     def pack_older_copies(self):
         """v2.87: pack the copies kept while editing (packed.py). A backup first; the transcripts themselves are not touched."""
@@ -2494,7 +2501,7 @@ class MainWindow(QMainWindow):
                 metadata.update({"completion_status":"PARTIAL_INTERRUPTED" if state in {"RUNNING","INTERRUPTED"} else "PARTIAL_STOPPED","stopped_early":True})
             data_segments=payload["segments"]; text_content=payload.get("text","\n".join(x.get("text","") for x in data_segments))
             rec=self.db.get_recording(rid); campaign=self.db.get_campaign(rec['campaign_id']) if rec else None
-            base=Path(self.config.get("recordings_dir","recordings"))/"Transcripts"/self._safe_name(campaign['name'] if campaign else 'Unknown Campaign')/self._safe_name(rec['filename'] if rec else rid)
+            base=Path(self.config.get("recordings_dir","recordings"))/"Transcripts"/safe_name(campaign['name'] if campaign else 'Unknown Campaign')/safe_name(rec['filename'] if rec else rid)
             base.mkdir(parents=True,exist_ok=True); stamp=datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             stem=f"{metadata.get('model_name','unknown')}_{metadata.get('device','cpu')}_{metadata.get('compute_type','int8')}_{stamp}_{metadata.get('completion_status','COMPLETE')}"
             txt_path=base/f"{stem}.txt"; json_path=base/f"{stem}.json"
@@ -2654,11 +2661,9 @@ class MainWindow(QMainWindow):
     def open_points(self):
         """v2.83: What happened of the selected session, of its most Reviewed version (v2.141: without the editor on screen)."""
         rid = self.selected_recording_id()
-        runs = self.db.transcript_runs(rid) if rid else []
-        if not runs:
+        run = self.db.best_run(rid) if rid else None
+        if run is None:
             self._notify("Select a session with a transcript first."); return
-        reviewed = {x["id"]: x["reviewed"] for x in self.db.run_stats_list(rid)}
-        run = max(runs, key=lambda r: (reviewed.get(r["id"], 0), r["created_at"] or ""))
         self._open_beside(run, rid, lambda e: e.points_window())
 
     def load_points_folder(self):
@@ -2672,21 +2677,25 @@ class MainWindow(QMainWindow):
             return
         files = {p.stem: p for p in Path(folder).glob("*.txt")}
         party = sorted(c for c in self.db.player_characters(self.current_campaign_id).values() if c)
-        found = []
+        found, refused = [], []
         for rec in self.db.recordings(self.current_campaign_id):
             names = [str(rec["display_title"] or ""), Path(rec["filename"]).stem]
             path = files.get(file_for_session(names, files))
-            runs = self.db.transcript_runs(rec["id"]) if path else []
-            if runs:
-                length = max((float(s.get("end") or 0) for s in json.loads(runs[0]["segments_json"] or "[]")), default=0.0)
-                points, _bad = parse_points(path.read_text(encoding="utf-8-sig", errors="replace"), length, party)
+            run = self.db.best_run(rec["id"]) if path else None
+            if run is not None:
+                length = max((float(s.get("end") or 0) for s in json.loads(run["segments_json"] or "[]")), default=0.0)
+                points, bad = parse_points(path.read_text(encoding="utf-8-sig", errors="replace"), length, party)
+                if bad:   # v2.152: it was not said
+                    refused.append(f"{names[0] or names[1]}: {len(bad)}, such as \u201c{bad[0][:80]}\u201d")
                 if points:
                     found.append((rec["id"], names[0] or names[1], settle_names(points, party)))
+        left_out = ("\n\nLeft out (after the end of the session, or not to be read):\n" + "\n".join(refused)) if refused else ""
         if not found:
-            QMessageBox.information(self, "Load AI points", "No file in that folder has the name of a session of this campaign (its title in the list, or the recording's file name)."); return
+            QMessageBox.information(self, "Load AI points", "Nothing to add." + left_out if refused else
+                                    "No file in that folder has the name of a session of this campaign (its title in the list, or the recording's file name)."); return
         listed = "\n".join(f"{name}: {len(points)} points" for _rid, name, points in found)
         if QMessageBox.question(self, "Load AI points", f"Add these as suggestions to check?\n\n{listed}\n\nThey take the place of suggestions you have not touched; points you kept, "
-                                "changed or dismissed stay.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                                "changed or dismissed stay." + left_out, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
             return
         total = 0
         for rid, _name, points in found:
@@ -3194,7 +3203,7 @@ class MainWindow(QMainWindow):
             worker = VoiceMatchWorker(self.config.get("recordings_dir", "recordings"), rec["id"], rec["original_path"], lines, own, others, known, token,
                                       self.config.get("diarization_device", "cpu"), overlaps=self.db.overlaps(rec["id"]))
         except Exception:
-            self.logger.exception("Match voices after Identify speakers could not start")
+            self.logger.exception("Match voices after Identify speakers could not start"); self._step_not_done("Match voices")
             return False
         self._voice_follow_roles = roles
         self._start_follow(worker, run_id, "Match voices", "Comparing each line's voice…", self._voices_after_done)
@@ -3229,11 +3238,10 @@ class MainWindow(QMainWindow):
             self._notify("Wait until the run that is going on has finished."); return
         todo, lines = [], 0
         with saying(f"Looking which lines of {len(ids)} session(s) could be listened to again…", self):
-            sessions = [(rid, self.db.get_recording(rid), self.db.transcript_runs(rid)) for rid in ids]
-            for rid, rec, runs in sessions:
-                if not rec or not runs:
+            sessions = [(rid, self.db.get_recording(rid), self.db.best_run(rid)) for rid in ids]
+            for rid, rec, run in sessions:
+                if not rec or run is None:
                     continue
-                run = max(runs, key=lambda r: (int(r["reviewed_count"] or 0), str(r["created_at"])))
                 cfg = settings_for(self.config, self.db, rec["campaign_id"])
                 if cfg.get("whisper_device", "cpu") != "cuda":
                     self._notify("Other readings need Whisper on the graphics card (Audio settings)."); return
@@ -3298,7 +3306,7 @@ class MainWindow(QMainWindow):
             if not o.session_jobs(self.db, rec["campaign_id"], run, kept_for(self.db, run_id)):
                 return False   # all listened to or corrected already
         except Exception:
-            self.logger.exception("Other readings after Identify speakers could not start")
+            self.logger.exception("Other readings after Identify speakers could not start"); self._step_not_done("Other readings")
             return False
         self._readings_left, self._readings_done, self._readings_missed, self._readings_stopped = [(run_id, rec["id"])], [], [], False
         return self._readings_next(run_id)
@@ -3320,7 +3328,7 @@ class MainWindow(QMainWindow):
                 if editor.run["id"] == self._readings_run:
                     editor.readings.look_again()
         except Exception:
-            self.logger.exception("Other readings could not be saved")
+            self.logger.exception("Other readings could not be saved"); self._step_not_done("Other readings")
 
     def _readings_over(self, payload):
         from .activity_log import result as log_result
@@ -3354,7 +3362,7 @@ class MainWindow(QMainWindow):
                                               0, ms.LISTEN["beam_size"], False, clips=clips, language=cfg.get("whisper_language", "en"),
                                               options=ms.LISTEN, what="Listening to piece")
         except Exception:
-            self.logger.exception("Missed speech after Identify speakers could not start")
+            self.logger.exception("Missed speech after Identify speakers could not start"); self._step_not_done("Missed speech")
             return False
         self._missed_request = (found, segments)
         self._start_follow(worker, run_id, "Missed speech", "Listening to speech with no line…", self._missed_after_done)
@@ -3376,7 +3384,7 @@ class MainWindow(QMainWindow):
             if heard:
                 self._notify(f"Missed speech: words heard in {len(heard)} stretch(es) the transcript has no line for. Nothing was added: editor → Missed speech…")
         except Exception:
-            self.logger.exception("Missed speech after Identify speakers could not be saved")
+            self.logger.exception("Missed speech after Identify speakers could not be saved"); self._step_not_done("Missed speech")
 
     def _second_voices_after(self, run_id):
         """v2.83: the last step: what someone said while another talked (DiCoW), for the Missed speech list. Only when its model
@@ -3394,7 +3402,7 @@ class MainWindow(QMainWindow):
             worker = TalkOverWorker(self.config.get("recordings_dir", "recordings"), rec["id"], rec["original_path"], json.loads(row["segments_json"] or "[]"),
                                     turns, device=self.config.get("diarization_device", "cpu"))
         except Exception:
-            self.logger.exception("Second voices after Identify speakers could not start")
+            self.logger.exception("Second voices after Identify speakers could not start"); self._step_not_done("Second voices")
             return False
         self._start_follow(worker, run_id, "Second voices", "Hearing the second voice where people talk at once…", self._second_voices_after_done)
         self._missed_run, self._diarizing_run_id = run_id, None   # it does not write to the transcript: the editor may open meanwhile
@@ -3419,7 +3427,7 @@ class MainWindow(QMainWindow):
             if data["heard"]:
                 self._notify(f"Second voices: {len(data['heard'])} possible line(s) said while someone else talked. Nothing was added: editor → Missed speech…")
         except Exception:
-            self.logger.exception("Second voices after Identify speakers could not be saved")
+            self.logger.exception("Second voices after Identify speakers could not be saved"); self._step_not_done("Second voices")
 
     def _voices_after_done(self, data):
         from . import line_voice as lv
@@ -3443,7 +3451,7 @@ class MainWindow(QMainWindow):
                          "well: in the editor, Show → “Voice fits nobody well”.")
             self.refresh_recordings()
         except Exception:
-            self.logger.exception("Match voices after Identify speakers could not be saved")
+            self.logger.exception("Match voices after Identify speakers could not be saved"); self._step_not_done("Match voices")
             self._notify("Match voices could not be saved (see the log). The result of Identify speakers is kept.")
 
     def _save_voices(self, run_id, segments, mapping, found, roles):
@@ -3490,11 +3498,9 @@ class MainWindow(QMainWindow):
         share = bool(settings_for(self.config, self.db, camp).get("voiceprints_share_across_campaigns", True))
         work, left = [], []
         for rec in self.db.recordings(camp):
-            runs = self.db.transcript_runs(rec["id"]); title = shown_title(rec["display_title"], rec["filename"])
-            if not runs:
+            run = self.db.best_run(rec["id"]); title = shown_title(rec["display_title"], rec["filename"])
+            if run is None:
                 continue
-            reviewed = {x["id"]: x["reviewed"] for x in self.db.run_stats_list(rec["id"])}
-            run = max(runs, key=lambda r: (reviewed.get(r["id"], 0), r["created_at"] or ""))
             if any(e.run["id"] == run["id"] for e in self._open_editors):
                 left.append(f"{title} (open in the editor)"); continue
             if (Path(self.config.get("backups_dir", "backups")) / "transcript_drafts" / f"{run['id']}.json").exists():
@@ -3565,6 +3571,18 @@ class MainWindow(QMainWindow):
         self.logger.error("%s after Identify speakers failed: %s", title, message)
         self._notify(f"{title} did not work this time (see the log). The result of Identify speakers is kept.")
 
+    def _step_not_done(self, what):
+        """v2.152: a step after Identify speakers that failed (it was only in the log); said once, when the steps are over."""
+        failed = self.__dict__.setdefault("_steps_not_done", [])
+        if what not in failed:
+            failed.append(what)
+
+    def _say_steps_not_done(self):
+        failed, self._steps_not_done = getattr(self, "_steps_not_done", []), []
+        if failed:
+            self._notify(f"Not done after Identify speakers: {', '.join(failed)} (the reason is in the log). The speakers themselves are saved; "
+                         "you can start each step from the editor.")
+
     def on_diarization_thread_finished(self):
         self._close_diarization_progress()
         self.diarization_thread = None
@@ -3578,6 +3596,7 @@ class MainWindow(QMainWindow):
                 if getattr(self, step)(run_id):
                     return   # comes back here when that step is done
             self._voice_follow = None
+        self._say_steps_not_done()
         self._diarizing_run_id = None
         self.refresh_gpu_memory()
         if self._queue_active_task_id:
@@ -3719,19 +3738,18 @@ class MainWindow(QMainWindow):
             from .config import save_config
             save_config(self.config)
             message = f"Created campaign note:\n{note}" if created else f"Campaign note already exists; left unchanged:\n{note}"
-            items, notes, titles = [], [], {}
+            items, notes, titles, damaged = [], [], {}, []
             by_id = {}   # v2.77: session titles by recording id, for the Quests part
             characters = self.db.player_characters(self.current_campaign_id) if hasattr(self.db, "player_characters") else {}
             for rec in self.db.recordings(self.current_campaign_id):
-                runs = self.db.transcript_runs(rec["id"])
-                if not runs:
+                best = self.db.best_run(rec["id"])
+                if best is None:
                     continue
-                stats = {x["id"]: x["reviewed"] for x in self.db.run_stats_list(rec["id"])}
-                best = max(runs, key=lambda r: (stats.get(r["id"], 0), r["created_at"] or ""))  # most speaker-reviewed, then newest
                 try:
                     segments = json.loads(best["segments_json"] or "[]"); smap = json.loads(best["speaker_map_json"] or "{}")
-                except Exception:
-                    continue
+                except ValueError:
+                    self.logger.exception("Not exported, its lines cannot be read: %s", rec["filename"])
+                    damaged.append(shown_title(rec["display_title"], rec["filename"])); continue
                 items.append((rec["filename"], best, segments, smap))
                 # v2.72: the session note: quotes, and the roll log of that same transcript version
                 keys = rec.keys()
@@ -3749,6 +3767,8 @@ class MainWindow(QMainWindow):
                               "points": self.db.session_points(rec["id"]),   # v2.83: what happened
                               "recap": recap_for_note(self.db, rec["id"]), "recap_stale": recap_stale(self.db, rec["id"]),   # v2.86: the recap you ticked for the note
                               "quests": self.db.quests(rec["campaign_id"]) if rec["campaign_id"] else [], "titles": by_id})
+            if damaged:   # v2.152
+                message += "\n\nNOT exported, because the saved lines cannot be read (put back a backup): " + ", ".join(damaged) + "."
             # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
             from .obsidian import pending_transcript_renames
             root = self.config.get("obsidian_folder", "SessionKeeper")

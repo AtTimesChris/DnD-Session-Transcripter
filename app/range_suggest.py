@@ -12,8 +12,9 @@ Reasons it flags:
 
 Reviewed segments are not flagged (the user has already checked them); gaps are still flagged.
 """
-import re
 import wave
+
+from .words import cut as _words
 
 SAMPLE_RATE = 16000
 FRAME = 0.1  # seconds per loudness frame
@@ -35,12 +36,6 @@ LOW_CONF_MIN_WORDS = 3
 LONG_SECONDS = 25.0
 SPARSE_SECONDS, SPARSE_WPS = 8.0, 0.6
 MERGE_WITHIN, MAX_SPAN = 2.0, 90.0
-
-_WORD = re.compile(r"[a-z0-9']+")
-
-
-def _words(text):
-    return _WORD.findall(str(text or "").lower())
 
 
 def _norm(text):

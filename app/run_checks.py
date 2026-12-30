@@ -115,7 +115,7 @@ AUTO_PREFIX, AUTO_KEEP, AUTO_HOURS = "localsessionkeeper_auto_", 3, 12
 def copy_before_run(db_path, backups_dir, now=None, usage=shutil.disk_usage):
     """v2.82 (N146): a copy before a transcription or speaker run, at most one per 12 hours; the newest 3 of these
     automatic copies are kept and older ones of THIS kind removed (the user's rule, 2026-12-13). Other files in the
-    backups folder are never touched. -> (copy path or None, [removed])."""
+    backups folder are never touched. -> (copy path or None, [removed]); OSError when there is no room."""
     import time
     now = now or time.time()
     folder = Path(backups_dir); folder.mkdir(parents=True, exist_ok=True)
@@ -127,8 +127,10 @@ def copy_before_run(db_path, backups_dir, now=None, usage=shutil.disk_usage):
     autos = sorted(folder.glob(AUTO_PREFIX + "*.sqlite3"), key=made)
     if autos and now - made(autos[-1]) < AUTO_HOURS * 3600:
         return None, []
-    if not Path(db_path).is_file() or usage(str(folder)).free < 2 * Path(db_path).stat().st_size + LOW_SPACE:
+    if not Path(db_path).is_file():
         return None, []
+    if usage(str(folder)).free < 2 * Path(db_path).stat().st_size + LOW_SPACE:   # v2.152: said; it was passed over in silence
+        raise OSError("the disk with the backups folder is too full")
     out = copy_db(db_path, folder / (AUTO_PREFIX + time.strftime("%Y-%m-%d_%H%M", time.localtime(now)) + ".sqlite3"))
     autos = sorted(folder.glob(AUTO_PREFIX + "*.sqlite3"), key=made)
     removed = []

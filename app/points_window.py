@@ -18,6 +18,7 @@ from .points_text import ICON, KIND_NAMES, clock, doubts, packed, parse_points, 
 from .session_points import merge, recap_text, settle_names, suggest, with_who
 from .background import WorkBar
 from .theme import tone
+from .file_names import clean
 
 TIME, KIND, WHO, TEXT, STATE = range(5)
 _STATE = {"suggested": "to check", "kept": "✓ kept", "dismissed": "dismissed"}
@@ -473,7 +474,7 @@ class PointsDialog(QDialog):
         d = self._data()
         if d is None:
             return
-        name = re.sub(r'[<>:"/\\|?*]+', " ", self.session or "session").strip()
+        name = clean(self.session, " ", "session", together=True)
         path, _f = QFileDialog.getSaveFileName(self, "Save the session for an AI", f"export/{name} - for an AI.txt", "Text (*.txt)")
         if path:
             Path(path).write_text(request_text(d["packed"], **self._request(d)), encoding="utf-8")

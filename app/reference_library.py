@@ -64,10 +64,6 @@ def guess_book_title(path):
     return p.stem.replace("_", " ").replace("-", " ").strip()
 
 
-class GoogleBooksRateLimitError(RuntimeError):
-    """Google Books refused a request because its API quota/rate limit was reached."""
-
-
 _LAST_METADATA_REQUEST = 0.0
 
 
@@ -402,109 +398,6 @@ def book_this_is_part_of(title, catalogue):
         if s.get("url") and s.get("released") and _title_norm(s["name"]).startswith(want):
             out.append((0.6, s))
     return out[:3]
-
-
-def _google_books_lookup(title, timeout=8):
-    query = urllib.parse.urlencode({
-        "q": f'intitle:"{title}"', "maxResults": 5, "printType": "books"
-    })
-    request = urllib.request.Request(
-        "https://www.googleapis.com/books/v1/volumes?" + query,
-        headers={"User-Agent": "LocalSessionKeeper/2.16"}
-    )
-    try:
-        _space_metadata_request()
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
-        except Exception:
-            pass
-        quota_error = exc.code == 429
-        if exc.code == 403:
-            try:
-                error_payload = json.loads(detail)
-                reasons = [item.get("reason", "") for item in error_payload.get("error", {}).get("errors", [])]
-                quota_error = any(reason in {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"} for reason in reasons)
-            except Exception:
-                pass
-        if quota_error:
-            raise GoogleBooksRateLimitError(f"Google Books returned HTTP {exc.code} (quota/rate limit).") from exc
-        raise RuntimeError(f"Google Books returned HTTP {exc.code}: {detail}") from exc
-
-    candidates = []
-    for item in payload.get("items", []):
-        info = item.get("volumeInfo", {})
-        candidates.append({
-            "provider": "Google Books", "title": info.get("title", ""),
-            "subtitle": info.get("subtitle", ""), "authors": info.get("authors", []),
-            "publisher": info.get("publisher", ""), "published_date": info.get("publishedDate", ""),
-            "categories": info.get("categories", []), "description": info.get("description", "")[:500],
-            "info_link": info.get("infoLink", ""),
-        })
-    return candidates
-
-
-def _open_library_lookup(title, timeout=8):
-    """Fallback catalogue search. Only the user-entered title is transmitted."""
-    params = urllib.parse.urlencode({
-        "title": title, "limit": 5,
-        "fields": "title,author_name,publisher,first_publish_year,subject,key,edition_count,isbn",
-    })
-    _space_metadata_request()
-    request = urllib.request.Request(
-        "https://openlibrary.org/search.json?" + params,
-        headers={"User-Agent": "LocalSessionKeeper/2.16 (optional book-title metadata lookup)", "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-
-    candidates = []
-    for item in payload.get("docs", []):
-        key = item.get("key", "")
-        subjects = item.get("subject", []) or []
-        candidates.append({
-            "provider": "Open Library", "title": item.get("title", ""), "subtitle": "",
-            "authors": item.get("author_name", []) or [],
-            "publisher": (item.get("publisher", []) or [""])[0],
-            "published_date": str(item.get("first_publish_year", "") or ""),
-            "categories": subjects[:30], "description": "",
-            "info_link": ("https://openlibrary.org" + key) if key.startswith("/") else "",
-            "edition_count": item.get("edition_count", 0), "isbn": (item.get("isbn", []) or [])[:5],
-        })
-    return candidates
-
-
-@lru_cache(maxsize=128)
-def lookup_book_metadata(title, timeout=10):
-    """Try D&D Beyond, then Google Books, then Open Library; title only is sent."""
-    title = title.strip()
-    if not title:
-        return []
-
-    failures = []
-    providers = (
-        ("D&D Beyond", lambda t, timeout: ddb_book_details(t, max(timeout, 15)) or _ddb_lookup(t, timeout)),   # v2.45: catalogue first
-        ("Google Books", _google_books_lookup),
-        ("Open Library", _open_library_lookup),
-    )
-    for provider, lookup in providers:
-        try:
-            results = lookup(title, timeout)
-            if results:
-                return results
-        except Exception as exc:
-            failures.append(f"{provider}: {type(exc).__name__}: {exc}")
-
-    if failures:
-        raise RuntimeError(
-            "All online catalogue lookups failed or returned no usable match. "
-            + " | ".join(failures)
-            + " You can still import the book and choose its category manually."
-        )
-    return []
 
 
 def suggest_dnd_category(metadata):

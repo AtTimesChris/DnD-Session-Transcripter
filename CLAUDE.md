@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.151)
+# CLAUDE.md (current: v2.152)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Local SessionKeeper: an offline Windows desktop app (Python 3.11, PySide6, SQLite) that turns D&D session recordings into
 reviewed transcripts and campaign notes. Pipeline: FFmpeg (16 kHz mono WAV in `recordings/processed_audio/`) →
 faster-whisper large-v3 (CUDA) → pyannote speaker identification → transcript editor (review, names, rolls) → Obsidian
-Markdown export. Network use: D&D Beyond (characters, book list, the game log on a click), the Hugging Face model downloads (Whisper, pyannote, DiCoW), Google Books / Open Library (book details when importing books) and GitHub (the CUDA runtime installer); the phone page (off until switched on) listens on 127.0.0.1 only and is passed on over https by `tailscale serve --tls-terminated-tcp --proxy-protocol=1` (its `--http` mode gave 404s), never Funnel; What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
+Markdown export. Network use: D&D Beyond (characters, book list, the game log on a click), the Hugging Face model downloads (Whisper, pyannote, DiCoW) and GitHub (the CUDA runtime installer); the phone page (off until switched on) listens on 127.0.0.1 only and is passed on over https by `tailscale serve --tls-terminated-tcp --proxy-protocol=1` (its `--http` mode gave 404s), never Funnel; What happened may also ask a language model on this PC (only an address on this PC is accepted; for a recap `local_model` starts llama-server itself and closes it). Since 2026-12-10 the program lives in `D:\Program Files - Mine\SesshKeeper` itself; the old `v2.29` copy is gone. The version is `APP_VERSION` in `app/config.py` (also echoed in the three .bat files).
 
 ## Commands
 
@@ -19,7 +19,6 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_le
 .venv/Scripts/python.exe -m py_compile app/*.py                                        # quick syntax check
 .venv/Scripts/python.exe -m app.roll_eval [--items] [--save NAME] [--compare NAME] [--history]      # score the roll finder (copies the DB)
 .venv/Scripts/python.exe -m app.transcript_eval [--people] [--common N] [--save NAME]   # word error rate against the Reviewed text (read only)
-.venv/Scripts/python.exe tools/screen_test.py [--setup] [--only ID ...] [--record]   # Claude's own tests in real windows off screen, on a copy
 ```
 
 Whole suite in about 1.5 minutes, on a copy, also while you edit: `bash tools/fast_tests.sh` (`bash tools/fast_tests.sh -k word` for a part). Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; steps in `autotest_project.py`; never two at once; never edit it or `app/` during a run; a step presses what the user presses with `hands.py` (`ctx.press`, `menu`, `context`, `cell`, `line`, `choose`, `fill`; boxes are answered from `ctx.next`), names in `breaks=` what is broken to prove it can fail, else its pass is refused, and in `also=` other tests it answers; `--todo` lists the tests without a step) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder

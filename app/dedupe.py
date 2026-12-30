@@ -14,11 +14,9 @@
 import difflib
 import re
 
+from .words import cut as _norm_words
+
 OWN, START, END, BOTH, WORDS = "own", "start", "end", "both", "words"
-
-
-def _norm_words(text):
-    return re.findall(r"[a-z0-9']+", str(text or "").casefold())
 
 
 def group_pairs(segments, pairs):
@@ -170,7 +168,9 @@ def matches_removed(seg, removed, tolerance=2.0):
     if not removed:
         return False
     fp = fingerprint(seg)
-    return bool(fp["text"]) and any(r.get("text") == fp["text"] and abs(float(r.get("t", 0)) - fp["t"]) <= tolerance
+    bare = lambda words: str(words or "").replace("'", "").replace(" ", "")
+    mine = {bare(fp["text"]), re.sub(r"[^a-z0-9]", "", str(seg.get("text") or "").casefold())}   # the second: as kept before v2.152 ("don t", "th a")
+    return bool(fp["text"]) and any(bare(r.get("text")) in mine and abs(float(r.get("t", 0)) - fp["t"]) <= tolerance
                                     for r in removed)
 
 

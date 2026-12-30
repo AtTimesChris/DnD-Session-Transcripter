@@ -6,7 +6,8 @@ missed; words Whisper wrote that you took out are extra. The score is the word e
 (wrong + missed + extra) / your words. Lower is better.
 
 Any other transcription of the same recording is scored against the same answer: an older version in the database, or a
-trial (--trial) of other settings or another model on a fixed stretch. Nothing is changed in any transcript.
+trial of other settings or another model on a fixed stretch. trial() makes one; it has no command or button yet (idea N9 in
+docs/Implementations.md) and the program itself never uses it. Nothing is changed in any transcript.
 
 Read with care: the answer was made by editing ONE version, so small faults you let pass in that version count for it and
 against every other. Compare trials with each other (all start equal), not with the version that was edited. The fairest

@@ -41,7 +41,7 @@ _WORD = re.compile(r"[a-z']+", re.I)
 
 
 def _words(text):
-    return _WORD.findall(str(text or "").lower())
+    return _WORD.findall(str(text or "").lower().replace("\u2019", "'"))
 
 
 def _fingerprint(text):

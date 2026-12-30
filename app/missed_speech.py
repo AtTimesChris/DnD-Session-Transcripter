@@ -9,6 +9,7 @@ import re
 from difflib import SequenceMatcher
 
 from .quality import looks_repetitive
+from .words import cut as _words
 
 LEAST = 0.6          # seconds of speech: shorter is a breath or "mm"
 COVERED = 0.2        # a stretch with more than this share under lines is not missing
@@ -18,11 +19,6 @@ LISTEN = {"vad_filter": False, "temperature": 0.0, "beam_size": 5, "hotwords": N
 # what Whisper writes when it hears next to nothing, and answers that add little: offered without a tick
 _LITTLE = re.compile(r"^\W*(?:(?:thank you|thanks for watching|you|yeah|yep|yes|no|nah|oh|ooh|ah|uh|um|hm+|mm+|mhm|okay|ok|right|so|and|the|i|bye|huh|what|well|"
                      r"aw+|hey|sure|cool|nice|wow|ha+|he+h|heh|sh+|then|but)\W*)+$", re.I)
-_WORD = re.compile(r"[a-z0-9']+")
-
-
-def _words(text):
-    return _WORD.findall(str(text or "").casefold().replace("’", "'"))
 
 
 def _turn(t):

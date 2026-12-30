@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .achievements import achievements, as_text, coverage
 from .luck import luck_table, line as luck_line
+from .people import dm_ids
 from .quotes import clock, quotes_markdown
 from .roll_finder import combat_log, session_stats
 from .death_saves import death_saves, line as death_line
@@ -93,7 +94,7 @@ def character_cards(stats, characters=None):
 def talk_split_line(segments, talk_choices, speaker_map):
     """v2.77 (N99): '- Talk: 1 h 2 min in character · 20 min NPCs · 35 min about the game (guessed, N set by you)'."""
     from .talk_kind import chosen, minutes_by_kind
-    dm = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+    dm = dm_ids(speaker_map)
     by = minutes_by_kind(segments, talk_choices or {}, dm)
     if not any(by[k] for k in ("character", "npc", "narration", "table", "chat")):
         return ""
@@ -180,7 +181,7 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         length = max((float(s.get("end") or 0) for s in segments), default=0.0)
         party.append(f"- Recording: {minutes_text(length)}")
         from .fight_log import fight_ends
-        fight_line = fights_line(roll_rows, fight_ends(segments, [k for k, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"]))   # v2.82 (N99): minutes in fights
+        fight_line = fights_line(roll_rows, fight_ends(segments, dm_ids(speaker_map)))   # v2.82 (N99): minutes in fights
         if fight_line:
             party.append(fight_line)
         split = talk_split_line(segments, talk_choices, speaker_map)   # v2.77 (N99)
@@ -223,8 +224,7 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
         if said:
             combat += ["", "Hit points said aloud:"] + said
         from .dnd_track import tracking_lines   # v2.80: inspiration, experience / levels, time in the game
-        dm_ids = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
-        combat += tracking_lines(segments, _who, dm_ids, clock)
+        combat += tracking_lines(segments, _who, dm_ids(speaker_map), clock)
     if log["damage_by_target"] and combat:   # v2.81.2: a heading, or these read as part of the list before them
         combat += ["", "Damage dealt (totals said):"]
     for (who, target), n in sorted(log["damage_by_target"].items(), key=lambda kv: (-kv[1], kv[0])):
@@ -233,7 +233,7 @@ def build_sections(title, speaker_map=None, quotes=(), roll_rows=(), transcript_
     if segments:   # v2.84: conditions said by the DM; each fight's damage as bars
         from .conditions_said import condition_lines, conditions_said
         from .fight_log import fight_ends
-        dms = {sid for sid, m in (speaker_map or {}).items() if isinstance(m, dict) and (m.get("role") or "") == "DM"}
+        dms = dm_ids(speaker_map)
         ends = fight_ends(segments, dms)
         said = condition_lines(conditions_said(segments, dms, stats_names(rows)), clock)
         if said:

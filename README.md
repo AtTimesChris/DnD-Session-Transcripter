@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.146
+# Local SessionKeeper — v2.147
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,14 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.146 (current)
+## v2.147 (current)
 
-- **⤓ beside a session on the phone puts it on the phone:** the whole session or a part of it (from, to), with or without the sound. About 15 MB for an hour of sound; the PC makes it smaller first, about 7 seconds for half an hour of it. Keep the page open while it comes in; when it stops halfway, ⤓ goes on with it.
-- **It opens without the PC,** also with no connection at all: open the icon, On this phone. All lines or only those not Reviewed, find words or a time, play a line or let it go on, slower or faster. It opens where you were.
-- **Only to read and hear for now.** Correcting without the PC comes next. The copy never changes anything on the PC.
-- **In step:** when the lines were changed on the PC since, the copy says so and ⤓ takes it again; sound that is the same is not fetched twice. ✕ takes a copy off the phone.
-- **The icon always opens the phone's page,** also when the program is closed: it connects by itself, offers Start SessionKeeper, or shows what is on the phone.
-- **Switching the page off now ends open connections too.** A page that was open on the phone could be answered for a while after it.
+- **A session on the phone can now be worked on without the PC:** the words, the speaker, Reviewed, when it is said, split, join, delete, a line that is missing; and the rolls: Right, Not a roll, who, kind, result, target, Edit with its lines, Add a roll, folders, merging, Missed?, everybody's initiative. The same screens as when connected.
+- **What you change waits on the phone** and is marked ✎. It is kept when the page is closed. Undo takes back the last one, and ✎ with a number on the session shows the whole list.
+- **Send:** when the PC is back, Send beside the session. The PC carries everything out as if you had tapped it then, lines first, and the session is taken along again as it is now. When the connection breaks halfway, Send goes on; nothing is done twice.
+- **Changed on the PC meanwhile?** That line or roll is left alone and shown with yours beside the PC's: Use mine or Keep the PC's. The text as it was before is kept in the history of the version each time you send.
+- **Still needs the PC:** let the PC listen again, guessing which lines belong to a roll, the note it writes from the boxes (written when you send), what the books say of resistances, a new initiative table, the next attack of matching dice. Table and Stats are worked out again when you send.
+- **Sessions taken along with v2.146** have no rolls yet: tap ⤓ once while connected. The sound is not fetched again.
 
 ## v2.124
 

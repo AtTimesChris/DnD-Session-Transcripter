@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.146)
+# CLAUDE.md (current: v2.147)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -50,6 +50,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   `one_copy`'s pipe (`main_window.phone_called`). It reads only `data/phone_door.json`; whoever changes who may use the page must `_tell` it. Tests must set `data_dir` to a folder of their own.
   On the phone without the PC (v2.146): `WORKER` keeps the page, IndexedDB the sessions taken along (`do_pack`, `/small`); while `S.local` is set, `call()` is answered by `fromKept` and nothing reaches the PC. `_stamp` must give
   the same for the editor's lines and the saved ones. Test this part in headless Edge / Chrome: the app's built-in browser has no service workers.
+  Work without the PC (v2.147): a change is an op in the store `work`, played over the copy (`applyWork`) and carried out by `phone_waiting.do_send` through the same `do_...` as a tap. A new `do_...` that
+  changes something needs a case in `fromKept` and `applyWork`, its name in `LINE_WORK` / `ROLL_WORK`, and a place in `inWords`.
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the
   main window's `processing_tasks` queue starts them one at a time.
 - `transcript_editor.TranscriptEditor` rows are lazy and recycled: always use `_row_text`, `_set_row_text`,

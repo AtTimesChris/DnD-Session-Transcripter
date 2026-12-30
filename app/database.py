@@ -905,6 +905,15 @@ class Database:
             return True
         return age >= HISTORY_SNAPSHOT_INTERVAL_SECONDS
 
+    def keep_history(self, run_id):
+        """v2.147: the version as it is now, kept in its history, whenever the last one was."""
+        from .packed import pack
+        with self.conn:
+            row = self.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
+            if row is not None:
+                self.conn.execute("INSERT INTO transcript_edit_history(id,run_id,text_content,segments_json,speaker_map_json,edited_at) VALUES(?,?,?,?,?,?)",
+                                  (str(uuid.uuid4()), run_id, row["text_content"], pack(row["segments_json"]), row["speaker_map_json"] or "{}", now_iso()))
+
     def update_transcript_run(self, run_id, text_content, segments_json, speaker_map_json="{}", force_snapshot=False):
         row = self.conn.execute("SELECT * FROM transcript_runs WHERE id=?", (run_id,)).fetchone()
         if not row:

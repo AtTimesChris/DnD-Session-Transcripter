@@ -109,7 +109,7 @@ $("door").addEventListener("cancel",e=>e.preventDefault());
 /* back on this page after a while: connect before you tap */
 let hiddenAt=0;document.addEventListener("visibilitychange",async()=>{if(document.hidden){hiddenAt=Date.now();return}
  if(joining||busy||S.local||Date.now()-hiddenAt<15000)return;try{if(away(await(await post("door","",8000)).json()))await join()}catch{}});
-const READS=new Set(["sessions","rolls","table","stats","possible","lines","around","missed","ranges","pack"]);   /* asking these twice changes nothing */
+const READS=new Set(["sessions","rolls","table","stats","possible","lines","around","missed","ranges","pack","pack_rolls","check","send"]);   /* asking these twice changes nothing (send: the PC knows what it has done) */
 /* quiet: loading beside what you do, so it holds no tap back */
 async function call(name,args,quiet,ms){if(S.local)return fromKept(name,args||{});
  if(!quiet){busy++;$("busy").hidden=false}
@@ -175,10 +175,11 @@ let listAsked=0;async function sessions(){closeKept();audio.pause();S.run="";con
  catch(e){if(!ps.length)throw e;if(gone()||e.data?.kept||e.status===401)return;if(!(e instanceof Stop))throw e;keptOnly(ps,e.message,true);return}
  if(ps.length&&gone())return;screen("sessions","Your sessions");
  const by=new Map(d.campaigns.flatMap(c=>c.sessions).map(s=>[s.run,s]));
- show(keptPart(ps,by),d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>openSession(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
+ const live=async s=>{const p=ps.find(p=>p.run===s.run);if(p&&p.w.ops.length){const v=await choose("Changes wait on this phone",[["Send them first",1,"main"],["Open it without them",2]],many(compact(p.w.ops).length,"change of yours is","changes of yours are")+" not on the PC yet.");if(!v)return;if(v===1){await sendWork(p);return}}await openSession(s)};
+ show(keptPart(ps,by),d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>live(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
   el("div",{cls:"dim"},`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:""))),
   navigator.serviceWorker&&!ps.some(p=>p.run===s.run)?el("button",{cls:"side",type:"button","aria-label":"Take "+s.title+" with me",on:()=>act(()=>takeAlong(s,c.name))},"⤓"):null))]),
-  navigator.serviceWorker&&d.campaigns.length?el("p",{cls:"dim"},"⤓ puts a session on this phone, to read and hear without the PC."):null,
+  navigator.serviceWorker&&d.campaigns.length?el("p",{cls:"dim"},"⤓ puts a session on this phone, to work on without the PC."):null,
   d.campaigns.length?null:el("p",{},"No session has a transcript yet."))}
 function freshSession(run,title){S.run=run;S.title=title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.find="";S.lineAt=undefined;S.scroll={};S.rows=[];S.n=0;S.lines=[];S.poss=[];S.table=[];S.stats=null;S.trail=[];S.tf={who:"",show:"all",keys:null,label:""};S.meta={}}
 async function openSession(s){freshSession(s.run,s.title);toast("Opening "+s.title+". A long session takes a few seconds.");
@@ -201,10 +202,10 @@ function rollList(){const p=S.meta.progress||{};S.auto=mem("auto",true);const au
  const filter=el("div",{cls:"chips"},[["left","Left to do"],["all","All"],["flag","⚑ To look at"]].map(([v,t])=>{const b=btn(t,()=>{S.only=v;keep("only",v);list()});b.setAttribute("aria-pressed",S.only===v);return b}));
  const inside=new Set();if(S.only!=="all")for(const r of S.rows)if(S.only==="left"?openRow(r):r.flags.length||r.odd){inside.add(r.key);for(let q=S.by.get(r.parent);q;q=S.by.get(q.parent))inside.add(q.key)}
  const rows=S.rows.filter(r=>!hiddenRow(r)&&(S.only==="all"||inside.has(r.key)||r.parent&&S.open.has(r.parent)));
- show(el("p",{cls:"dim"},`✓ ${p.done} of ${p.of} entries checked · ${p.pct}% of the session`),filter,el("div",{cls:"chips row"},autoB),el("p",{}),rows.map(rollItem),rows.length?null:el("p",{},"Nothing here."))}
+ show(el("p",{cls:"dim"},`✓ ${p.done} of ${p.of} entries checked`+(p.pct===undefined?"":` · ${p.pct}% of the session`)+(S.local?" · on this phone":"")),filter,el("div",{cls:"chips row"},autoB),el("p",{}),rows.map(rollItem),rows.length?null:el("p",{},"Nothing here."))}
 function rollItem(r){const e=el("div",{cls:`item d${Math.min(3,r.depth)}`+(r.checked&&!r.left?" done":"")+(S.screen==="list"&&r.key===S.key?" at":"")},
   r.kids?el("button",{cls:"side",type:"button","aria-expanded":S.open.has(r.key),"aria-label":(S.open.has(r.key)?"Close":"Open")+" the folder",on:()=>{S.open.has(r.key)?S.open.delete(r.key):S.open.add(r.key);list(true)}},S.open.has(r.key)?"▾":"▸"):null,
-  el("button",{cls:"open",type:"button",on:()=>rollCard(r.key)},el("div",{cls:"top"},el("b",{},(r.title||"Roll")+(r.added?" ✚":"")),r.time),
+  el("button",{cls:"open",type:"button",on:()=>rollCard(r.key)},el("div",{cls:"top"},el("b",{},(r.title||"Roll")+(r.added?" ✚":"")),r.time+(r.waits?" ✎":"")),
    el("div",{},[r.who,r.read].filter(Boolean).join(" · ")+outcomeText(r)),r.said?el("div",{cls:"dim said"},"“"+r.said+"”"):null,
    r.odd||r.flags.length?el("div",{cls:"note"},"⚑ "+[r.odd?r.note:"",...r.flags].filter(Boolean).join(" · ")):null,r.checked&&r.left?el("div",{cls:"note"},r.left+" inside not ticked"):null),
   el("button",{cls:"side",type:"button","aria-label":r.checked?"Take the tick off":"Right: tick it",on:()=>act(()=>tick(r,!r.checked))},r.checked?"✓":"○"));return e}
@@ -245,9 +246,9 @@ async function rollCard(key,quiet){const r=S.by.get(key);if(!r){list();return}if
    c.outcome?chips(c.outcome.guess?"Result of the roll (a guess"+(c.outcome.why?": “"+c.outcome.why+"”)":")"):"Result of the roll",c.outcome.of.filter(x=>x[1]!=="none"&&x[1]!=="ignore"),c.outcome.now,"outcome",c.outcome.guess):null,
    c.adv?chips("Advantage",c.adv.of,c.adv.now,"adv"):null,c.target?typed("Target / by",c.target.now,S.meta.targets||[],"target",c.target.guess):null,
    c.effect?chips("What came of it"+(c.effect.guess?" ("+c.effect.guess+"?)":""),c.effect.of,c.effect.now,"effect"):null,c.used?typed("Used",c.used.now,c.used.of,"used",c.used.guess):null,
-   r.turn?el("div",{cls:"row"},btn("Everybody's initiative…",()=>act(()=>initiativeTable({key:r.key,back:()=>rollCard(r.key,true)})),"main")):r.type!=="taken"?el("div",{cls:"row"},btn("Edit, with its lines…",()=>act(()=>rollForm({key:r.key})))):null,
+   r.turn&&(!S.local||S.now.init[r.turn])?el("div",{cls:"row"},btn("Everybody's initiative…",()=>act(()=>initiativeTable({key:r.key,back:()=>rollCard(r.key,true)})),"main")):r.type!=="taken"?el("div",{cls:"row"},btn("Edit, with its lines…",()=>act(()=>rollForm({key:r.key})))):null,
    el("details",{open:S.rare||false,id:"rare"},el("summary",{},"More: folder, merge, something missing…"),el("div",{cls:"row"},btn("Folder…",()=>folder(r))),
-   r.type!=="taken"?el("div",{cls:"row"},btn("Add a roll inside this one…",()=>pickLine(r)),btn("Merge with…",()=>mergePick(r))):null,S.meta.sound?el("div",{cls:"row"},btn("Something missing here? Let the PC listen again…",()=>{const[a,b]=rowSpan(r);listenAgain(a-1,b+12,()=>rollCard(r.key,true))})):null,
+   r.type!=="taken"?el("div",{cls:"row"},btn("Add a roll inside this one…",()=>pickLine(r)),btn("Merge with…",()=>mergePick(r))):null,S.meta.sound&&!S.local?el("div",{cls:"row"},btn("Something missing here? Let the PC listen again…",()=>{const[a,b]=rowSpan(r);listenAgain(a-1,b+12,()=>rollCard(r.key,true))})):null,
    r.own?el("div",{cls:"row"},btn("Remove this roll you added…",async()=>{if(await choose("Remove this roll?",[["Remove",1]],"Undo brings it back."))act(async()=>{take(await call("remove",{run:S.run,own:r.own}));list()})})):null)),
   kids.length?[el("h2",{},"In this folder"),kids.map(rollItem)]:null,el("h2",{},"Lines around it"),el("p",{cls:"dim"},"Tap one to correct it. Go on ▶ keeps playing, and the lines follow."),el("div",{id:"around"},el("p",{cls:"dim"},"Loading…")),btn("Go on from here in Text",()=>act(async()=>{const at=going()?now():r.at;S.tab="text";S.which="all";S.find="";await getLines({at});S.scroll.text=0;S.screen="";list()})));
  $("rare").ontoggle=e=>{S.rare=e.target.open};
@@ -282,14 +283,14 @@ function tableList(){const f=S.tf,people=[...new Set(S.table.map(r=>r.who).filte
  const res=r=>({pass:/attack/i.test(r.check)?"Hit":"Pass",fail:/attack/i.test(r.check)?"Miss":"Fail",reroll:"Re-rolled"})[r.outcome]||"";
  show(el("div",{cls:"row"},pick("Which rolls",shows,f.show,v=>f.show=v),pick("Who",[["","Everybody"],...people.map(p=>[p,p])],f.who,v=>f.who=v)),
   f.keys?el("div",{cls:"row"},btn("Behind: "+f.label+"  ✕",()=>{f.keys=null;list()})):null,
-  el("p",{cls:"dim"},`${rows.length} of ${S.table.length} · ${rows.filter(r=>r.counts).length} count · ${S.table.filter(r=>r.same.length).length} maybe twice. Tap a roll to hear or change it.`),
+  el("p",{cls:"dim"},`${rows.length} of ${S.table.length} · ${rows.filter(r=>r.counts).length} count · ${S.table.filter(r=>r.same.length).length} maybe twice. Tap a roll to hear or change it.`+(S.local?" The PC works out again what counts when you send your work.":"")),
   el("div",{cls:"wide-table"},el("table",{},el("thead",{},el("tr",{},["Time","No.","Who","Roll","Result","Counts","Target / by","✓","Said"].map(h=>el("th",{},h)))),el("tbody",{},rows.map(r=>{const at=r.key===S.key;return el("tr",{cls:(r.counts?"":"off")+(at?" at":""),on:()=>{if(!S.by.get(r.key)){toast("That row is not in the list any more.");return}rollCard(r.key)}},
    el("td",{},el("button",{type:"button"},r.time)),el("td",{cls:"n num"},(r.number??"")+(r.nat?" (nat "+r.nat+")":"")),el("td",{cls:"s"},r.who||"?"),el("td",{cls:"s"},r.check),el("td",{},[res(r),({killed:"killed it",down:"went down",died:"died"})[r.effect]].filter(Boolean).join(", ")),
    el("td",{cls:"w"},r.counts?r.same.length?el("span",{cls:"note"},"⚑ yes, but also at "+r.same.map(k=>S.table.find(x=>x.key===k)?.time).join(", ")):"yes":"no: "+r.why),el("td",{cls:"s"},r.target),el("td",{},r.checked?"✓":""),el("td",{cls:"w"},r.text.length>90?r.text.slice(0,90)+"…":r.text))})))),rows.length?null:el("p",{},"No roll like that."))}
 /* the numbers of the session; tap one to see its rolls */
 function statsView(){const s=S.stats;screen("list",S.title,{back:1,tabs:1});const [t,of]=s.ticked;
  const go=(who,k,label)=>act(async()=>{S.tf={who:"",show:"all",keys:s.behind[who+"|"+k]||[],label};S.tab="table";S.key="";await refresh();S.scroll.table=0;list()});
- show(el("p",{cls:t<.7*of?"warn":"dim"},`${t} of ${of} rolls behind these numbers are ticked ✓. Tap a number to see its rolls.`),
+ show(el("p",{cls:t<.7*of?"warn":"dim"},`${t} of ${of} rolls behind these numbers are ticked ✓. Tap a number to see its rolls.`+(S.local?" As they were when you took the session along: what waits here is not in them.":"")),
   s.views.map(([name,cols])=>{const used=cols.filter(([k])=>s.people.some(([w])=>s.numbers[w][k]));return used.length?[el("h2",{},name),el("div",{cls:"wide-table"},el("table",{},el("thead",{},el("tr",{},el("th",{},""),s.people.map(([,n])=>el("th",{},n)))),el("tbody",{},used.map(([k,label])=>el("tr",{},el("td",{},label),s.people.map(([w,n])=>{const v=s.numbers[w][k]||0;return el("td",{cls:"n"},v?btn(String(v),()=>go(w,k,n+", "+label)):"·")}))))))]:null}),
   s.dealt.length?[el("h2",{},"Damage to whom"),el("div",{cls:"wide-table"},el("table",{},el("tbody",{},s.dealt.map(([w,x,n])=>el("tr",{},el("td",{},w),el("td",{cls:"w"},x),el("td",{cls:"n"},n))))))]:null,
   s.kills.length||s.falls.length?[el("h2",{},"Kills and falls"),[...s.kills,...s.falls].sort().map(([at,x])=>el("p",{},at+"  "+x))]:null)}
@@ -333,7 +334,7 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
  const partOf=x=>{for(const[k,v]of Object.entries(L)){if(k==="damage"){const n=v.indexOf(x);if(n===0)return"damage";if(n===1)return"damage2"}else if(v===x)return k}return""};
  const give=(x,part)=>{const had=partOf(x);if(had==="damage"||had==="damage2")L.damage=L.damage.filter(v=>v!==x);else if(had)delete L[had];if(L.damage&&!L.damage.length)delete L.damage;
   if(part==="damage")L.damage=[x,...(L.damage||[]).slice(1)];else if(part==="damage2")L.damage=[...(L.damage||[]).slice(0,1),x];else if(part)L[part]=x};
- const reguess=()=>{drawLines();if(guessed&&A.check)act(async()=>{const g=await call("guess",{run:S.run,edit_id:d.edit_id,kind:A.check,used:A.used||"",who:A.who||""});if(!guessed)return;for(const k of Object.keys(L))delete L[k];Object.assign(L,g.lines);drawLines()})};
+ const reguess=()=>{drawLines();if(guessed&&A.check&&!S.local)act(async()=>{const g=await call("guess",{run:S.run,edit_id:d.edit_id,kind:A.check,used:A.used||"",who:A.who||""});if(!guessed)return;for(const k of Object.keys(L))delete L[k];Object.assign(L,g.lines);drawLines()})};
  const TAKEN=[["The number said",""],["Half of it (resistance)","half"],["Double it (vulnerability)","double"],["None of it (immune)","none"]];S.resists="";let looked="";
  const lookUp=()=>{const f=fam(),t=(f==="attack"||f==="damage")&&A.target||"",k=t+"|"+(A.damage_type||"");if(k===looked)return;looked=k;if(!t){S.resists="";return}call("resists",{run:S.run,name:t,kind:A.damage_type||""},true).then(r=>{if(looked===k&&r.said!==S.resists){S.resists=r.said;if(S.screen==="add")drawFields()}}).catch(()=>{})};
  let more=false,sayTimer,saidNo=0;const M=d.less,obj=k=>A[k]&&!Array.isArray(A[k])?A[k]:(A[k]={}),has=v=>Array.isArray(v)?v.some(has):v&&typeof v==="object"?Object.values(v).some(has):v!==undefined&&v!==null&&v!==""&&v!==false&&v!=="0";
@@ -366,7 +367,7 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
   if(f==="death")parts.push(d.down?el("p",{cls:"dim"},"Before this one: "+d.down+"."):null,pick("after","After it",[["—",""],["Stable (the third success)","Stable"],["Died (the third failure)","Died"]]));
   if(f==="loot"||f==="other"&&sh("found","found"))parts.push(text("found","Found",null));
   if(f==="initiative")parts.push(btn("Everybody in one table…",()=>act(()=>initiativeTable({edit_id:d.edit_id,key:o.key||"",back:home}))));
-  const hidden=(M.more[f]||[]).length,auto=el("input",{type:"checkbox",checked:!!A.note_auto});auto.onchange=()=>{A.note_auto=auto.checked;say()};const note=el("textarea",{id:"a-note",value:A.note??"",rows:2,placeholder:"no note"});note.style.minHeight="64px";note.oninput=()=>{A.note=note.value;A.note_auto=false;auto.checked=false};
+  const hidden=(M.more[f]||[]).length,auto=el("input",{type:"checkbox",checked:!!A.note_auto});auto.onchange=()=>{A.note_auto=auto.checked;say()};const note=el("textarea",{id:"a-note",value:A.note??"",rows:2,placeholder:S.local?"the PC writes it when you send your work":"no note"});note.style.minHeight="64px";note.oninput=()=>{A.note=note.value;A.note_auto=false;auto.checked=false};
   parts.push(hidden?el("div",{cls:"row"},btn(more?"Fewer boxes":"More boxes…",()=>{more=!more;drawFields()})):null,wrap("Note",note),el("label",{cls:"check"},auto,"Write it for me"),text("why","Why, or anything else",null,"optional"));fields.replaceChildren(...parts.flat().filter(Boolean));lookUp();say()}
  function drawLines(){const lab=labels();lines.replaceChildren(btn("Earlier lines",()=>{lo+=60;loadLines()}),el("p",{}),...near.map(l=>{const part=partOf(l.id),shown=part&&lab[part],e=lineItem(l,async()=>{
    const v=await choose("What is this line?",[...Object.entries(lab).map(([k,t])=>{const now=k==="damage"?(L.damage||[])[0]:k==="damage2"?(L.damage||[])[1]:L[k],n=now&&near.find(x=>x.id===now);return[t+(now===l.id?" ✓":now?" (now: "+(n?"“"+n.text.slice(0,40)+"”":"a line further away")+")":""),k,now===l.id?"main":""]}),...(partOf(l.id)?[["Not part of this roll","-"]]:[])],(l.who?l.who+": ":"")+"“"+l.text+"”"+(d.used[l.id]?" It is part of another roll already: "+d.used[l.id]+".":""));if(v){mineL();give(l.id,v==="-"?"":v);drawLines()}},false);
@@ -380,41 +381,162 @@ async function rollForm(o){const target={key:o.key||"",edit_id:o.edit_id||"",can
  if(S.auto&&d.sound&&!going())play(a,b);
  near=(await call("around",{run:S.run,at:d.at,before:lo,after:hi})).rows;if(S.screen==="add")drawLines()}
 
-/* on this phone (v2.146): sessions taken along, to read and hear without the PC. A copy: nothing here changes the PC */
-let dbOpen=null;const kdb=()=>dbOpen||(dbOpen=new Promise((ok,no)=>{const r=indexedDB.open("sessionkeeper",1);r.onupgradeneeded=()=>{r.result.createObjectStore("packs",{keyPath:"run"});r.result.createObjectStore("sound")};r.onsuccess=()=>{r.result.onclose=r.result.onversionchange=()=>{r.result.close();dbOpen=null};ok(r.result)};r.onerror=()=>{dbOpen=null;no(r.error)}}));
+/* on this phone (v2.146): sessions taken along, to work on without the PC (v2.147) */
+let dbOpen=null;const kdb=()=>dbOpen||(dbOpen=new Promise((ok,no)=>{const r=indexedDB.open("sessionkeeper",2);r.onupgradeneeded=()=>{const d=r.result,add=(n,o)=>d.objectStoreNames.contains(n)||d.createObjectStore(n,o);add("packs",{keyPath:"run"});add("sound");add("work",{keyPath:"run"})};r.onsuccess=()=>{r.result.onclose=r.result.onversionchange=()=>{r.result.close();dbOpen=null};ok(r.result)};r.onerror=()=>{dbOpen=null;no(r.error)}}));
 async function kept(store,mode,fn,again){try{const d=await kdb();return await new Promise((ok,no)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>no(t.error||new Error("not kept"))})}
  catch(e){if(again||e.name==="QuotaExceededError")throw e;dbOpen=null;return kept(store,mode,fn,true)}}   /* an iPhone drops the store while the page sleeps: opened again once */
-const packs=async()=>{try{return(await kept("packs","readonly",s=>s.getAll())).sort((a,b)=>b.taken-a.taken)}catch{return[]}};
+const packs=async()=>{try{const ps=(await kept("packs","readonly",s=>s.getAll())).sort((a,b)=>b.taken-a.taken),of=new Map((await kept("work","readonly",s=>s.getAll())).map(w=>[w.run,w]));for(const p of ps)p.w=of.get(p.run)||empty(p.run);return ps}catch{return[]}};
 const soundOf=run=>IDBKeyRange.bound([run,0],[run,1e9]), dropSound=run=>kept("sound","readwrite",s=>s.delete(soundOf(run)));
 const mb=n=>n<1e6?"under 1 MB":Math.round(n/1e6)+" MB", PART=1800, LAP=60, RATE=4100;   /* seconds in one piece of sound, what two share, bytes a second */
 const partsOf=(a,b)=>{const out=[];for(let x=Math.max(0,a-2);;x+=PART-LAP){out.push({a:x,b:Math.min(b+2,x+PART)});if(x+PART>=b+2)return out}};
 const stretch=p=>p.whole?"Whole session":clockOf(p.a)+" to "+clockOf(p.b);
-function keptItem(p,now){const short=p.sound&&p.have<p.parts.length;
+function keptItem(p,now){const short=p.sound&&p.have<p.parts.length,n=compact(p.w.ops).length,k=p.w.clash.length,mine=n||k;
  return el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>openKept(p)},el("div",{cls:"top"},el("b",{},p.title),"on this phone"),
-  el("div",{cls:"dim"},`${stretch(p)} · ${p.rows.length} lines · `+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
-  short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. Tap ⤓ to go on.`):now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. Tap ⤓ to take it again."):null),
-  now&&(short||now.stamp&&now.stamp!==p.stamp)?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
-  el("button",{cls:"side",type:"button","aria-label":"Take it off this phone",on:()=>act(async()=>{if(!await choose("Take it off this phone?",[["Take it off",1]],p.title+". Only the copy here goes; the PC keeps everything."))return;await dropSound(p.run);await kept("packs","readwrite",s=>s.delete(p.run));await sessions()})},"✕"))}
-const keptPart=(ps,by)=>ps.length?[el("h2",{},"On this phone"),ps.map(p=>keptItem(p,by&&by.get(p.run)))]:[];
+  el("div",{cls:"dim"},`${stretch(p)} · ${p.rows.length} lines · `+(p.rolls?many(p.rolls.rows.filter(r=>r.type==="roll").length,"roll","rolls")+" · ":p.names?"":"without its rolls: ⤓ takes them too · ")+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
+  short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. Tap ⤓ to go on.`):now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. "+(n?"You see what differs when you send your work.":"Tap ⤓ to take it again.")):null),
+  n?el("button",{cls:"side",type:"button","aria-label":"What waits here",on:()=>waiting(p)},"✎ "+n):null,n&&now?el("button",{cls:"side main",type:"button","aria-label":"Send my work",on:()=>act(()=>sendWork(p))},"Send"):k&&now?el("button",{cls:"side main",type:"button",on:()=>clashes(p)},"Look"):null,
+  now&&now.run&&!mine&&(short||!p.names||now.stamp&&now.stamp!==p.stamp)?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
+  el("button",{cls:"side",type:"button","aria-label":"Take it off this phone",on:()=>act(async()=>{if(!await choose("Take it off this phone?",[["Take it off",1]],p.title+(mine?". "+many(n+k,"change of yours that is","changes of yours that are")+" not on the PC yet will be lost.":". Only the copy here goes; the PC keeps everything.")))return;await kept("work","readwrite",s=>s.delete(p.run));await dropSound(p.run);await kept("packs","readwrite",s=>s.delete(p.run));await sessions()})},"✕"))}
+const keptPart=(ps,by)=>ps.length?[el("h2",{},"On this phone"),ps.map(p=>keptItem(p,by&&(by.get(p.run)||{})))]:[];
 function keptOnly(ps,why,retry){screen("sessions","Your sessions");show(el("p",{cls:retry?"note":"dim",role:"status"},why),retry?el("div",{cls:"row"},btn("Connect to the PC",()=>act(sessions))):null,keptPart(ps))}
 let pieces=[];
-function closeKept(){for(const p of pieces)URL.revokeObjectURL(p.url);pieces=[];if(S.local){S.local=null;audio.pause();P.run="";audio.removeAttribute("src")}}
-async function openKept(p){closeKept();audio.pause();freshSession(p.run,p.title);S.local=p;P.run="";S.tab="text";stopJoining();
+function closeKept(){for(const p of pieces)URL.revokeObjectURL(p.url);pieces=[];if(S.local){S.local=S.work=S.now=null;S.n=0;audio.pause();P.run="";audio.removeAttribute("src")}}
+async function openKept(p){closeKept();audio.pause();freshSession(p.run,p.title);S.local=p;S.work=p.w;S.now=build(p,p.w);P.run="";S.tab=p.rolls?mem("tab","text"):"text";stopJoining();
  try{const got=await kept("sound","readonly",s=>s.getAll(soundOf(p.run)));pieces=got.map((b,i)=>Object.assign({url:URL.createObjectURL(b)},p.parts[i]))}catch{toast("The sound could not be read.")}
- const at=mem("at."+p.run,null);await getLines(at===null?{start:0}:{at});S.screen="";textList()}
-/* what the PC answers for lines, from the copy */
-function fromKept(name,a){const p=S.local;if(name!=="lines")throw new Stop({error:"That needs the PC."},409);
- const f=(a.find||"").trim().toLowerCase(),rows=p.rows.filter(r=>(a.which!=="open"||!r.reviewed)&&(!f||r.text.toLowerCase().includes(f)));let start=Math.max(0,a.start||0);
- if(a.at!==undefined){start=rows.findIndex(r=>r.b>a.at);if(start<0)start=Math.max(0,rows.length-1)}
- const some=rows.slice(start,start+60);if(!f&&a.which!=="open"&&some.length)keep("at."+p.run,some[0].a);
- return{rows:some,start,of:rows.length,speakers:p.speakers,lists:[["all","All lines"],["open","Not Reviewed yet"]],sound:pieces.length>0}}
-function keptCard(l){S.line=l.id;S.lineAt=l.a;const go=n=>act(async()=>{let i=S.lines.findIndex(x=>x.id===l.id)+n;if(i<0||i>=S.lines.length){const to=S.start+(n<0?-60:60);if(to>=S.of||S.start===0&&n<0){toast(n<0?"That is the first line.":"That is the last line.");return}await getLines({start:Math.max(0,to)});i=n<0?S.lines.length-1:0}keptCard(S.lines[i])});
- screen("kept",l.time+(l.reviewed?" · Reviewed":""),{back:1,foot:[player(l.a-.3,l.b+.5),[btn("‹ Before",()=>go(-1)),btn("Next ›",()=>go(1),"main wide")]]});leave=()=>list();
- show(el("div",{cls:"card"},el("h2",{},l.who||"Nobody"),el("p",{cls:"said"},l.text)),el("p",{cls:"dim"},"A copy on this phone, to read and hear. To correct it, open the session from the PC's list."));
- if(S.auto&&S.meta.sound&&!going())play(l.a-.3,l.b+.5)}
+ S.screen="";if(S.tab!=="text"){await tab(S.tab);return}const at=mem("at."+p.run,null);await getLines(at===null?{start:0}:{at});textList()}
+/* work without the PC (v2.147): each change is kept as one piece of work on this phone, shown on the copy, and carried out by the PC when you send it */
+const clone=x=>JSON.parse(JSON.stringify(x)),LINEWORK=new Set(["line","new_line","line_right","merge","delete","add_heard","not_needed","range_checked"]),no=(error,more)=>{throw new Stop(Object.assign({error},more),409)};
+const empty=run=>({run,ops:[],clash:[],ids:{}}),saveWork=w=>kept("work","readwrite",s=>s.put({run:w.run,ops:w.ops,clash:w.clash,ids:w.ids}));
+const many=(n,one,more)=>n+" "+(n===1?one:more);
+function build(p,w){const st={lines:p.rows.map(l=>Object.assign({},l)),rows:p.rolls?clone(p.rolls.rows):[],forms:clone(p.forms||{}),poss:clone(p.poss||[]),twins:clone(p.twins||{}),init:clone(p.init||{}),miss:p.miss?clone(p.miss):null,ranges:clone(p.ranges||[]),speakers:p.speakers};
+ for(const o of w.ops)try{applyWork(st,o)}catch{}return st}
+/* folders, their depth and what is left in them, after a change */
+function arrange(st){const by=new Map(st.rows.map(r=>[r.key,r])),kids=new Map(),out=[];for(const r of st.rows){if(!by.has(r.parent))r.parent="";if(r.parent){if(!kids.has(r.parent))kids.set(r.parent,[]);kids.get(r.parent).push(r)}}
+ const walk=(r,d)=>{r.depth=d;out.push(r);const mine=kids.get(r.key)||[];r.kids=mine.length;let left=0;for(const k of mine)left+=walk(k,d+1);r.left=left;return left+((r.type==="roll"||r.type==="taken")&&!r.checked?1:0)};
+ for(const r of st.rows)if(!r.parent)walk(r,0);st.rows=out}
+const blank=v=>v===undefined||v===null||v===""||v===false||(Array.isArray(v)?!v.some(x=>!blank(x)):typeof v==="object"&&!Object.values(v).some(x=>!blank(x)));
+const same2=(x,y)=>blank(x)&&blank(y)||(typeof x==="object"||typeof y==="object"?JSON.stringify(x)===JSON.stringify(y):String(x)===String(y));
+const readOf=a=>[!blank(a.total)?String(a.total):a.nat?"natural "+a.nat:"no number said",blank(a.damage)?"":a.damage+" damage"].filter(Boolean).join(", ");
+function applyWork(st,o){const a=o.args,L=id=>st.lines.find(x=>x.id===id),R=key=>st.rows.find(x=>x.key===key),name=id=>(st.speakers.find(x=>x[0]===id)||["",""])[1],all=key=>{const r=R(key);if(!r)throw new Error("gone");return st.rows.filter(x=>x.main===r.main)},
+  put=l=>{let i=st.lines.findIndex(x=>x.a>l.a);st.lines.splice(i<0?st.lines.length:i,0,l)},ticked=(key,on,opened)=>{const r=R(key);for(const k of on&&r.ticks?r.ticks[opened?1:0]:[key]){const x=R(k);if(x){x.checked=!!on;x.waits=true}}},
+  now=(rows,field,value)=>{for(const x of rows){if(x.can&&x.can[field]!==undefined){if(typeof x.can[field]==="object")x.can[field]=Object.assign({},x.can[field],{now:value,guess:field==="outcome"?false:""});else x.can[field]=value}x.waits=true}};
+ const DO={
+  line(){const l=L(a.id);if(!blank(a.text))l.text=a.text;if(a.speaker!==null&&a.speaker!==undefined){l.speaker=a.speaker;l.who=name(a.speaker)}if(typeof a.reviewed==="boolean")l.reviewed=a.reviewed;l.waits=true;if(typeof a.start==="number"){l.a=a.start;l.b=a.end;l.time=clockOf(l.a);st.lines=st.lines.filter(x=>x!==l);put(l)}},
+  line_right(){const l=L(a.id);if(l.reviewed)l.ok=true;l.reviewed=true;l.waits=true},
+  new_line(){const l=L(a.id),i=st.lines.indexOf(l),long=Math.max(.5,Math.min(6,.35*a.text.split(" ").length));let x=a.where==="at"?a.at:a.where==="before"?Math.max(0,l.a-long):l.b,y=a.where==="before"?l.a:x+long;const n={id:o.new,time:clockOf(x),a:x,b:y,speaker:a.speaker||"",who:name(a.speaker),text:a.text,reviewed:!!a.speaker,waits:true};
+   if(a.where==="at")put(n);else st.lines.splice(a.where==="before"?i:i+1,0,n)},
+  merge(){const l=L(a.id),up=st.lines[st.lines.indexOf(l)-1];up.text=(up.text+" "+l.text).trim();up.b=Math.max(up.b,l.b);up.waits=true;st.lines=st.lines.filter(x=>x!==l)},
+  delete(){st.lines=st.lines.filter(x=>x.id!==a.id)},
+  add_heard(){const h=st.miss.rows.find(x=>x.a===a.a&&x.text===a.was);st.miss.rows=st.miss.rows.filter(x=>x!==h);put({id:o.new,time:h.time,a:h.a,b:h.b,speaker:a.speaker||"",who:name(a.speaker),text:a.text,reviewed:false,waits:true})},
+  not_needed(){st.miss.rows=st.miss.rows.filter(x=>!(x.a===a.a&&x.text===a.was))},
+  range_checked(){for(const r of st.ranges)if(r.a===a.a&&r.b===a.b)r.checked=a.on},
+  tick(){ticked(a.key,a.on,a.opened)},
+  mark(){now(all(a.key),"outcome",a.value);for(const x of all(a.key))x.reason=a.reason||"";ticked(a.key,true,a.opened)},
+  set(){const rows=all(a.key);now(rows,a.field,a.value);for(const x of rows){if(a.field==="who")x.who=a.value;if(a.field==="kind"){x.title=a.value;const f=st.forms[x.key];if(f)f.a.check=a.value}if(a.field==="outcome"&&!a.value)x.reason="";const f=st.forms[x.key];if(f&&["who","adv","target","effect","used","outcome"].includes(a.field))f.a[a.field]=a.value}},
+  save(){const f=a.a;if(a.key){for(const x of all(a.key)){const m=st.forms[x.key];if(m)m.a=Object.assign({},m.a,f);if(!m)continue;if(["total","nat","damage"].some(k=>k in f))x.read=readOf(m.a);if("who"in f)x.who=f.who;if("check"in f)x.title=f.check;x.checked=true}
+    for(const[k,v]of Object.entries(f))now(all(a.key),k==="check"?"kind":k,v);return}
+   const line=(f.lines||{}).roll||a.edit_id,l=L(line)||L(a.edit_id),old=st.rows.filter(x=>x.edit_id===line&&x.type==="roll"&&!x.own);if(a.how==="replace")for(const x of old)for(const y of all(x.key)){now([y],"outcome","ignore");y.reason="replaced by yours"}
+   const r={key:o.new,main:o.new,own:o.new+"|own",turn:"",type:"roll",depth:0,kids:0,left:0,time:l.time,at:l.a,a:l.a,b:l.b,edit_id:l.id,checked:true,reason:"",number:!blank(f.total),note:"",odd:false,flags:[],added:true,title:f.check,said:l.text,who:f.who||"",read:readOf(f),sheet:"",can:{},parent:a.under||"",waits:true};
+   let i=st.rows.findIndex(x=>!x.parent&&x.at>r.at);st.rows.splice(i<0?st.rows.length:i,0,r);st.forms[r.key]={a:clone(f),own:r.own,said:l.text,at:l.a,end:l.b,edit_id:l.id,free:[],attacks:[],down:"",leap:[],again:null};if(a.candidate)st.poss=st.poss.filter(x=>x.key!==a.candidate)},
+  remove(){st.rows=st.rows.filter(x=>x.own!==a.own)},
+  folder(){const r=R(a.key);r.parent=a.under||"";r.waits=true},
+  merge_rolls(){const x=R(a.key),y=R(a.other),keep=a.keep||x.main,lost=keep===x.main?y:x,k=R(keep);for(const z of all(lost.key)){now([z],"outcome","ignore");z.reason="said again (counted on another row)";z.checked=true}let top=R(lost.key);while(top.parent&&R(top.parent)&&R(top.parent).main===top.main)top=R(top.parent);const to=k.parent&&R(k.parent)?k.parent:keep;if(to!==top.key)top.parent=to},
+  two_rolls(){const x=R(a.key),y=R(a.other),apart=(k,m)=>{for(const z of all(k))if(st.twins[z.key])st.twins[z.key]=st.twins[z.key].filter(t=>t.key!==m)};apart(x.key,y.main);apart(y.key,x.main)},
+  save_initiative(){const r=R(a.key);st.init[r.turn].rows=clone(a.rows);r.waits=true},
+  dismiss(){st.poss=st.poss.filter(x=>x.key!==a.key)}};
+ DO[o.name]();if(!LINEWORK.has(o.name))arrange(st)}
+/* one change, in words, for the list of what waits */
+function inWords(st,name,a){const l=st.lines.find(x=>x.id===a.id),r=st.rows.find(x=>x.key===a.key),short=t=>"“"+(t.length>90?t.slice(0,90)+"…":t)+"”",who=id=>(st.speakers.find(x=>x[0]===id)||["","Nobody"])[1],row=r?r.time+" "+[r.title,r.who,r.read].filter(Boolean).join(", "):"";
+ if(name==="line")return[l.time+" "+short(l.text),!blank(a.text)&&a.text!==l.text?"now "+short(a.text):"",typeof a.speaker==="string"?"said by "+who(a.speaker):"",typeof a.start==="number"?"from "+clockOf(a.start)+" to "+clockOf(a.end):"",a.reviewed===true?"Reviewed":a.reviewed===false?"not Reviewed":""].filter(Boolean).join(" · ");
+ const of=r&&r.can&&r.can.outcome,word=v=>((of&&of.of.find(x=>x[1]===v))||[v||"none"])[0];
+ return({line_right:()=>l.time+" "+short(l.text)+" · right as it is",new_line:()=>"A new line at "+l.time+": "+short(a.text),merge:()=>l.time+" "+short(l.text)+" · joined to the line above",delete:()=>l.time+" "+short(l.text)+" · deleted",add_heard:()=>"Missing speech added at "+clockOf(a.a)+": "+short(a.text),not_needed:()=>"Heard at "+clockOf(a.a)+", not needed: "+short(a.was),range_checked:()=>clockOf(a.a)+" · "+(a.on?"":"not ")+"checked",
+  tick:()=>row+(a.on?" · ✓ right":" · tick off"),mark:()=>row+" · "+word(a.value)+(a.reason?": "+a.reason:""),set:()=>row+" · "+({who:"who",kind:"kind",outcome:"result",adv:"advantage",target:"target",effect:"what came of it",used:"used"})[a.field]+": "+(a.field==="outcome"?word(a.value):a.field==="adv"?({adv:"advantage",dis:"disadvantage",both:"both"})[a.value]||"normal":a.value||"none"),
+  save:()=>r?row+" · edited: "+(Object.entries(a.a).filter(([k])=>!["lines","note_auto"].includes(k)).map(([k,v])=>(({outcome:"result",total:"number",check:"kind"})[k]||k.replace(/_/g," "))+" "+(typeof v==="object"?"…":v)).join(", ")||"its lines"):"A new roll: "+[a.a.check,a.a.who,readOf(a.a)].filter(Boolean).join(", "),remove:()=>"A roll you added is removed",folder:()=>row+(a.under?" · put in another folder":" · taken out of its folder"),merge_rolls:()=>row+" · merged with another",two_rolls:()=>row+" · two rolls, not one",save_initiative:()=>"Everybody's initiative"+(row?" at "+r.time:""),dismiss:()=>"A possible roll dismissed"})[name]()}
+async function wait(name,a,more){const p=S.local,w=S.work,o=Object.assign({id:crypto.randomUUID(),name,args:a,at:Date.now(),what:inWords(S.now,name,a)},more);
+ const base=!LINEWORK.has(name)&&a.key&&p.rolls&&p.rolls.rows.find(r=>r.key===a.key);if(base)o.mark=name==="save_initiative"?[base.turn,p.init[base.turn].mark,"table"]:[base.key,base.mark,"row"];
+ const next=Object.assign({},w,{ops:[...w.ops,o]});try{await saveWork(next)}catch(e){no("This could not be kept on the phone: "+e.message)}
+ w.ops=next.ops;applyWork(S.now,o);return o}
+/* what the PC answers, from the copy and what waits */
+async function fromKept(name,a){a=clone(a);delete a.run;const p=S.local,st=S.now,sound=pieces.length>0,L=id=>st.lines.find(x=>x.id===id),R=key=>st.rows.find(x=>x.key===key);
+ const names=()=>({people:p.rolls.people,kinds:p.rolls.kinds,targets:p.rolls.targets,sound}),counted=rows=>rows.filter(r=>(r.type==="roll"||r.type==="taken")&&r.checked).length;
+ const rolls=()=>{if(!p.rolls)no("No rolls were taken along.");const g=p.rolls.progress;return Object.assign({n:1,rows:st.rows,progress:{of:g.of,done:Math.max(0,Math.min(g.of,g.done+counted(st.rows)-counted(p.rolls.rows)))}},names())};
+ const split=l=>l&&l.waits&&/[|{]/.test(l.text),still=()=>{const l=L(a.id);if(!l)no("That line is gone.");if(split(l)&&name!=="line")no("This line is split when you send your work. Do this after that, or undo the split first.");return l};
+ const words=()=>{a.text=String(a.text||"").trim().replace(/\s+/g," ");return a.text};
+ switch(name){
+ case"lines":{const f=(a.find||"").trim().toLowerCase(),of=(p.listed||{})[a.which],only=of&&new Set(of),rows=st.lines.filter(r=>(a.which!=="open"||!r.reviewed)&&(!only||only.has(r.id)&&!r.ok&&(a.which==="words"||!r.reviewed))&&(!f||r.text.toLowerCase().includes(f)));let start=Math.max(0,a.start||0);
+  if(a.at!==undefined){start=rows.findIndex(r=>r.b>a.at);if(start<0)start=Math.max(0,rows.length-1)}
+  const some=rows.slice(start,start+60);if(!f&&a.which==="all"&&some.length)keep("at."+p.run,some[0].a);
+  return{rows:some,start,of:rows.length,speakers:p.speakers,lists:[["all","All lines"],["open","Not Reviewed yet"],...(p.listed?[["first","Most doubtful, not Reviewed"],["words","Reviewed, words doubtful"],["voices","Unsure who speaks"]]:[])],sound}}
+ case"around":return{rows:st.lines.filter(l=>l.a>=a.at-(a.before??12)&&l.a<=a.at+(a.after??35)).slice(0,150),speakers:p.speakers};
+ case"rolls":return rolls();
+ case"table":return{rows:[...p.table.filter(r=>R(r.key)).map(r=>{const x=R(r.key),o=x.can&&x.can.outcome,off=x.waits&&o&&["ignore","none"].includes(o.now);return Object.assign({},r,{checked:x.checked},x.waits?{who:x.who,check:x.title,outcome:o?o.now:r.outcome,target:x.can&&x.can.target?x.can.target.now:r.target}:{},off?{counts:false,why:x.reason||"not a roll"}:{})}),
+   ...st.rows.filter(x=>x.own===x.key+"|own").map(x=>({key:x.key,time:x.time,at:x.at,number:st.forms[x.key].a.total,who:x.who,check:x.title,outcome:st.forms[x.key].a.outcome||"",counts:true,same:[],target:st.forms[x.key].a.target||"",checked:true,text:x.said}))].sort((x,y)=>x.at-y.at)};
+ case"stats":return p.stats;
+ case"possible":return Object.assign({rows:st.poss},names());
+ case"twins":{const off=x=>!x||x.can&&x.can.outcome&&["ignore","none"].includes(x.can.outcome.now),r=R(a.key);return{next:null,rows:off(r)?[]:(st.twins[a.key]||[]).filter(t=>!off(R(t.key)))}}
+ case"missed":return Object.assign({},st.miss,{speakers:p.speakers});
+ case"ranges":return{rows:st.ranges};
+ case"resists":return{said:""};
+ case"say":return{note:""};
+ case"initiative":{const r=R(a.key),t=r&&st.init[r.turn];if(!t)no("A new initiative table needs the PC.");const said=id=>{const l=id&&L(id);return l?{id:l.id,time:l.time,a:l.a,b:l.b,who:l.who,text:l.text}:null},rows=t.rows.map(x=>Object.assign({},x,{said:said(x.line)}));return Object.assign({},t,names(),{rows,heard:t.heard.filter(h=>!rows.some(x=>x.line===h.id))})}
+ case"form":{const g=p.form;if(!g)no("Rolls need the PC in this session: none were taken along.");let f=a.key?st.forms[a.key]:null;if(a.key&&!f)no("Damage taken that was found has no such window. Set its boxes here, or add a roll on its line.");
+  if(!f){const c=a.candidate?st.poss.find(x=>x.key===a.candidate):null,l=L(c?c.edit_id:a.edit_id);if(!l)no("That line is not on this phone.");f={a:Object.assign({check:"",who:(p.names||{})[l.speaker]||l.who},c?c.a:{},{note_auto:true,lines:{roll:l.id}}),own:"",said:l.text,at:l.a,end:l.b,edit_id:l.id,free:[],attacks:[],down:"",leap:[],again:null}}
+  const used=Object.assign({},g.used);for(const k of f.free)delete used[k];const kinds=f.a.check&&!g.kinds.includes(f.a.check)?[f.a.check,...g.kinds]:g.kinds;
+  return Object.assign(names(),{a:clone(f.a),goes_on:Object.assign({},g.goes_on,{said:f.leap}),kinds,families:g.families,labels:g.labels,less:g.less,said:f.said,at:f.at,end:f.end,edit_id:f.edit_id,editing:!!a.key,own:f.own,used,attacks:f.attacks,again:f.again,down:f.down})}
+ case"leave":return{};
+ /* changes */
+ case"line":{const l=still();if(a.text!==null&&a.text!==undefined&&!words())no("A line needs words. Use Delete to take it out.");if(typeof a.start==="number"&&a.end-a.start<.05)no("The end must be after the start. Nothing was changed.");if(a.text===l.text)a.text=null;if(a.text===null&&typeof a.speaker!=="string"&&typeof a.start!=="number"&&(typeof a.reviewed!=="boolean"||a.reviewed===l.reviewed))return{line:l,changed:0};await wait(name,a);return{line:L(a.id),changed:1}}
+ case"line_right":{const l=L(a.id);if(!l)no("That line is gone.");if(!l.reviewed)await wait("line",Object.assign(a,{reviewed:true}));else if(!split(l))await wait(name,a);return{line:L(a.id)}}
+ case"new_line":{still();if(!words()||/[|{]/.test(a.text))no("Type the words of one person.");const o=await wait(name,a,{new:"new-"+crypto.randomUUID()});return{line:L(o.new)}}
+ case"merge":{const l=still(),up=st.lines[st.lines.indexOf(l)-1];if(!up)no(p.whole?"This is the first line.":"The line above is not on this phone.");if(split(up))no("The line above is split when you send your work. Join them after that.");await wait(name,Object.assign(a,{above:up.id}));return{line:L(up.id)}}
+ case"delete":still();await wait(name,a);return{line:null};
+ case"add_heard":{if(!words()||/[|{]/.test(a.text))no("Type the words of one person.");const o=await wait(name,a,{new:"new-"+crypto.randomUUID()});return{line:L(o.new)}}
+ case"not_needed":await wait(name,a);return Object.assign({},st.miss,{speakers:p.speakers});
+ case"range_checked":await wait(name,a);return{rows:st.ranges};
+ case"tick":case"mark":case"set":case"remove":case"folder":await wait(name,a);return Object.assign(rolls(),{offer:null});
+ case"merge_rolls":await wait(name,a);return Object.assign(rolls(),{at:a.keep||R(a.key).main});
+ case"two_rolls":await wait(name,a);return{};
+ case"save_initiative":for(const r of a.rows)delete r.said;if(!R(a.key))no("That needs the PC.");await wait(name,a);return rolls();
+ case"dismiss":await wait(name,a);return Object.assign({rows:st.poss},names());
+ case"save":{const f=a.a;delete f.again_on;if(!f.check)no("Choose what kind of roll it was.");for(const[k,v]of Object.entries(f))if(k!=="note_auto"&&["total","damage","ac","dc","extra_damage","die","dice","other_die"].includes(k)&&!blank(v)&&!/^-?\d{1,3}$/.test(String(v).trim()))no("A number was expected.");if(f.note_auto)delete f.note;
+  if(a.key){const was=st.forms[a.key].a;for(const k of Object.keys(f))if(k!=="note_auto"&&same2(f[k],was[k]))delete f[k];await wait(name,a);return Object.assign(rolls(),{at:a.key})}
+  if(a.candidate)a.edit_id=st.poss.find(x=>x.key===a.candidate).edit_id;const on=(f.lines||{}).roll||a.edit_id,there=st.rows.find(x=>x.type==="roll"&&x.key===x.main&&!x.own&&x.number&&x.edit_id===on&&!(x.can&&x.can.outcome&&x.can.outcome.now==="ignore"));
+  if(there&&!a.how)no(`There is a row on this line already: ${there.title}, ${there.read}, ${there.who||"no one"}.`,{ask:[["Replace it","replace"],["Add beside it","add"]]});
+  for(const k of Object.keys(f))if(blank(f[k])&&k!=="check")delete f[k];const o=await wait(name,a,{new:"new-"+crypto.randomUUID()});return Object.assign(rolls(),{at:o.new})}
+ case"undo_text":case"undo_roll":{const w=S.work,i=w.ops.findLastIndex(o=>LINEWORK.has(o.name)===(name==="undo_text"));if(i<0)no("Nothing of yours waits here to undo.");const ops=w.ops.filter((_,n)=>n!==i);await saveWork(Object.assign({},w,{ops}));w.ops=ops;S.now=build(p,w);return name==="undo_text"?{}:rolls()}}
+ no("That needs the PC.")}
+/* several changes of one line are sent as one */
+function compact(ops){const out=[],at=new Map();for(const o of ops){const a=o.args,f=o.name==="line"&&at.get(a.id);
+  if(f){const g=f.args;for(const k of["text","speaker","reviewed"])if(a[k]!==null&&a[k]!==undefined)g[k]=a[k];if(typeof a.start==="number"){g.start=a.start;g.end=a.end}f.with.push(o.id);f.id=o.id;f.what=o.what;f.force=f.force||o.force;continue}
+  const c=clone(o);c.with=[o.id];out.push(c);if(o.name==="line")at.set(a.id,c);else for(const id of[a.id,a.above])if(id)at.delete(id)}return out}
+const target=o=>o.args.id||o.args.key||o.args.candidate||o.id;
+async function sendWork(p){const w=p.w;let said=el("p",{role:"status"},"Looking what changed on the PC…"),first=true;const bar=el("progress",{max:1,value:0});bar.style.width="100%";
+ screen("sending","Send my work");show(el("div",{cls:"card"},el("h2",{},p.title),said,bar));busy++;
+ const clash=(o,x)=>{const c=w.clash.find(c=>c.on===target(o));if(c){c.ops.push(...x.ops);return}w.clash.push(Object.assign({on:target(o)},x))};
+ const off=o=>{const ops=w.ops.filter(x=>o.with.includes(x.id));w.ops=w.ops.filter(x=>!o.with.includes(x.id));return ops};
+ try{let left=compact(w.ops);left=[...left.filter(o=>LINEWORK.has(o.name)),...left.filter(o=>!LINEWORK.has(o.name))];const of=left.length;bar.max=of||1;
+  const ask=[...new Map(left.filter(o=>o.mark&&!o.force&&!(o.ok>Date.now()-600000)).map(o=>[o.mark.join("|"),o.mark])).values()],bad={};
+  for(let i=0;i<ask.length;i+=200)Object.assign(bad,(await call("check",{run:p.run,marks:ask.slice(i,i+200)},true,90000)).bad);
+  for(const o of left.slice())if(o.mark&&!o.force&&o.mark[0]in bad){left.splice(left.indexOf(o),1);const r=bad[o.mark[0]];clash(o,{ops:off(o),why:r?"This was changed on the PC since you took it along.":"This is not there any more on the PC.",row:r,gone:!r})}
+  for(const o of w.ops)if(o.mark)o.ok=Date.now();await saveWork(w);
+  while(left.length){said.textContent=`Sending: ${of-left.length} of ${of}`;bar.value=of-left.length;const some=[];let size=0;for(const o of left){const x={id:o.id,name:o.name,args:o.args,new:o.new,force:!!o.force};size+=JSON.stringify(x).length*2;if(some.length&&(size>40000||some.length>=25))break;some.push(x)}
+   const ids={};for(const[k,v]of Object.entries(w.ids))ids[k]=v;const r=await call("send",{run:p.run,ops:some,ids,first},true,90000);first=false;Object.assign(w.ids,r.ids);
+   for(const d of r.did){const o=left.shift(),ops=off(o);if(!d.ok)clash(o,{ops,why:d.why,line:d.line,ask:d.ask,gone:!!(d.gone||d.reload)})}
+   await saveWork(w)}
+  bar.value=of;said.textContent="Taking the session along again, as it is now…"}
+ finally{busy--;if(S.screen==="sending")setTimeout(()=>S.screen==="sending"&&act(sessions),1500)}
+ let again="";try{const d=await askPack(p.run),q=packOf(p,p.campaign,d,p.whole?0:p.a,p.whole?Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b)):p.b,p.whole,p.sound&&d.sound);await download(q,true)}catch(e){if(!(e instanceof Stop))throw e;again=" The copy here could not be taken again: "+e.message}
+ if(w.clash.length)clashes(p);else{await sessions();toast("Your work is on the PC."+again)}}
+/* what the PC had otherwise: yours beside the PC's, you choose */
+function clashes(p){const w=p.w;screen("clash","To look at",{back:1});leave=()=>act(sessions);const drop=async c=>{w.clash=w.clash.filter(x=>x!==c);await saveWork(w);w.clash.length?clashes(p):await sessions()},mine=(c,how)=>act(async()=>{for(const o of c.ops){o.force=true;if(how)o.args.how=how}w.clash=w.clash.filter(x=>x!==c);w.ops=[...c.ops,...w.ops];await saveWork(w);await sendWork(p)});
+ const has=r=>r.time+" "+[r.title,r.who,r.read].filter(Boolean).join(", ")+outcomeText(r)+["target","used","effect","adv"].map(k=>{const v=r.can&&r.can[k];return v&&v.now?" · "+({target:"target ",used:"with ",effect:"",adv:""})[k]+(k==="effect"||k==="adv"?(v.of.find(x=>x[1]===v.now)||[v.now])[0]:v.now):""}).join("")+(r.reason?" ("+r.reason+")":"");
+ show(el("p",{cls:"dim"},"These were not carried out. Everything else of yours is on the PC."),w.clash.map(c=>el("div",{cls:"card"},el("div",{cls:"note"},c.why),el("h2",{},"Yours"),c.ops.map(o=>el("p",{},o.what)),c.line||c.row?[el("h2",{},"On the PC now"),el("p",{},c.line?c.line.time+" "+(c.line.who?c.line.who+": ":"")+"“"+c.line.text+"”"+(c.line.reviewed?" · Reviewed":""):has(c.row))]:null,
+  el("div",{cls:"row"},c.ask?c.ask.map(([t,v])=>btn(t,()=>mine(c,v))):c.gone?null:btn("Use mine",()=>mine(c)),btn(c.line||c.row?"Keep the PC's":"Leave it out",()=>act(async()=>{if(!c.line&&!c.row&&!await choose("Leave it out?",[["Leave it out",1]],"This work of yours is then gone."))return;await drop(c)}))))))}
+function waiting(p){screen("clash",p.title,{back:1});leave=()=>act(sessions);show(el("p",{cls:"dim"},"What waits on this phone, the last one first. To take one back: open the session here and tap Undo."),p.w.ops.slice().reverse().map(o=>el("div",{cls:"item"},el("div",{cls:"open"},o.what))))}
+
 /* taking one along */
-const askPack=async(run,head)=>{const d=await call("pack",{run,head:!!head},!!head);await call("leave",{},true);return d};   /* and it is closed on the PC again */
-async function takeAlong(s,c){toast("Asking the PC for "+s.title+". A long session takes a few seconds.");const d=await askPack(s.run);$("toast").hidden=true;
+const askPack=async(run,head)=>{const d=await call("pack",{run,head:!!head},!!head);if(!head)Object.assign(d,await call("pack_rolls",{run}));await call("leave",{},true);return d};   /* and it is closed on the PC again */
+async function takeAlong(s,c){toast("Asking the PC for "+s.title+", with its rolls. A long session takes a few seconds.");const d=await askPack(s.run);$("toast").hidden=true;
  const end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b)),secs=t=>/^\d+(:\d\d){0,2}$/.test(t.trim())?t.trim().split(":").reduce((x,y)=>x*60+ +y,0):NaN;
  const what=el("select",{id:"tw"},el("option",{value:"all"},"The whole session"),el("option",{value:"part"},"A part of it")),a=el("input",{id:"ta",value:"0:00:00"}),b=el("input",{id:"tb",value:clockOf(end)}),
   sound=el("input",{type:"checkbox",checked:!!d.sound,disabled:!d.sound}),size=el("p",{cls:"dim"}),span=el("div",{cls:"row"},el("div",{cls:"field"},el("label",{for:"ta"},"From"),a),el("div",{cls:"field"},el("label",{for:"tb"},"To"),b));
@@ -424,18 +546,20 @@ async function takeAlong(s,c){toast("Asking the PC for "+s.title+". A long sessi
  screen("take","Take with me",{back:1,foot:[[btn("Put it on this phone",()=>act(async()=>{const[x,y]=range();if(!(y>x)){toast("Type the times like 1:02:30.");return}
   await download(packOf(s,c,d,x,y,what.value==="all",sound.checked))}),"main wide")]]});leave=()=>act(sessions);
  show(el("div",{cls:"card"},el("h2",{},s.title),el("div",{cls:"field"},el("label",{for:"tw"},"How much"),what),span,el("label",{cls:"check"},sound,d.sound?"With the sound":"The sound of this session is not prepared on the PC"),size),
-  el("p",{cls:"dim"},"To read and hear without the PC. Keep this page open while it comes in. The copy stays on this phone until you take it off, also when the PC forgets this phone."));say()}
-const packOf=(s,c,d,a,b,whole,sound)=>({run:s.run,title:s.title,campaign:c,stamp:d.stamp,wav:d.wav,taken:Date.now(),a,b,whole,rows:d.rows.filter(r=>r.b>a&&r.a<b),speakers:d.speakers,sound:!!sound,parts:sound?partsOf(a,b):[],have:0,bytes:0});
+  el("p",{cls:"dim"},"To work on without the PC: lines and rolls. Your changes wait on this phone until you send them. Keep this page open while it comes in. The copy stays on this phone until you take it off, also when the PC forgets this phone."));say()}
+/* the rolls of a part: each folder that begins in it, whole */
+const rollsIn=(r,a,b)=>{if(!r)return null;const inside=new Set(),rows=r.rows.filter(x=>{const ok=x.parent?inside.has(x.parent):x.at>=a&&x.at<b;if(ok)inside.add(x.key);return ok});return Object.assign({},r,{rows})};
+const packOf=(s,c,d,a,b,whole,sound)=>({names:d.names,listed:d.listed,forms:d.forms,form:d.form,twins:d.twins,init:d.init,stats:d.stats,rolls:rollsIn(d.rolls,a,b),table:(d.table||[]).filter(r=>r.at>=a&&r.at<b),poss:(d.poss||[]).filter(r=>r.a>=a&&r.a<b),miss:d.miss&&Object.assign({},d.miss,{rows:d.miss.rows.filter(r=>r.a>=a&&r.a<b)}),ranges:(d.ranges||[]).filter(r=>r.a>=a&&r.a<b),run:s.run,title:s.title,campaign:c,stamp:d.stamp,wav:d.wav,taken:Date.now(),a,b,whole,rows:d.rows.filter(r=>r.b>a&&r.a<b),speakers:d.speakers,sound:!!sound,parts:sound?partsOf(a,b):[],have:0,bytes:0});
 async function takeAgain(p,s){const d=await askPack(p.run),end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b));await download(packOf(s,p.campaign,d,p.whole?0:p.a,p.whole?end:p.b,p.whole,p.sound&&d.sound))}
-async function download(p){let stop=false,light=null;const bar=el("progress",{max:Math.max(1,p.parts.length),value:0}),said=el("p",{role:"status"},"Keeping the lines…");bar.style.width="100%";
+async function download(p,quiet){let stop=false,light=null;const bar=el("progress",{max:Math.max(1,p.parts.length),value:0}),said=el("p",{role:"status"},"Keeping the lines…");bar.style.width="100%";
  const old=(await packs()).find(x=>x.run===p.run);if(old&&old.wav===p.wav&&JSON.stringify(old.parts)===JSON.stringify(p.parts)){p.have=old.have;p.bytes=old.bytes}   /* the same sound is not fetched twice */
  screen("taking",p.title,{foot:[[btn("Stop",()=>{stop=true;said.textContent="Stopping…"})]]});show(el("div",{cls:"card"},said,bar));busy++;
  try{if(!p.have)await dropSound(p.run);await kept("packs","readwrite",s=>s.put(p));try{await navigator.storage?.persist?.()}catch{}try{light=await navigator.wakeLock?.request("screen")}catch{}
   while(p.have<p.parts.length&&!stop){const x=p.parts[p.have];bar.value=p.have;said.textContent=`Sound: piece ${p.have+1} of ${p.parts.length}. The PC makes it smaller first.`;
    const b=await piece(p.run,x,()=>stop);if(!b)break;await kept("sound","readwrite",s=>s.put(b,[p.run,p.have]));p.have++;p.bytes+=b.size;await kept("packs","readwrite",s=>s.put(p))}}
  catch(e){if(e instanceof Stop)throw e;throw new Stop({error:e.name==="QuotaExceededError"?"This phone has no room for it. Take a part of the session, or no sound.":"It could not be kept on this phone: "+e.message},409)}
- finally{busy--;light?.release?.();if(S.screen==="taking")setTimeout(()=>act(sessions))}
- toast(p.have<p.parts.length?"Stopped. The lines are on this phone; ⤓ goes on with the sound.":p.title+" is on this phone.")}
+ finally{busy--;light?.release?.();if(S.screen==="taking"&&!quiet)setTimeout(()=>act(sessions))}
+ if(!quiet)toast(p.have<p.parts.length?"Stopped. The lines are on this phone; ⤓ goes on with the sound.":p.title+" is on this phone.")}
 async function piece(run,x,stopped){for(let n=0;n<4&&!stopped();n++){if(n)await pause(1500*n);
   try{const r=await fetch(`/small?run=${encodeURIComponent(run)}&a=${x.a}&b=${x.b}`,{credentials:"same-origin",signal:AbortSignal.timeout(120000)});if(r.ok)return await r.blob()}catch{}
   try{if(away(await(await post("door","",8000)).json()))await join();await askPack(run,true)}catch(e){if(e.data&&e.data.kept)throw e}}   /* the program was opened again: it has to find the sound first */
@@ -446,17 +570,17 @@ if(navigator.serviceWorker)navigator.serviceWorker.register("/sw.js").then(()=>f
 const HEAR=[["missed","Missing: heard, but no line"],["ranges","Missing: gaps and doubtful parts"]];
 async function getLines(more){if(S.which==="missed"){S.miss=await call("missed",{run:S.run});S.speakers=S.miss.speakers;S.lines=[];S.of=S.start=0;return}
  if(S.which==="ranges"){S.ranges=(await call("ranges",{run:S.run})).rows;S.lines=[];S.of=S.start=0;return}
- const d=await call("lines",Object.assign({run:S.run,which:S.which,find:S.find},more));S.lines=d.rows;S.start=d.start;S.of=d.of;S.speakers=d.speakers;S.lists=S.local?d.lists:[...d.lists,...HEAR];S.meta.sound=d.sound}
-function lineItem(l,open,now){const e=el("div",{cls:"item"+(l.reviewed?" done":"")+(now?" now":"")+(S.screen==="list"&&l.id===S.line?" at":"")},el("button",{cls:"open",type:"button",on:open},el("div",{cls:"top"},el("b",{},l.who||"Nobody"),l.time+(l.reviewed?" ✓":"")),el("div",{},l.text)),el("button",{cls:"side",type:"button","aria-label":"Play this line",on:()=>{S.line=l.id;S.lineAt=l.a;for(const x of view.querySelectorAll(".item.at"))x.classList.remove("at");if(S.screen==="list")e.classList.add("at");play(l.a-.2,l.b+.3)}},"▶"));e.dataset.a=l.a;e.dataset.b=l.b;return e}
+ const d=await call("lines",Object.assign({run:S.run,which:S.which,find:S.find},more));S.lines=d.rows;S.start=d.start;S.of=d.of;S.speakers=d.speakers;S.lists=S.local&&!S.local.miss?d.lists:[...d.lists,...HEAR];S.meta.sound=d.sound}
+function lineItem(l,open,now){const e=el("div",{cls:"item"+(l.reviewed?" done":"")+(now?" now":"")+(S.screen==="list"&&l.id===S.line?" at":"")},el("button",{cls:"open",type:"button",on:open},el("div",{cls:"top"},el("b",{},l.who||"Nobody"),l.time+(l.waits?" ✎":"")+(l.reviewed?" ✓":"")),el("div",{},l.text)),el("button",{cls:"side",type:"button","aria-label":"Play this line",on:()=>{S.line=l.id;S.lineAt=l.a;for(const x of view.querySelectorAll(".item.at"))x.classList.remove("at");if(S.screen==="list")e.classList.add("at");play(l.a-.2,l.b+.3)}},"▶"));e.dataset.a=l.a;e.dataset.b=l.b;return e}
 function textList(){const move=n=>act(async()=>{await getLines({start:Math.max(0,n)});S.scroll.text=0;textList();$("main").scrollTop=0});
- screen("list",S.title,{back:1,undo:!S.local,tabs:!S.local,foot:[[playButton(()=>{const l=S.lines.find(x=>x.id===S.line)||S.lines[0];if(!l)return;const at=P.run===S.run&&now()>=S.lines[0].a&&now()<S.lines.at(-1).b?now():l.a;play(at,0,true)}),btn("−10 s",()=>back(10,(S.lines[0]||{a:0}).a)),speedButton(),btn("‹",()=>move(S.start-60)),btn("›",()=>S.start+60<S.of?move(S.start+60):toast("This is the last page."))]]});
+ screen("list",S.title,{back:1,undo:1,tabs:!S.local||!!S.local.rolls,foot:[[playButton(()=>{const l=S.lines.find(x=>x.id===S.line)||S.lines[0];if(!l)return;const at=P.run===S.run&&now()>=S.lines[0].a&&now()<S.lines.at(-1).b?now():l.a;play(at,0,true)}),btn("−10 s",()=>back(10,(S.lines[0]||{a:0}).a)),speedButton(),btn("‹",()=>move(S.start-60)),btn("›",()=>S.start+60<S.of?move(S.start+60):toast("This is the last page."))]]});
  const which=el("select",{id:"which"},S.lists.map(([v,t])=>el("option",{value:v,selected:v===S.which},t)));which.setAttribute("aria-label","Which lines");which.onchange=()=>{S.which=which.value;settle()};
  /* another list, or the search cleared: you stay at the line you were on */
  const settle=()=>act(async()=>{const at=going()?now():S.lineAt;await getLines(at!==undefined&&!S.find?{at:Math.max(0,at)}:{start:0});S.scroll.text=0;S.screen="";list()});
  if(S.which==="missed"||S.which==="ranges"){foot.hidden=true;show(which,S.which==="missed"?missedList():rangeList());return}
  const find=el("input",{type:"search",value:S.find,placeholder:"Find words, or a time like 1:02:30"});find.setAttribute("aria-label","Find");
  find.onchange=()=>{const t=/^\d+(:\d\d){1,2}$/.test(find.value.trim())?find.value.trim().split(":").reduce((s,x)=>s*60+ +x,0):null;S.find=t===null?find.value.trim():"";if(t===null)settle();else act(async()=>{await getLines({at:t});S.line=S.lines[0]?.id||"";S.lineAt=t;textList();$("main").scrollTop=0})};
- show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>S.local?keptCard(l):lineCard(l,"list"))))}
+ show(which,el("div",{cls:"row"},find),el("p",{cls:"dim"},S.of?`${S.start+1} to ${S.start+S.lines.length} of ${S.of} lines`:"No lines here."),S.lines.map(l=>lineItem(l,()=>lineCard(l,"list"))))}
 function lineCard(l,from,heard){S.line=l.id;S.lineAt=l.a;const text=el("textarea",{id:"words",value:l.text,autocapitalize:"sentences"}),who=el("select",{id:"who"},[["","Nobody"],...S.speakers].map(([v,t])=>el("option",{value:v,selected:v===l.speaker},t)));
  const home=()=>typeof from==="function"?from():from==="card"?rollCard(S.key,true):list();if(heard!==undefined)text.value=heard;
  const back=async()=>{if(l.fresh)delete l.fresh;if(typeof from==="function"){await from();return}if(from==="card"){take(await call("rolls",{run:S.run}));rollCard(S.key,true)}else{await getLines({start:S.start});if(!S.lines.some(x=>x.id===l.id)&&!S.find&&S.which==="all")await getLines({at:l.a});list()}};
@@ -476,7 +600,7 @@ function lineCard(l,from,heard){S.line=l.id;S.lineAt=l.a;const text=el("textarea
  show(el("div",{cls:"card"},el("div",{cls:"field"},el("label",{for:"words"},"Words"),text),el("div",{cls:"field"},el("label",{for:"who"},"Who said it"),who),times,
   el("p",{cls:"dim"},"Two people in one line: put | between them, with {name} for who. {Sam} Okay! | {Alex} Yay!"),
   el("div",{cls:"row"},btn("Split here |",()=>{const at=text.selectionStart;text.value=text.value.slice(0,at).trimEnd()+" | "+text.value.slice(at).trimStart();text.focus()}),btn("Add a roll here",()=>act(()=>rollForm({edit_id:l.id,back:()=>lineCard(l,from)})))),
-  el("div",{cls:"row"},btn("Add a line that is missing…",()=>newLine(l,from)),S.meta.sound?btn("Let the PC listen again…",()=>listenAgain(l.a-3,l.b+3,()=>lineCard(l,from))):null),
+  el("div",{cls:"row"},btn("Add a line that is missing…",()=>newLine(l,from)),S.meta.sound&&!S.local?btn("Let the PC listen again…",()=>listenAgain(l.a-3,l.b+3,()=>lineCard(l,from))):null),
   el("div",{cls:"row"},l.reviewed?btn("Not Reviewed",()=>tryit(async()=>{await call("line",Object.assign({},same,{reviewed:false}));await back()})):null,btn("Join to the line above",async()=>{if(await choose("Join these lines?",[["Join",1,"main"]],"This line's words go to the end of the line above, with that line's speaker. Undo brings it back."))tryit(async()=>{await call("merge",same);await back()})}),
    btn("Delete…",async()=>{if(await choose("Delete this line?",[["Delete",1]],"“"+l.text+"” Undo brings it back while the session is open."))tryit(async()=>{await call("delete",same);await back()})}))));
  if(S.auto&&S.meta.sound&&!going())play(l.a-.3,l.b+.5)}
@@ -497,7 +621,7 @@ function rangeList(){const left=S.ranges.filter(r=>!r.checked).length,rows=S.ran
 function rangeCard(r){S.rangeAt=r.a;const home=()=>list(),parts=[];for(let a=r.a;a<r.b-.3;a+=60)parts.push([a,Math.min(r.b,a+60)]);
  const checked=on=>act(async()=>{S.ranges=(await call("range_checked",{run:S.run,a:r.a,b:r.b,on})).rows;list()});
  screen("range",r.time,{back:1,foot:[player(r.a-.3,r.b+.3),[btn(r.checked?"Not checked":"✓ Checked",()=>checked(!r.checked),"main wide")]]});leave=home;
- show(el("div",{cls:"card"},el("h2",{},r.why),el("div",{cls:"dim"},r.detail),el("p",{},r.text),parts.map(([a,b])=>el("div",{cls:"row"},btn(parts.length>1?"Let the PC listen again: "+clockOf(a)+" to "+clockOf(b):"Let the PC listen again",()=>listenAgain(a-1,b+1,()=>rangeCard(r)))))),
+ show(el("div",{cls:"card"},el("h2",{},r.why),el("div",{cls:"dim"},r.detail),el("p",{},r.text),S.local?null:parts.map(([a,b])=>el("div",{cls:"row"},btn(parts.length>1?"Let the PC listen again: "+clockOf(a)+" to "+clockOf(b):"Let the PC listen again",()=>listenAgain(a-1,b+1,()=>rangeCard(r)))))),
   el("h2",{},"Lines around it"),el("div",{id:"around"}));
  act(async()=>{const d=await call("around",{run:S.run,at:r.a,before:15,after:Math.min(300,r.b-r.a+15)},true);if(S.screen!=="range")return;S.speakers=d.speakers;$("around").replaceChildren(...d.rows.map(l=>lineItem(l,()=>lineCard(l,()=>rangeCard(r)))))});
  if(S.auto&&S.meta.sound&&!going())play(r.a-.3,r.b+.3)}
@@ -527,7 +651,7 @@ function heardCard(h,from){S.heardAt=h.a;const words=el("textarea",{id:"hw",valu
 
 /* the bar at the top */
 let leave=null;
-function goBack(){if($("box").open){$("box").dispatchEvent(new Event("cancel"));$("box").close();return}if(busy)return;const s=S.screen;if(["line","add","newline","pick","range","listen","heard","heardcard","take","kept"].includes(s)&&leave)leave();
+function goBack(){if($("box").open){$("box").dispatchEvent(new Event("cancel"));$("box").close();return}if(busy)return;const s=S.screen;if(["line","add","newline","pick","range","listen","heard","heardcard","take","clash"].includes(s)&&leave)leave();
  else if(s==="card"){if(S.tab==="table"||S.tab==="rolls"||S.tab==="possible")act(async()=>{if(S.tab==="table")S.table=(await call("table",{run:S.run})).rows;list()});else list()}
  else if(s==="list"&&S.local)act(sessions);
  else if(s==="list")act(async()=>{audio.pause();await call("leave",{run:undefined});S.run="";await sessions()})}

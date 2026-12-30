@@ -14,11 +14,12 @@ from .activity_log import once, result
 from .notices import hushed
 from .phone_rules import stamp_of
 from .phone_server import Refused
+from .phone_waiting import Waiting
 from .roll_walk import in_order, span
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
-READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges", "pack"}
+READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges", "pack", "pack_rolls", "check"}
 
 
 class _Job:
@@ -27,7 +28,7 @@ class _Job:
         self.answer, self.error, self.given_up = None, None, False
 
 
-class PhoneDesk(QObject):
+class PhoneDesk(Waiting, QObject):
     _asked = Signal(object)
     _phones = Signal(str)
 
@@ -244,7 +245,7 @@ class PhoneDesk(QObject):
         else:
             row = self.db.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (run,)).fetchone()
             rows = json.loads(row["segments_json"] or "[]")
-        return stamp_of((s.get("start") or 0, s.get("end") or 0, s.get("speaker_id"), s.get("text"), s.get("speaker_confirmed")) for s in rows)
+        return stamp_of(((s.get("start") or 0, s.get("end") or 0, s.get("speaker_id"), s.get("text"), s.get("speaker_confirmed")) for s in rows), self.db.roll_overrides(run).items())
 
     def do_pack(self, run, head=False):
         """v2.146: all lines at once, for the phone to keep. head: only find its sound again (/small asks for it)."""
@@ -329,6 +330,8 @@ class PhoneDesk(QObject):
 
     def _all(self, d):
         """The rolls for the phone. When it says which answer it has (has), only what is different since: a tick is then 1 KB, not 300."""
+        if self._quiet:
+            self._keep(d); return {}
         rows, names = self._rows(d), self._names(d)
         pct, done, of = getattr(d, "_progress_figures", (0, 0, 0))
         was, run = self._sent, d.ctx.run_id
@@ -525,6 +528,8 @@ class PhoneDesk(QObject):
         if c is None:
             raise Refused("That one is no longer on the list.", reload=True)
         d._dismiss_possible(c); d.overrides = dict(d.ctx.overrides()); self._keep(d)
+        if self._quiet:
+            return {}
         return self.do_possible(run)
 
     # The Add / Edit roll window itself, filled in from the phone and never shown: what each kind of roll keeps, and how, is its own rule.

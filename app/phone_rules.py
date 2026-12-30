@@ -147,11 +147,30 @@ def small_sound(path, start, end, run=None):
         return out.read_bytes()
 
 
-def stamp_of(rows):
+def mark_of(what):
+    """A short sign that is the same for the same content."""
+    return hashlib.sha256(json.dumps(what, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def put_ids(what, ids):
+    """The phone's own names for new lines and rolls, changed for the real ones wherever they stand (only whole values)."""
+    if isinstance(what, dict):
+        return {k: put_ids(v, ids) for k, v in what.items()}
+    if isinstance(what, list):
+        return [put_ids(v, ids) for v in what]
+    seen = set()
+    while isinstance(what, str) and what in ids and what not in seen:   # a row can get another key more than once
+        seen.add(what); what = ids[what]
+    return what
+
+
+def stamp_of(rows, choices=()):
     """The same for the same lines: does the copy on the phone still say what the PC says? rows: (start, end, speaker, text, Reviewed)."""
     mark = hashlib.sha256()
     for a, b, who, text, seen in rows:
         mark.update(f"{float(a):.2f}|{float(b):.2f}|{who or ''}|{' '.join(str(text or '').split())}|{int(bool(seen))}\n".encode("utf-8"))
+    for part in sorted(map(str, choices)):   # v2.147: and the same choices on the rolls
+        mark.update(part.encode("utf-8"))
     return mark.hexdigest()[:20]
 
 

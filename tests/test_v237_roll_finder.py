@@ -1,4 +1,4 @@
-from app.roll_finder import detect_check, read_results, find_rolls, expected_bonus, assess, snapshot_for, number
+from app.roll_finder import detect_check, read_results, find_rolls, sheet, assess, snapshot_for, number
 
 
 def seg(i, t, text, sid="SPEAKER_04"):
@@ -39,8 +39,8 @@ SUMMARY = {"skills": {"Stealth": {"bonus": 7}}, "saves": {"DEX": {"bonus": 5}}, 
 
 
 def test_expected_and_assess():
-    assert expected_bonus(SUMMARY, ("skill", "Stealth")) == 7 and expected_bonus(SUMMARY, ("save", "DEX")) == 5
-    assert expected_bonus(SUMMARY, ("attack", None)) is None and expected_bonus(None, ("skill", "Stealth")) is None
+    assert list(sheet(SUMMARY, ("skill", "Stealth"))["options"]) == [7] and list(sheet(SUMMARY, ("save", "DEX"))["options"]) == [5]
+    assert not sheet(None, ("skill", "Stealth"))["options"]
     assert assess({"die": 17, "bonus": 7, "total": 24}, 7) == ""
     assert assess({"die": 17, "bonus": 6, "total": 23}, 7) == "said +6, sheet +7"
     assert "does not fit" in assess({"die": None, "bonus": None, "total": 30}, 7)

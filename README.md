@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.148
+# Local SessionKeeper — v2.148.1
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,22 +14,10 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.148 (current)
+## v2.148.1 (current)
 
-- **Play on the PC:** connected, tap 🔊 at the top of a session on the phone and choose This phone or The PC (it names the sound device Windows uses now). Play, Pause, back 10 s, speed and Go on then work the PC's player, and the list on the phone follows.
-- It starts on This phone each time. The phone's screen stays on while the PC plays; when the PC does not hear from the phone for 12 seconds it pauses. What you start on the PC yourself is left alone.
-- **More works without the PC:** the note is written while you fill in a roll; the lines that belong to it are guessed; what your books say of a creature; a new initiative table; the next attack of matching dice; the question whether a line's speaker changes with Who; a line split with | shows as its parts, and each can be corrected on.
-- **Table and Stats without the PC** now have in them what waits on the phone. The PC works them out again when you send.
-- **Let the PC listen again** without the PC: it goes on a list. After Send you let the PC listen to each, and choose from what it heard.
-- **Missed? on a session taken along** has its list now: in the versions before it was always empty without the PC. Tap ⤓ once more on each session you have on the phone. A roll added from Text takes its line off that list too.
-- **Reviewed from the list** (Text): tap ○ beside a line. **Choose lines…** ticks many, or gives them a speaker, in one go and one Undo: tap them, or Fill between, or All in this list.
-- **Whose voice it is:** where the PC's Match voices was unsure, the two likeliest people stand under the line; a tap gives the line that speaker and ticks it.
-- **One speaker's lines**, or the lines of Nobody: the second list at the top of Text, with how many each has.
-- **Speakers…** (Text, connected): who each speaker is, with lines to hear; name one, add a guest, or give all lines of one to somebody else.
-- **Not Reviewed** on a line's screen keeps what you changed there; before, it was lost.
-- **Still only on the PC:** listening itself, naming a speaker (needs the connection), and reading the whole session for rolls again after lines were changed.
-- **Sessions already on the phone:** tap ⤓ once while connected, for the parts above. The sound is not fetched again.
-- **Fixed in the editor:** pressing Play just after a session was opened could jump to 0:00 and stop, when the levelled sound came in at that moment.
+- **Nothing looks or works differently.** Eight small functions that nothing in the program used any more are gone; each had been replaced by something newer, or was only called by a test.
+- **Eight tests rewritten.** They looked for words in the program's own text, so they could pass while the feature was broken. They now test what happens, and each was checked by breaking the program on purpose.
 
 ## v2.124
 

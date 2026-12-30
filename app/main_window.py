@@ -1569,14 +1569,6 @@ class MainWindow(QMainWindow):
     def _move_task_id(self,task_id,direction):
         if self.db.move_processing_task(task_id,direction): self.refresh_jobs()
 
-    def move_selected_task(self,direction):
-        row=self.jobs_table.currentRow()
-        item=self.jobs_table.item(row,0) if row>=0 else None
-        task_id=item.data(Qt.UserRole) if item else None
-        if not task_id:
-            self._notify("Select a scheduled task row first."); return
-        if self.db.move_processing_task(task_id,direction): self.refresh_jobs()
-
     def pause_processing_queue(self):
         if not self._queue_running:
             if self.transcription_worker is not None:  # a transcription started with "Transcribe selected"

@@ -1,7 +1,7 @@
 """v2.46: book names, Correct names with book names and known words, Combine, books folder, roll finder fixes."""
 import os
 
-from app.book_names import book_terms, case_counts, name_like_terms
+from app.book_names import book_terms, case_counts
 from app.name_review import NameIndex, find_suggestions, lowercase_vocabulary
 from app.book_manager import combine_parts, part_title, folder_status, book_status, combined_path
 from app.roll_finder import (read_results, counting, find_rolls, detect_outcome, contributions, notable_moments,
@@ -37,7 +37,8 @@ def test_the_whole_book_is_read_not_the_first_1500_terms():
     import itertools
     made = ["Z" + "".join(p) for p in itertools.islice(itertools.product("abcdefghij", repeat=4), 3000)]
     text = "\n".join(f"They met {n} in the hall." for n in made)
-    names = name_like_terms(text)
+    from app.reference_library import term_review
+    names = term_review(text)[1]   # what the import window ticks
     assert made[-1] in names and len(names) == 3000
 
 
@@ -161,10 +162,8 @@ def test_changed_words_are_marked():
     assert marks[0] == set() and marks[1] == {5, 6, 7}
 
 
-def test_wheel_guard_and_ampersands():
+def test_wheel_guard_is_put_in_at_the_start():   # what it does: the test below; the & on buttons: test_v21481_tidy
     import pathlib
-    src = pathlib.Path("app/main_window.py").read_text(encoding="utf-8")
-    assert '"Import D&&D books…"' in src and '"D&&D books…"' in src and '"Campaign names && character sheets"' in src
     assert "install_wheel_guard" in pathlib.Path("app/main.py").read_text(encoding="utf-8")
 
 

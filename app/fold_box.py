@@ -36,17 +36,6 @@ class FoldBox(QFrame):
     def is_open(self):
         return self.header.isChecked()
 
-    def set_open(self, opened, remember=False):
-        if remember:
-            self.header.setChecked(opened)   # -> _toggled, saved
-        else:
-            self.header.blockSignals(True); self.header.setChecked(opened); self.header.blockSignals(False)
-            self._apply(opened); self.toggled.emit(opened)
-
-    def set_title(self, title):
-        self.title = title
-        self._apply(self.is_open())
-
     def _toggled(self, opened):
         if self.key:
             from .window_state import set_value

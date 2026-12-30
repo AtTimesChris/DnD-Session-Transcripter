@@ -638,11 +638,6 @@ class Database:
         rows = sorted(self.recordings(campaign_id), key=lambda r: self._natural_key(r["filename"]))
         self.set_recording_order(campaign_id, [r["id"] for r in rows])
 
-    def queue_counts(self):
-        return self.conn.execute(
-            "SELECT stage, COUNT(*) AS count FROM processing_jobs GROUP BY stage"
-        ).fetchall()
-
     def all_jobs(self):
         return self.conn.execute(
             "SELECT j.*, r.filename, c.name AS campaign_name FROM processing_jobs j "
@@ -765,29 +760,6 @@ class Database:
         if row:
             return row
         return self.conn.execute("SELECT * FROM transcripts WHERE recording_id=?", (recording_id,)).fetchone()
-
-    def review_stats(self, recording_id, prefer_reviewed=False):
-        """(segments, reviewed, voice_samples) for the newest run (or, with prefer_reviewed, the run with most reviewed segments), without loading its JSON.
-
-        Counts are stored when a transcript is saved; runs created before r1 are
-        counted once here and cached.
-        """
-        row = self.conn.execute(
-            "SELECT id, segment_count, reviewed_count, sample_count FROM transcript_runs "
-            "WHERE recording_id=? ORDER BY " + ("reviewed_count DESC, " if prefer_reviewed else "") + "created_at DESC, rowid DESC LIMIT 1", (recording_id,)).fetchone()
-        if not row:
-            return None
-        if row["segment_count"] < 0:
-            raw = self.conn.execute("SELECT segments_json FROM transcript_runs WHERE id=?", (row["id"],)).fetchone()[0]
-            try:
-                segments = json.loads(raw or "[]")
-            except Exception:
-                segments = []
-            counts = self._segment_counts(segments)
-            with self.conn:
-                self.conn.execute("UPDATE transcript_runs SET segment_count=?,reviewed_count=?,sample_count=? WHERE id=?", (*counts, row["id"]))
-            return counts
-        return (row["segment_count"], row["reviewed_count"], row["sample_count"])
 
     def run_stats_list(self, recording_id):
         """Every transcription of a recording, newest first, as dicts with its review counts

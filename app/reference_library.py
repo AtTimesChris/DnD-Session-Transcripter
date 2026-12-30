@@ -40,27 +40,6 @@ def term_review(text):
     return [t["term"] for t in found], {t["term"] for t in found if t["name_like"]}
 
 
-def _candidate_terms_before_v246(text, limit=1500):
-    """The old finder, kept for reference: it stopped after `limit` terms (the start of a long book only) and joined a
-    heading to the first word of the next line."""
-    found = set()
-    patterns = [
-        r"\b[A-Z][a-zA-Z’'-]{2,}(?:\s+(?:the\s+)?[A-Z][a-zA-Z’'-]{2,}){0,3}\b",
-        r"\b[A-Z]{2,}(?:[-'][A-Z]{2,})?\b",
-    ]
-    for pattern in patterns:
-        for match in re.finditer(pattern, text):
-            term = " ".join(match.group(0).split()).strip(" -'’")
-            if len(term) < 3 or len(term) > 64:
-                continue
-            if term.lower() in {"chapter one", "chapter two", "appendix a", "appendix b", "player characters"}:
-                continue
-            found.add(term)
-            if len(found) >= limit:
-                break
-    return sorted(found, key=str.casefold)
-
-
 def source_record(path, category, content):
     p = Path(path)
     return {

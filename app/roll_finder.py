@@ -1860,12 +1860,6 @@ def sheet(summary, check, context="", result=None, wide="", spells=None, crit=No
             "spell": spell, "crit": crit, "cantrip": cantrip}
 
 
-def expected_bonus(summary, check):
-    """The single sheet bonus for a check (skills, saves, abilities, initiative), or None."""
-    opts = sheet(summary, check)["options"]
-    return next(iter(opts)) if len(opts) == 1 and check[0] not in ("attack", "spell_attack", "unknown", "damage", "dc") else None
-
-
 def _dice_text(dice):
     return " + ".join(f"{c}d{s}" for c, s in dice)
 

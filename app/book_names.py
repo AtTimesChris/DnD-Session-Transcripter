@@ -162,8 +162,3 @@ def book_terms(text, limit=MAX_TERMS):
     out = out[:limit]
     out.sort(key=lambda t: t["term"].casefold())
     return out
-
-
-def name_like_terms(text):
-    """Only the names (the terms ticked by default)."""
-    return [t["term"] for t in book_terms(text) if t["name_like"]]

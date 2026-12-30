@@ -50,7 +50,10 @@ def creature(books, name):
     if len(plain) < 3:
         return None
     for book, text in books:
+        there = _headings(book, text or "")
         for spelling in _spellings(plain):
+            if spelling not in there:
+                continue   # v2.148: looking through a whole book for each name took 0.3 s
             for m in re.finditer(r"(?m)^>?\s*#+ " + re.escape(spelling) + r"[ *\r]*$", text or ""):
                 part = text[m.end():m.end() + 2500]
                 nxt = re.search(r"(?m)^>?\s*#+ ", part)
@@ -67,6 +70,15 @@ def creature(books, name):
 
 
 _KEPT = {}
+_HEADS = {}
+
+
+def _headings(book, text):
+    """Every heading of a book, as creature() looks for them; found once."""
+    key = (book, len(text), hash(text))
+    if key not in _HEADS:
+        _HEADS[key] = {m.group(1).rstrip(" *\r") for m in re.finditer(r"(?m)^>?\s*#+ (.+)$", text)}
+    return _HEADS[key]
 
 
 def creature_names(books):

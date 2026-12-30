@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 from .phone_page import WORKER
 from .phone_rules import Sound, part, small_sound
 
-COOKIE, PORT, BIGGEST = "lsk_phone", 8765, 64 * 1024
+COOKIE, PORT, BIGGEST = "lsk_phone", 8765, 256 * 1024
 log = logging.getLogger("localsessionkeeper")
 
 

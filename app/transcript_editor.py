@@ -554,9 +554,14 @@ class TranscriptEditor(QDialog):
 
     def _voice_guesses(self):
         """v2.83: [(speaker id, person, score)] for the selected line, when its voice fits nobody well (line_voice.two_likeliest)."""
+        row=self._key_row()
+        return self.voice_guesses_of(self._row_segment(row)) if row>=0 else []
+
+    def voice_guesses_of(self,seg):
+        """The same for any line (the phone page shows them with each line)."""
         from . import line_voice as lv
-        row=self._key_row(); found=self._voice_found() if self.name_db is not None and hasattr(self.name_db,"meta_get") else {}
-        if row<0 or not found: return []
+        found=self._voice_found() if self.name_db is not None and hasattr(self.name_db,"meta_get") else {}
+        if not found or not lv.is_unsure(seg,found): return []
         if getattr(self,"_voice_second_of",None) is not found:   # read with each new answer of Match voices
             try: self._voice_second=json.loads(self.name_db.meta_get(f"voice_second|{self.run['id']}") or "{}")
             except Exception: self._voice_second={}
@@ -565,7 +570,7 @@ class TranscriptEditor(QDialog):
         for sid in self._speaker_ids():
             who=lv.person(self.speaker_map,sid)
             if who: ids.setdefault(who.casefold(),sid)
-        return lv.two_likeliest(self._row_segment(row),found,self._voice_second,ids)
+        return lv.two_likeliest(seg,found,self._voice_second,ids)
 
     def _show_voice_guesses(self,again=True):
         row=self._key_row()
@@ -705,7 +710,7 @@ class TranscriptEditor(QDialog):
         self.player.mediaStatusChanged.connect(self._audio_media_status_changed)
         self.media_devices=QMediaDevices(self); self.media_devices.audioOutputsChanged.connect(self._audio_devices_changed)
         self._last_default_output=self._default_output_id()
-        self._audio_recovery_pending=False; self._audio_recovery_position=0; self._audio_recovery_resume=False
+        self._audio_recovery_pending=False; self._audio_recovery_position=0; self._audio_recovery_resume=False; self._audio_stopping=False
         self._audio_recovery_scroll=None; self._hold_scroll_until=0.0
         self.segment_stop_ms=None
         self._end_capture_row=None
@@ -3899,6 +3904,26 @@ class TranscriptEditor(QDialog):
         self._again=(max(0,int(start*1000)-250),self.segment_stop_ms) if again else None   # v2.84 (#36): over and over until paused
         self.player.setPosition(max(0,int(start*1000)-250)); self.player.play()
 
+    # v2.148: what the phone page asks of this player (phone_sound)
+    def play_from(self,start,end=None):
+        """From this second, up to end or until paused."""
+        self._filtered_playback_queue=[]; self._end_capture_row=None; self._ear_forget(); self._again=None
+        self.segment_stop_ms=None if end is None else int(end*1000); ms=max(0,int(start*1000))
+        if self._audio_recovery_pending or self.player.mediaStatus() in (QMediaPlayer.MediaStatus.NoMedia,QMediaPlayer.MediaStatus.LoadingMedia):
+            self._audio_recovery_position=ms; self._audio_recovery_resume=True; self._audio_recovery_scroll=None   # the recording is still being loaded: it begins when that is done
+            self._audio_recovery_pending=True; self._finish_if_already_loaded(); return
+        self.player.setPosition(ms); self.player.play()
+
+    def pause_playing(self):
+        if self._audio_recovery_pending: self._audio_recovery_resume=False
+        self._filtered_playback_queue=[]; self.player.pause()
+
+    def can_play(self): return bool(self._play_path) and Path(self._play_path).is_file() and self.player.mediaStatus()!=QMediaPlayer.MediaStatus.InvalidMedia
+
+    def is_playing(self): return self._ear_playing() or bool(self.player.mediaStatus()!=QMediaPlayer.MediaStatus.InvalidMedia and self._audio_recovery_pending and self._audio_recovery_resume)
+
+    def playing_at(self): return (self._audio_recovery_position if self._audio_recovery_pending else self.player.position() or 0)/1000
+
     def _play_on_to(self,end):
         """v2.121: the sound goes on from where it is, now up to end (the roll finder's next row, close after this one)."""
         self._filtered_playback_queue=[]; self._ear_forget(); self._again=None
@@ -4510,12 +4535,14 @@ class TranscriptEditor(QDialog):
             own=[s for s in books if is_campaign_book(s["source_name"],name)]; monsters=[s for s in books if "monster manual" in str(s["source_name"]).casefold()]
             return names_in([(s["source_name"],self.name_db.reference_content(s["id"])) for s in own+sorted(monsters,key=lambda s: "2014" in str(s["source_name"]))[:1]])
         known_creatures={}
+        books_read=[-1e9,[]]
         def creature(name):   # v2.132: its DEX and what it resists, from the same books; each looked up once
             from .stat_blocks import creature as look_up
             key=" ".join(str(name or "").split()).casefold()
             if key and key not in known_creatures:
-                books=[s for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]
-                known_creatures[key]=look_up(((str(s["source_name"]).rsplit(".",1)[0].replace("_",":"),self.name_db.reference_content(s["id"])) for s in books),name)
+                if time.monotonic()-books_read[0]>30:   # v2.148: read once for many names (0.3 s each time)
+                    books_read[:]=[time.monotonic(),[(str(s["source_name"]).rsplit(".",1)[0].replace("_",":"),self.name_db.reference_content(s["id"])) for s in self.name_db.reference_source_list(self.campaign_id) if (s.get("use_level") or "")!="off"]]
+                known_creatures[key]=look_up(books_read[1],name)
             return known_creatures.get(key)
         run_id=self.run["id"]
         def targets():   # v2.53: Target / by: the campaign's NPCs, creatures and groups (not spells, items or places)
@@ -4725,6 +4752,40 @@ class TranscriptEditor(QDialog):
         self._requested_seek_ms=target; self._seek_requested_at=time.monotonic()
         self.player.setPosition(target)
         self.playback_label.setText(f"Seeking to {fmt_time(target/1000)}")
+
+    def change_many(self,ids,speaker=None,reviewed=None,where="Phone"):
+        """v2.148: a speaker and / or the Reviewed tick for several lines, as one undo step. speaker None: as it is; "": nobody (never Reviewed).
+        A line without a speaker is not ticked. -> how many lines changed. Only for lines you chose yourself."""
+        current=self._read_rows(); self._undo_capture(); n=0; ids=set(ids)
+        for x in current:
+            if x.get("_edit_id") not in ids: continue
+            sid=(x.get("speaker_id") or "") if speaker is None else speaker
+            tick=bool(sid) and (bool(x.get("speaker_confirmed")) if reviewed is None else bool(reviewed))
+            if sid==(x.get("speaker_id") or "") and tick==bool(x.get("speaker_confirmed")): continue
+            x["speaker_id"]=sid; x["speaker_confirmed"]=tick; n+=1
+        if n:
+            self.segments=current; self._speaker_ids_cache=None
+            self._populate_speakers(); self._render_segments(); self._undo_capture()
+            self.history.addItem(f"{where} · {n} line(s): "+", ".join(([f"speaker {self._speaker_label(speaker) if speaker else 'nobody'}"] if speaker is not None else [])+([] if reviewed is None else ["Reviewed" if reviewed else "not Reviewed"])))
+            self._schedule_draft_save()
+        return n
+
+    def set_speaker_person(self,sid,values):
+        """v2.148: who a speaker is, filled in as in the mapping under the lines. values: role, player, player_nicknames, character, only what was typed;
+        the rest comes along from the campaign's people. sid "": a new speaker. -> its id."""
+        if not sid:
+            self.segments=self._read_rows(); taken=set(self._speaker_ids()); n=1
+            while f"SPEAKER_{n:02d}" in taken: n+=1
+            sid=f"SPEAKER_{n:02d}"; self.speaker_map[sid]={"role":"Unknown","player":"","character":"","include_in_notes":False}
+            self._populate_speakers(); self._render_segments(); self.history.addItem(f"Added {sid}")
+        t=self.mapping_table; row=next(r for r in range(t.rowCount()) if t.item(r,0).text()==sid)
+        if "player" in values: t.item(row,2).setText(values["player"])   # first: the people list fills the others
+        if "role" in values:
+            t.cellWidget(row,1).setCurrentText(values["role"]); t.cellWidget(row,5).setChecked(values["role"] in ("Player","DM"))
+        for col,field in ((3,"player_nicknames"),(4,"character")):
+            if field in values: t.item(row,col).setText(values[field])
+        self._schedule_mapping_refresh(sid,role_changed=True); self._mapping_refresh_timer.stop(); self._flush_mapping_refresh()
+        self._schedule_draft_save(); return sid
 
     def add_speaker(self):
         try: self.segments=self._read_rows()
@@ -5439,7 +5500,10 @@ class TranscriptEditor(QDialog):
             self._audio_recovery_position=int(self.player.position() or 0)
         self._audio_recovery_scroll=self.table.verticalScrollBar().value()
         self._audio_recovery_pending=True
-        self.player.stop()
+        until=self.segment_stop_ms; self._audio_stopping=True   # v2.148: stopping reports the old recording as loaded: that took the place and Play for itself, and the new one stood at 0:00
+        try: self.player.stop()
+        finally: self._audio_stopping=False
+        if self._audio_recovery_resume: self.segment_stop_ms=until   # a line that was playing still ends where it ends
 
     def _finish_if_already_loaded(self):
         # Qt may skip the "loaded" signal when the file was already loaded; restore anyway.
@@ -5491,7 +5555,7 @@ class TranscriptEditor(QDialog):
             if self.logger: self.logger.exception("Could not recover transcript audio output")
 
     def _audio_media_status_changed(self,status):
-        if not self._audio_recovery_pending or status!=QMediaPlayer.MediaStatus.LoadedMedia:
+        if self._audio_stopping or not self._audio_recovery_pending or status!=QMediaPlayer.MediaStatus.LoadedMedia:
             return
         self._audio_recovery_pending=False
         self._audio_recovery_attempted=False

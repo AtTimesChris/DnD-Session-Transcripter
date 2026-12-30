@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.147
+# Local SessionKeeper — v2.148
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,14 +14,22 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.147 (current)
+## v2.148 (current)
 
-- **A session on the phone can now be worked on without the PC:** the words, the speaker, Reviewed, when it is said, split, join, delete, a line that is missing; and the rolls: Right, Not a roll, who, kind, result, target, Edit with its lines, Add a roll, folders, merging, Missed?, everybody's initiative. The same screens as when connected.
-- **What you change waits on the phone** and is marked ✎. It is kept when the page is closed. Undo takes back the last one, and ✎ with a number on the session shows the whole list.
-- **Send:** when the PC is back, Send beside the session. The PC carries everything out as if you had tapped it then, lines first, and the session is taken along again as it is now. When the connection breaks halfway, Send goes on; nothing is done twice.
-- **Changed on the PC meanwhile?** That line or roll is left alone and shown with yours beside the PC's: Use mine or Keep the PC's. The text as it was before is kept in the history of the version each time you send.
-- **Still needs the PC:** let the PC listen again, guessing which lines belong to a roll, the note it writes from the boxes (written when you send), what the books say of resistances, a new initiative table, the next attack of matching dice. Table and Stats are worked out again when you send.
-- **Sessions taken along with v2.146** have no rolls yet: tap ⤓ once while connected. The sound is not fetched again.
+- **Play on the PC:** connected, tap 🔊 at the top of a session on the phone and choose This phone or The PC (it names the sound device Windows uses now). Play, Pause, back 10 s, speed and Go on then work the PC's player, and the list on the phone follows.
+- It starts on This phone each time. The phone's screen stays on while the PC plays; when the PC does not hear from the phone for 12 seconds it pauses. What you start on the PC yourself is left alone.
+- **More works without the PC:** the note is written while you fill in a roll; the lines that belong to it are guessed; what your books say of a creature; a new initiative table; the next attack of matching dice; the question whether a line's speaker changes with Who; a line split with | shows as its parts, and each can be corrected on.
+- **Table and Stats without the PC** now have in them what waits on the phone. The PC works them out again when you send.
+- **Let the PC listen again** without the PC: it goes on a list. After Send you let the PC listen to each, and choose from what it heard.
+- **Missed? on a session taken along** has its list now: in the versions before it was always empty without the PC. Tap ⤓ once more on each session you have on the phone. A roll added from Text takes its line off that list too.
+- **Reviewed from the list** (Text): tap ○ beside a line. **Choose lines…** ticks many, or gives them a speaker, in one go and one Undo: tap them, or Fill between, or All in this list.
+- **Whose voice it is:** where the PC's Match voices was unsure, the two likeliest people stand under the line; a tap gives the line that speaker and ticks it.
+- **One speaker's lines**, or the lines of Nobody: the second list at the top of Text, with how many each has.
+- **Speakers…** (Text, connected): who each speaker is, with lines to hear; name one, add a guest, or give all lines of one to somebody else.
+- **Not Reviewed** on a line's screen keeps what you changed there; before, it was lost.
+- **Still only on the PC:** listening itself, naming a speaker (needs the connection), and reading the whole session for rolls again after lines were changed.
+- **Sessions already on the phone:** tap ⤓ once while connected, for the parts above. The sound is not fetched again.
+- **Fixed in the editor:** pressing Play just after a session was opened could jump to 0:00 and stop, when the levelled sound came in at that moment.
 
 ## v2.124
 

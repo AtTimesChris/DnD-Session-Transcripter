@@ -5,14 +5,15 @@ import json
 import logging
 import time
 
+from . import phone_along as along
 from .phone_rules import mark_of, put_ids
 from .phone_server import Refused
 
 DONE_KEY = "phone_work_done"   # app_metadata: what was carried out, so that a list sent twice (the connection broke) is not done twice
 KEPT = 3000
 SECONDS = 6                    # one answer to the phone: it asks again for the rest, so the PC's window is not held up long
-LINE_WORK = {"line", "new_line", "line_right", "merge", "delete", "add_heard", "not_needed", "range_checked"}
-ROLL_WORK = {"tick", "mark", "set", "save", "remove", "folder", "merge_rolls", "two_rolls", "save_initiative", "dismiss"}
+LINE_WORK = {"line", "new_line", "line_right", "merge", "delete", "add_heard", "not_needed", "range_checked", "many"}
+ROLL_WORK = {"tick", "mark", "set", "save", "remove", "folder", "merge_rolls", "two_rolls", "save_initiative", "dismiss", "take_next"}
 ON_LINE = {"line", "line_right", "merge", "delete", "new_line"}   # these say the words and speaker they were made on
 
 
@@ -30,6 +31,7 @@ class Waiting:
         except Refused as exc:
             if exc.status != 404:
                 raise
+            out.update(along.names(None, ed))
             return dict(out, stamp=self._stamp(run))   # a session without rolls
         out["names"] = {sid: self._character(d, sid) for sid in ed._speaker_ids()}
         rolls = self._all(d); by = {x["key"]: x for x in d.all_rows}; self._sent = dict(self._sent, run="")   # the page asks for all of them next time
@@ -44,8 +46,19 @@ class Waiting:
             t = self.do_initiative(run, key=key)
             out["init"][key] = dict({k: t[k] for k in ("dex", "title", "ask", "rows", "heard")}, mark=self._table_mark(t["rows"]))
         guesses = {c["key"]: d._possible_guess(c)[1] for c in self._candidates(d)}
-        out["poss"] = [dict(p, a={k: v for k, v in guesses.get(p["key"], {}).items() if k != "log_key"}) for p in self.do_possible(run)["rows"]]
+        out["poss"] = [dict(p, guess={k: v for k, v in guesses.get(p["key"], {}).items() if k != "log_key"}) for p in self.do_possible(run)["rows"]]   # not "a": that is when it was said (the phone lost every one of them)
         out["table"], out["stats"] = self.do_table(run)["rows"], self.do_stats(run)
+        out.update(along.names(d, ed), clues=along.clues(d), leaps=along.leaping(d), numbers=along.numbers(d), of_line=along.of_line(d, rolls["rows"], by), log=along.log(d))
+        out["creatures"] = along.creatures(d, rolls["targets"]); out["dex"] = {n: d._dex_of(n) for n in dict.fromkeys(v for v in out["chars"].values() if v)}
+        out["next"] = {}
+        for r in rolls["rows"]:
+            x = by[r["key"]]
+            if x["type"] != "roll" or r["key"] != r["main"]:
+                continue
+            n = d.next_attack(x)
+            if n is not None:
+                guess = {k: v for k, v in d.next_guess(n).items()} if n["row"] is None and n["line"] is not None else {}
+                out["next"][r["key"]] = dict(self._next(d, x), take=n["row"]["key"] if n["row"] is not None else "", a=guess)
         self._keep(d)
         return dict(out, stamp=self._stamp(run))
 
@@ -72,7 +85,7 @@ class Waiting:
 
     def _forms(self, d, rows, by):
         """What Edit shows for each roll, and once what is the same for all."""
-        from .manual_roll import LABELS, chosen_line_ids, compose_note, family, lines_for_window, manual_check, said_again, type_names
+        from .manual_roll import LABELS, TRIES, chosen_line_ids, compose_note, family, lines_for_window, manual_check, said_again, type_names
         from .roll_form import AddRollDialog
         times = {s.get("_edit_id"): s for s in d.segments}; forms, all_used = {}, self._used_lines(d, {"own": "", "found": None, "editing_found": False})
         kinds = type_names(d._roll_types()); extra = []
@@ -104,7 +117,7 @@ class Waiting:
         kinds = extra + list(kinds); families = {k: family(manual_check(k)) for k in kinds}
         goes = self._goes_on(d, d.segments[0]) if d.segments else {"names": [], "by": {}, "said": []}
         return forms, {"kinds": kinds, "families": families, "labels": {f: {k: v for k, v in LABELS.get(f, LABELS["check"]).items() if v} for f in set(families.values())}, "less": self._less(set(families.values())),
-                       "goes_on": dict(goes, said=[]), "used": all_used}
+                       "goes_on": dict(goes, said=[]), "used": all_used, "tries": TRIES, "checks": {k: manual_check(k)[0] for k in kinds}}
 
     # ---- was it changed on the PC meanwhile? ----
     def _mark(self, d, x, r):
@@ -154,9 +167,9 @@ class Waiting:
                     break
                 was = done.get(str(o["id"]))
                 if was is not None:
-                    ids.update(was); did.append({"id": o["id"], "ok": True}); continue
+                    ids.update({k: v for k, v in was.items() if k != "|left"}); did.append({"id": o["id"], "ok": True, **({"left": was["|left"]} if was.get("|left") else {})}); continue
                 try:
-                    new = self._carry_out(ed, run, o, put_ids(o["args"], ids)); ids.update(new); done[str(o["id"])] = new; did.append({"id": o["id"], "ok": True})
+                    new = self._carry_out(ed, run, o, put_ids(o["args"], ids)); done[str(o["id"])] = dict(new); left = new.pop("|left", None); ids.update(new); did.append({"id": o["id"], "ok": True, **({"left": left} if left else {})})
                 except Refused as exc:
                     did.append(dict(exc.extra, id=o["id"], why=str(exc)))
                 except Exception:
@@ -195,7 +208,25 @@ class Waiting:
             args.update(candidate="")   # no longer offered: the line it is on is known
         elif name == "save" and args.get("candidate"):
             args.update(edit_id="")
+        if name == "many":
+            if o.get("force"):
+                now = {s["_edit_id"]: s["speaker_id"] or "" for s in ed._rows_shared()}; was = {}
+                for i in [i for ids in args["was"].values() for i in ids]:
+                    was.setdefault(now.get(i, ""), []).append(i)
+                args.update(was=was)
+            left = self.do_many(run, **args)["left"]; return {"|left": left} if left and not o.get("force") else {}
+        lines = ed.table.rowCount()
+        if name == "save_initiative" and new and not args.get("key") and not o.get("force"):
+            d = self._rolls(run); seg = next((s for s in d.segments if s.get("_edit_id") == args.get("edit_id")), None)
+            if seg is not None and d.initiative_table(None, seg)["group"]:
+                raise Refused("This fight has a table of its own on the PC now.")
         out = getattr(self, "do_" + name)(run, **args)
+        if name == "line" and new and out.get("split"):   # the phone's names for the parts after the first
+            row = ed._row_for_edit_id(args["id"])
+            return {f"{new}|{i}": ed._row_edit_id(row + i) for i in range(1, ed.table.rowCount() - lines + 1)}
+        if name == "save_initiative" and new:
+            now = {r["name"]: r["key"] for r in self.do_initiative(run, key=args.get("key") or "", edit_id=args.get("edit_id") or "")["rows"] if r.get("key")}
+            return {f"{new}|{i}": now[r["name"]] for i, r in enumerate(args["rows"]) if r.get("name") in now}
         if name in ("new_line", "add_heard"):
             return {new: out["line"]["id"]} if new and out.get("line") else {}
         if name == "save" and out.get("at"):

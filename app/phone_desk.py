@@ -4,6 +4,7 @@ There are no rules about rolls or lines here: folders, ticks, undo and saving ar
 done one at a time on the window thread, because the database and the windows belong to it. Plan: docs/PHONE_PAGE_PLAN.md."""
 import json
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -14,12 +15,13 @@ from .activity_log import once, result
 from .notices import hushed
 from .phone_rules import stamp_of
 from .phone_server import Refused
+from .phone_sound import Sound
 from .phone_waiting import Waiting
 from .roll_walk import in_order, span
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
-READ_ONLY = {"sessions", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges", "pack", "pack_rolls", "check"}
+READ_ONLY = {"sessions", "speakers", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges", "pack", "pack_rolls", "check", "pc_sound"}
 
 
 class _Job:
@@ -28,7 +30,7 @@ class _Job:
         self.answer, self.error, self.given_up = None, None, False
 
 
-class PhoneDesk(Waiting, QObject):
+class PhoneDesk(Waiting, Sound, QObject):
     _asked = Signal(object)
     _phones = Signal(str)
 
@@ -46,7 +48,7 @@ class PhoneDesk(Waiting, QObject):
     def ask(self, name, args):
         if not hasattr(self, "do_" + name) or not name.isidentifier():
             raise Refused("This page is older than the program: load it again.", 404)
-        job = _Job(name, args)
+        job = _Job(name, args); self._heard_at = time.monotonic()
         self._asked.emit(job)
         if not job.done.wait(ANSWER_IN):
             job.given_up = True   # not done later behind your back, unless it has begun already
@@ -74,7 +76,7 @@ class PhoneDesk(Waiting, QObject):
         self._busy = True
         try:
             box = QApplication.activeModalWidget()
-            if box is not None:
+            if box is not None and not (job.name == "pc_sound" and job.args.get("do") in ("pause", "place")):
                 raise Refused(f"The program on the PC has a window open that waits for you ({box.windowTitle() or 'a question'}). Close it there first.", 423)
             self._has = job.args.pop("has", None)
             with hushed():
@@ -192,7 +194,7 @@ class PhoneDesk(Waiting, QObject):
                 ed.close()
 
     def finish(self):
-        self._drop_finder(); self._let_go()
+        self.hush_pc(); self._drop_finder(); self._let_go()
 
     def _row(self, d, key):
         x = next((y for y in d.all_rows if y["key"] == key), None)
@@ -262,7 +264,7 @@ class PhoneDesk(Waiting, QObject):
                 path = ""
         rows = [self._line(ed, s) for s in ed._rows_shared()]
         result("Phone page, taken along", f"{len(rows)} lines")
-        return {"rows": rows, "speakers": self._speakers(ed), "sound": bool(path), "length": length, "wav": wav, "stamp": self._stamp(run)}
+        return {"rows": rows, "speakers": self._speakers(ed), "sound": bool(path), "length": length, "wav": wav, "stamp": self._stamp(run), "matched": bool(ed._voice_found())}
 
     def do_leave(self):
         self.finish()
@@ -807,20 +809,29 @@ class PhoneDesk(Waiting, QObject):
     @staticmethod
     def _line(ed, s):
         from .transcript_editor import fmt_time
-        return {"id": s["_edit_id"], "time": fmt_time(s["start"])[:8], "a": s["start"], "b": s["end"], "speaker": s["speaker_id"], "who": ed._who(s["speaker_id"]) if s["speaker_id"] else "", "text": s["text"], "reviewed": bool(s["speaker_confirmed"])}
+        return {"id": s["_edit_id"], "time": fmt_time(s["start"])[:8], "a": s["start"], "b": s["end"], "speaker": s["speaker_id"], "who": ed._who(s["speaker_id"]) if s["speaker_id"] else "", "text": s["text"], "reviewed": bool(s["speaker_confirmed"]),
+                **({"guess": [[sid, who, round(100 * score)] for sid, who, score in guess]} if (guess := ed.voice_guesses_of(s)) else {})}
 
     def _speakers(self, ed):
         return [[sid, ed._who(sid)] for sid in ed._speaker_ids()]
 
-    def do_lines(self, run, which="all", start=0, at=None, find=""):
-        """A page of lines. at: the page from this second on; find: only lines with these words."""
+    def do_lines(self, run, which="all", start=0, at=None, find="", who="", every=False):
+        """A page of lines. at: the page from this second on; find: only lines with these words; who: one speaker's, "-" for lines with nobody.
+        every: all of them at once, only what choosing them needs."""
         ed = self._editor(run)
         rows, wanted, find = ed._rows_shared(), self._listed(ed, which), str(find or "").strip().casefold()
         rows = [s for s in rows if (wanted is None or s["_edit_id"] in wanted) and (not find or find in s["text"].casefold())]
+        counts = {}
+        for s in rows:
+            counts[s["speaker_id"] or "-"] = counts.get(s["speaker_id"] or "-", 0) + 1
+        if who:
+            rows = [s for s in rows if (s["speaker_id"] or "-") == who]
+        if every:
+            return {"rows": [{"id": s["_edit_id"], "speaker": s["speaker_id"] or "", "reviewed": bool(s["speaker_confirmed"])} for s in rows]}
         start = max(0, int(start))
         if at is not None:
             start = next((i for i, s in enumerate(rows) if s["end"] > float(at)), max(0, len(rows) - 1))
-        return {"rows": [self._line(ed, s) for s in rows[start:start + PAGE_OF_LINES]], "start": start, "of": len(rows), "speakers": self._speakers(ed), "lists": [list(x) for x in self.LISTS], "sound": bool(self._sounds.get(run))}
+        return {"rows": [self._line(ed, s) for s in rows[start:start + PAGE_OF_LINES]], "start": start, "of": len(rows), "speakers": self._speakers(ed), "lists": [list(x) for x in self.LISTS], "sound": bool(self._sounds.get(run)), "counts": counts, "matched": bool(ed._voice_found())}
 
     def do_around(self, run, at, before=12, after=35):
         ed = self._editor(run); at = float(at); a, b = at - min(300.0, float(before)), at + min(300.0, float(after))
@@ -862,6 +873,60 @@ class PhoneDesk(Waiting, QObject):
         if reviewed is not None:
             ed.set_line_reviewed(id, bool(reviewed))
         return dict(self._lines_after(ed, id), changed=n, split=bool(words) and ("|" in text or "{" in text))
+
+    def do_many(self, run, was, speaker=None, reviewed=None):
+        """v2.148: a speaker and / or the Reviewed tick for the lines you chose, one undo step. was: {the speaker the phone showed: [lines]}; a line that has
+        another speaker now, or is gone, is left and told."""
+        ed = self._editor(run)
+        if not isinstance(was, dict) or any(not isinstance(v, list) for v in was.values()) or speaker is None and reviewed is None:
+            raise Refused("That could not be read.", 400)
+        if speaker and speaker not in ed._speaker_ids():
+            raise Refused("That speaker is not in this session.")
+        now = {s["_edit_id"]: s["speaker_id"] or "" for s in ed._rows_shared()}
+        chosen = [(str(i), sid) for sid, ids in was.items() for i in ids]; good = [i for i, sid in chosen if now.get(i) == sid]; left = [i for i, sid in chosen if now.get(i) != sid]
+        nobody = sum(1 for i in good if not now[i]) if reviewed and speaker is None else 0
+        try:
+            n = ed.change_many(good, speaker, reviewed)
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        result("Phone page, several lines", f"{n} changed", f"{len(left)} left")
+        return {"changed": n, "left": left, "nobody": nobody}
+
+    ROLES = ("Unknown", "Player", "DM", "Guest", "Background")
+
+    def do_speakers(self, run):
+        """v2.148: who each speaker of this session is, with a few lines to hear, and the campaign's people."""
+        ed = self._editor(run); lines, out = {}, []
+        for s in ed._rows_shared():
+            lines.setdefault(s["speaker_id"] or "", []).append(s)
+        for sid in ed._speaker_ids():
+            m, mine = ed.speaker_map.get(sid) or {}, lines.get(sid, [])
+            hear = sorted(sorted((s for s in mine if s["end"] - s["start"] <= 15), key=lambda s: s["start"] - s["end"])[:4], key=lambda s: s["start"])
+            out.append({"id": sid, "name": ed._who(sid), **{k: m.get(k) or "" for k in ("player", "player_nicknames", "character")}, "role": m.get("role") or "Unknown",
+                        "lines": len(mine), "reviewed": sum(1 for s in mine if s["speaker_confirmed"]), "hear": [self._line(ed, s) for s in hear]})
+        people = [{"player": p["player"], "role": p["role"], "player_nicknames": p["nicknames"], "character": p["character"] if p["role"] in ("Player", "Guest") else ""} for p in ed._people if not p["hidden"]]
+        return {"rows": out, "nobody": len(lines.get("", ())), "people": people, "roles": list(self.ROLES)}
+
+    def do_speaker(self, run, id="", values=None):
+        """Who this speaker is; id "": somebody new. Every line of the speaker shows the name."""
+        ed = self._editor(run)
+        if not isinstance(values, dict) or not set(values) <= {"role", "player", "player_nicknames", "character"} or values.get("role", "Unknown") not in self.ROLES:
+            raise Refused("That could not be read.", 400)
+        values = {k: " ".join(str(v or "").split())[:80] for k, v in values.items()}
+        if id and id not in ed._speaker_ids():
+            raise Refused("That speaker is not in this session.")
+        if not id:
+            name = values.get("player", "")
+            if not name:
+                raise Refused("Type a name.")
+            if any(((ed.speaker_map.get(x) or {}).get("player") or "").casefold() == name.casefold() for x in ed._speaker_ids()):
+                raise Refused(f"{name} is a speaker here already.")
+        try:
+            sid = ed.set_speaker_person(id, values)
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        result("Phone page, speaker", "added" if not id else "changed")
+        return dict(self.do_speakers(run), id=sid)
 
     def do_new_line(self, run, id, before, was="", where="after", text="", speaker="", at=None):
         """Words that were said and have no line yet."""

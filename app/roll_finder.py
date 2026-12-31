@@ -2437,7 +2437,7 @@ def notable_moments(rows):
             last_nat[key] = (nat, base["start"])
         if r.get("kind") == "dm_attack" and r.get("shield") and r.get("outcome") == "fail":
             out.append(dict(base, who=r.get("character") or r.get("player") or "(not set)", what="Shield turned the DM's hit into a miss"))
-        if r.get("kind") == "damage" and (r.get("damage") or 0) >= 30:
+        if r.get("kind") == "damage" and (r.get("damage") or 0) >= 30 and not r.get("contest"):
             out.append(dict(base, what=f"{r['damage']} damage in one go"))
         if _BOUNCE.search(" ".join(str(r.get(k) or "") for k in ("text", "note", "context"))) and re.search(
                 r"chromatic orb|chain lightning|ricochet|bounce", " ".join(str(r.get(k) or "") for k in ("text", "note", "context")), re.I):

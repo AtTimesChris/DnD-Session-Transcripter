@@ -6,13 +6,40 @@ from PySide6.QtCore import qInstallMessageHandler
 from .database import Database
 from .main_window import MainWindow
 
+def could_not_start(exc, db_path, config):
+    return (f"Local SessionKeeper could not start:\n{exc}\n\nNothing was changed. The log says more:\n{config['logs_dir']}\n\nYour data: {db_path}\n"
+            f"Copies of it: {config.get('backups_dir')}" + (f"\nand {config['backup_folder']}" if config.get("backup_folder") else "") +
+            "\n\nHow to put a copy back is in README.md, under “Put a backup back”.")
+
+
+def go_on_without_settings(fault):
+    """v2.153: one typing mistake in config.json put every setting back without a word. -> True to go on with the standard settings."""
+    from .config import app_root
+    return QMessageBox.warning(None, APP_NAME, f"The settings file cannot be read:\n{app_root() / 'config.json'}\n\n{fault}\n\n"
+                               "Close: put the mistake right in that file (or copy the newest file from backups\\settings over it) and start again.\n"
+                               "Ignore: go on with the standard settings. Your folders, backup folder and colours are then not the ones you chose, and "
+                               "nothing you change in the settings is saved. The file stays as it is.",
+                               QMessageBox.Close | QMessageBox.Ignore, QMessageBox.Close) == QMessageBox.Ignore
+
+
 def main():
     config = load_config()
     ensure_directories(config)
     logger = configure_logging(config["logs_dir"])
     logger.info("Starting %s v%s", APP_NAME, APP_VERSION)
+    from . import config as settings
+    if settings.fault:
+        logger.error("config.json cannot be read: %s", settings.fault)
+    told, screen = set(), []   # screen: the main window, once it is there
     def log_uncaught(exc_type, exc_value, exc_traceback):
         logger.critical("Uncaught application exception", exc_info=(exc_type, exc_value, exc_traceback))
+        try:   # v2.153: a button that failed did nothing and said nothing
+            import threading
+            what = f"{exc_type.__name__}: {exc_value}"
+            if screen and what not in told and threading.current_thread() is threading.main_thread():
+                told.add(what); screen[0]._notify_main(f"Something went wrong and was not done ({what[:200]}). The log has the details.")
+        except Exception:
+            pass
     sys.excepthook = log_uncaught
     try:   # v2.83: a crash inside Qt or the audio driver leaves its place in the log too (it only stopped before)
         import faulthandler
@@ -51,6 +78,9 @@ def main():
                                 "Two copies at once can overwrite each other's work. Wait a moment and try again, or end the old one in Task Manager "
                                 "first.\n\nOpen a second copy anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
+    if settings.fault and not go_on_without_settings(settings.fault):
+        logger.info("Closed: config.json is to be put right first")
+        only.release(); return
     from . import busy
     busy.remember_in(f"{config['data_dir']}/busy_times.json")   # v2.150: how long each step takes on this PC, for the busy windows
     db_path = f"{config['data_dir']}/localsessionkeeper.sqlite3"
@@ -71,9 +101,16 @@ def main():
     except Exception:
         logger.exception("Database copy before the new version failed")
         note = "The database copy before this version could not be made: see the log."
-    db = Database(db_path)
-    let_this_program_save()   # v2.86: nothing else may write config.json
-    window = MainWindow(db, config, logger)
+    try:
+        db = Database(db_path)
+        let_this_program_save()   # v2.86: nothing else may write config.json
+        window = MainWindow(db, config, logger)
+    except Exception as exc:   # v2.153: started from the shortcut, nothing at all appeared
+        logger.critical("The program could not start", exc_info=True)
+        only.release()
+        QMessageBox.critical(None, APP_NAME, could_not_start(exc, db_path, config))
+        sys.exit(1)
+    screen.append(window)
     let_this_program_save(window._notify_main)
     window.show()
     only.on_show(lambda: one_copy.to_front(window))

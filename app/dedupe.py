@@ -163,6 +163,37 @@ def fingerprint(seg):
     return {"t": round(float(seg.get("start", 0)), 1), "text": " ".join(_norm_words(seg.get("text")))}
 
 
+def _mostly_same(a, b):
+    """Overlapping in time, and most words of the shorter one are in the other."""
+    x, y = set(_norm_words(a.get("text"))), set(_norm_words(b.get("text")))
+    over = min(float(a.get("end") or a["start"]), float(b.get("end") or b["start"])) - max(float(a["start"]), float(b["start"]))
+    return bool(x and y) and over > 0 and len(x & y) >= 0.6 * min(len(x), len(y))
+
+
+def without_removed(new, removed, current):
+    """v2.153: the new lines without those you removed as duplicates. The copy you KEPT has the same words at the same time: heard again it is offered,
+    once, or "Use new" would take it away with nothing in its place."""
+    kept, out = list(current), []
+    for x in new:
+        if matches_removed(x, removed):
+            mine = next((n for n, c in enumerate(kept) if matches_removed(x, [fingerprint(c)])), None)
+            if mine is None:   # you kept your corrected or longer line: at the same time, with most of the words
+                mine = next((n for n, c in enumerate(kept) if _mostly_same(x, c)), None)
+            if mine is None:
+                continue
+            kept.pop(mine)
+        out.append(x)
+    return out
+
+
+def still_said(partners, now, gone):
+    """v2.153: do the lines a line repeats still say it? partners: {id: words as listed}; now: {id: words}; gone: the ids that go. One that is gone or
+    changed is no loss when its words stand in another that stays."""
+    words = lambda t: " " + " ".join(_norm_words(t)) + " "
+    stay = [words(t) for i, t in partners.items() if now.get(i) == t and i not in gone]
+    return bool(stay) and all(now.get(i) == t and i not in gone or any(words(t) in s for s in stay) for i, t in partners.items())
+
+
 def matches_removed(seg, removed, tolerance=2.0):
     """True when seg has the same words as a line you removed, within `tolerance` seconds of it."""
     if not removed:

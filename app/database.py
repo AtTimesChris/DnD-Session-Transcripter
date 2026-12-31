@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import uuid
 
 from .activity_log import log_saves, result as log_result
+from .file_names import apart
 from .roll_refresh import VERSION_KEY
 
 SCHEMA = """
@@ -506,6 +507,8 @@ class Database:
         quote_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(quotes)")}
         if quote_cols and "said_as" not in quote_cols:   # v2.73: 'character' / 'table' ('' = not chosen: guessed)
             self.conn.execute("ALTER TABLE quotes ADD COLUMN said_as TEXT NOT NULL DEFAULT ''")
+        if "keep_reviewed" not in {r[1] for r in self.conn.execute("PRAGMA table_info(processing_tasks)")}:   # v2.153: asked when it is queued
+            self.conn.execute("ALTER TABLE processing_tasks ADD COLUMN keep_reviewed TEXT")
         dict_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(campaign_dictionary)")}
         # v2.36: also_known_as = other real names of the same entry (Creeping Lyn for Endelyn Moongrave). The old
         # aliases column keeps its data and meaning: wrong spellings that should become the canonical name.
@@ -675,9 +678,24 @@ class Database:
         rows = sorted(self.recordings(campaign_id), key=lambda r: self._natural_key(r["filename"]))
         self.set_recording_order(campaign_id, [r["id"] for r in rows])
 
-    def add_processing_task(self, recording_id, task_type):
+    def task_stage(self, recording_id, task_type):
+        """'Running', 'Queued' or None."""
+        row = self.conn.execute("SELECT stage FROM processing_tasks WHERE recording_id=? AND task_type=? AND stage IN ('Queued','Running') ORDER BY stage DESC LIMIT 1",
+                                (recording_id, task_type)).fetchone()
+        return row[0] if row else None
+
+    def change_keep_reviewed(self, recording_id, answer):
+        """v2.153: another answer for a transcription that is still waiting in the queue. -> True when it changed."""
+        if answer is None:
+            return False
+        with self.conn:
+            return self.conn.execute("UPDATE processing_tasks SET keep_reviewed=? WHERE recording_id=? AND task_type='transcribe' AND stage='Queued' AND COALESCE(keep_reviewed,'')<>?",
+                                     (answer, recording_id, answer)).rowcount > 0
+
+    def add_processing_task(self, recording_id, task_type, keep_reviewed=None):
         """Queue a task. v2.50: returns None (and adds nothing) when the same task for the same recording is already
-        queued or running (pressing Transcribe twice queued a second transcription)."""
+        queued or running (pressing Transcribe twice queued a second transcription). keep_reviewed (v2.153): your answer to "Keep your Reviewed
+        lines?", "yes" or "no"; None when there was nothing to ask."""
         if task_type not in {"transcribe", "diarize"}:
             raise ValueError("Unsupported processing task type.")
         if self.conn.execute("SELECT 1 FROM processing_tasks WHERE recording_id=? AND task_type=? AND stage IN ('Queued','Running')",
@@ -686,7 +704,7 @@ class Database:
         stamp=now_iso(); task_id=str(uuid.uuid4())
         with self.conn:
             position=self.conn.execute("SELECT COALESCE(MAX(position),0)+1 FROM processing_tasks WHERE stage='Queued'").fetchone()[0]
-            self.conn.execute("INSERT INTO processing_tasks(id,recording_id,task_type,stage,position,created_at,updated_at) VALUES(?,?,?,'Queued',?,?,?)",(task_id,recording_id,task_type,position,stamp,stamp))
+            self.conn.execute("INSERT INTO processing_tasks(id,recording_id,task_type,stage,position,created_at,updated_at,keep_reviewed) VALUES(?,?,?,'Queued',?,?,?,?)",(task_id,recording_id,task_type,position,stamp,stamp,keep_reviewed))
         return task_id
 
     def queued_processing_tasks(self, include_history=True):
@@ -823,19 +841,84 @@ class Database:
         rec = self.get_recording(recording_id)
         if not rec:
             return None
-        runs = []
-        for r in self.conn.execute("SELECT * FROM transcript_runs WHERE recording_id=? ORDER BY created_at", (recording_id,)).fetchall():
-            run = dict(r)
-            run["edit_events"] = [dict(x) for x in self.conn.execute("SELECT * FROM transcript_edit_events WHERE run_id=?", (r["id"],))]
-            run["edit_history"] = self._unpacked(self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=?", (r["id"],)))
-            run["diarization_turns"] = self.diarization_turns(r["id"])
-            run["name_review_run_skips"] = self.name_review_run_skips(r["id"])
-            run.update(self._rows_of("run_id", r["id"], ("transcript_edit_events", "transcript_edit_history", "diarization_turns", "name_review_run_skips")))
-            run["settings"] = self._meta_of(r["id"])
-            runs.append(run)
+        runs = [self._all_of_run(r) for r in
+                self.conn.execute("SELECT * FROM transcript_runs WHERE recording_id=? ORDER BY created_at", (recording_id,)).fetchall()]
         more = self._rows_of("recording_id", recording_id, ("transcript_runs", "transcripts", "session_points"))
         return {"recording": dict(rec), **more, "settings": self._meta_of(recording_id), "transcript_runs": runs, "session_points": self.session_points(recording_id), "recap": self.meta_get(f"recap|{recording_id}"),
                 "transcripts": [dict(x) for x in self.conn.execute("SELECT * FROM transcripts WHERE recording_id=?", (recording_id,))]}
+
+    def _all_of_run(self, r):
+        run = dict(r)
+        run["edit_events"] = [dict(x) for x in self.conn.execute("SELECT * FROM transcript_edit_events WHERE run_id=?", (r["id"],))]
+        run["edit_history"] = self._unpacked(self.conn.execute("SELECT * FROM transcript_edit_history WHERE run_id=?", (r["id"],)))
+        run["diarization_turns"] = self.diarization_turns(r["id"])
+        run["name_review_run_skips"] = self.name_review_run_skips(r["id"])
+        run.update(self._rows_of("run_id", r["id"], ("transcript_edit_events", "transcript_edit_history", "diarization_turns", "name_review_run_skips")))
+        run["settings"] = self._meta_of(r["id"])
+        return run
+
+    def export_run(self, run_id):
+        """v2.153: everything of one transcript version, for the copy written before it is deleted (put_back reads it)."""
+        r = self.run(run_id)
+        return None if r is None else {"recording": dict(self.get_recording(r["recording_id"])), "only_versions": True, "transcript_runs": [self._all_of_run(r)]}
+
+    def put_back(self, data, campaign_id=None):
+        """v2.153: a recording or a version from the copy made when it was deleted (export_recording, export_run). Nothing that is there is changed.
+        campaign_id: where it goes when its own campaign is gone. -> {"name", "versions", "reviewed"}; ValueError says why not."""
+        import base64
+        from .packed import pack
+        rec, runs = (data or {}).get("recording") if isinstance(data, dict) else None, (data or {}).get("transcript_runs") if isinstance(data, dict) else None
+        if not isinstance(rec, dict) or not rec.get("id") or not rec.get("filename") or not isinstance(runs, list):
+            raise ValueError("this file is no copy of a deleted recording or transcript version")
+        there, stamp = self.get_recording(rec["id"]), now_iso()
+        if data.get("only_versions"):
+            if there is None:
+                raise ValueError("the recording this version belongs to is not in the program; put that recording back first")
+            if any(self.run(r["id"]) for r in runs):
+                raise ValueError("this version is in the program already")
+        else:
+            if there is not None:
+                raise ValueError("this recording is in the program already")
+            if self.get_campaign(rec.get("campaign_id")) is None:
+                if not campaign_id:
+                    raise ValueError("its campaign is gone: choose a campaign first")
+                rec = {**rec, "campaign_id": campaign_id}
+            if self.conn.execute("SELECT 1 FROM recordings WHERE campaign_id=? AND original_path=?", (rec["campaign_id"], rec.get("original_path"))).fetchone():
+                raise ValueError("the same audio file has been imported again since; delete that new entry first")
+        tables = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        # the queue is not brought back, and the learned voices were not deleted
+        left = {"recordings", "transcript_runs", "session_points", "diarization_turns", "name_review_run_skips", "processing_tasks", "processing_jobs", "speaker_voiceprints"}
+
+        def put(table, rows):
+            known = [c[1] for c in self.conn.execute(f'PRAGMA table_info("{table}")')]
+            for row in rows or ():
+                row = {k: base64.b64decode(v["base64"]) if isinstance(v, dict) and set(v) == {"base64"} else v for k, v in row.items() if k in known}
+                self.conn.execute(f'INSERT OR IGNORE INTO "{table}"({",".join(row)}) VALUES({",".join("?" * len(row))})', tuple(row.values()))
+
+        def rest(of):
+            for table in sorted((tables & set(of)) - left):
+                if isinstance(of[table], list):
+                    put(table, of[table])
+            put("app_metadata", [{"key": k, "value": v} for k, v in (of.get("settings") or {}).items()])
+        with self.conn:
+            if not data.get("only_versions"):
+                put("recordings", [rec])
+                put("session_points", [{"id": p.get("id"), "recording_id": rec["id"], "start_time": p.get("start"), "end_time": p.get("end"), "kind": p.get("kind"),
+                                        "who": p.get("who"), "text": p.get("text"), "state": p.get("state"), "source": p.get("source"), "touched": int(bool(p.get("touched"))),
+                                        "line_ids": json.dumps(p.get("lines") or []), "created_at": stamp} for p in data.get("session_points") or ()])
+                if data.get("recap"):
+                    put("app_metadata", [{"key": f"recap|{rec['id']}", "value": data["recap"]}])
+            for run in runs:
+                put("transcript_runs", [{**run, "recording_id": rec["id"]}])
+                put("transcript_edit_events", run.get("edit_events"))
+                put("transcript_edit_history", [{**h, "segments_json": pack(h.get("segments_json") or "[]")} for h in run.get("edit_history") or ()])
+                if run.get("diarization_turns"):
+                    put("diarization_turns", [{"run_id": run["id"], "turns_json": json.dumps(run["diarization_turns"]), "created_at": stamp}])
+                put("name_review_run_skips", [{"run_id": run["id"], "heard_text": a, "intended_text": b, "created_at": stamp} for a, b in run.get("name_review_run_skips") or ()])
+                rest(run)
+            if not data.get("only_versions"):
+                rest(data)
+        return {"name": rec["filename"], "versions": len(runs), "reviewed": sum(int(r.get("reviewed_count") or 0) for r in runs)}
 
     def _rows_of(self, column, value, but=()):
         """v2.149: {table: its rows} of every table with this column (roll_log, roll_overrides, session_cast, quotes, ...), so a table made later is in
@@ -863,6 +946,7 @@ class Database:
             for rid in run_ids:
                 self.conn.execute("DELETE FROM roll_log WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM roll_overrides WHERE run_id=?", (rid,))
+                self.conn.execute("DELETE FROM roll_override_times WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM name_review_run_skips WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM diarization_turns WHERE run_id=?", (rid,))
                 self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (rid,))
@@ -889,6 +973,7 @@ class Database:
             self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM roll_log WHERE run_id=?", (run_id,))
             self.conn.execute("DELETE FROM roll_overrides WHERE run_id=?", (run_id,))
+            self.conn.execute("DELETE FROM roll_override_times WHERE run_id=?", (run_id,))
         return True
 
     def _history_snapshot_due(self, run_id):
@@ -909,6 +994,11 @@ class Database:
             if row is not None:
                 self.conn.execute("INSERT INTO transcript_edit_history(id,run_id,text_content,segments_json,speaker_map_json,edited_at) VALUES(?,?,?,?,?,?)",
                                   (str(uuid.uuid4()), run_id, row["text_content"], pack(row["segments_json"]), row["speaker_map_json"] or "{}", now_iso()))
+
+    def last_change(self, run_id):
+        """v2.153: when a version was last changed, or None: is an autosaved draft older than it?"""
+        return self.conn.execute("SELECT MAX(at) FROM (SELECT MAX(edited_at) AS at FROM transcript_edit_events WHERE run_id=? "
+                                 "UNION ALL SELECT MAX(edited_at) FROM transcript_edit_history WHERE run_id=?)", (run_id, run_id)).fetchone()[0]
 
     def update_transcript_run(self, run_id, text_content, segments_json, speaker_map_json="{}", force_snapshot=False):
         row = self.run(run_id)
@@ -1006,6 +1096,9 @@ class Database:
                 "SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER (PARTITION BY person ORDER BY created_at DESC, rowid DESC) AS n "
                 "FROM speaker_voiceprints WHERE campaign_id=?) WHERE n<=?)",
                 (campaign_id, campaign_id, self.MAX_VOICEPRINTS_PER_PERSON))
+
+    def has_voiceprints(self, run_id):
+        return self.conn.execute("SELECT 1 FROM speaker_voiceprints WHERE run_id=?", (run_id,)).fetchone() is not None
 
     def voiceprints(self, campaign_id, exclude_run_id="", share_across=False):
         rows = self.conn.execute("SELECT person,role,vector_json,seconds FROM speaker_voiceprints WHERE campaign_id=? AND run_id<>? ORDER BY created_at DESC",
@@ -1320,6 +1413,9 @@ class Database:
         reject: never suggested again. The campaign dictionary itself is not changed."""
         stamp = now_iso()
         with self.conn:
+            if not accept:   # v2.153: the same pair accepted elsewhere (Learn from my edits) went on being suggested
+                self.conn.execute("UPDATE campaign_mishearings SET status='Rejected' WHERE campaign_id=? AND heard_text=? COLLATE NOCASE AND intended_text=? COLLATE NOCASE",
+                                  (campaign_id, heard, intended))
             self.conn.execute(
                 "INSERT OR REPLACE INTO campaign_mishearings(id,campaign_id,heard_text,intended_text,source_session,status,created_at) VALUES(?,?,?,?,?,?,?)",
                 (str(uuid.uuid4()), campaign_id, heard, intended, "name review", "Candidate" if accept else "Rejected", stamp))
@@ -1637,11 +1733,11 @@ class Database:
 
     def campaign_roll_logs(self, campaign_id):
         """[(run_id, recording filename, rows)] for every transcript version in the campaign that has a roll log."""
-        out = []
-        for r in self.conn.execute("SELECT l.run_id, rec.filename, l.rows_json FROM roll_log l JOIN transcript_runs t ON t.id=l.run_id "
-                                   "JOIN recordings rec ON rec.id=t.recording_id WHERE rec.campaign_id=? ORDER BY rec.position", (campaign_id,)):
-            out.append((r["run_id"], r["filename"], json.loads(r["rows_json"])))
-        return out
+        rows = self.conn.execute("SELECT l.run_id, rec.id AS rec, rec.filename, l.rows_json FROM roll_log l JOIN transcript_runs t ON t.id=l.run_id "
+                                 "JOIN recordings rec ON rec.id=t.recording_id WHERE rec.campaign_id=? ORDER BY rec.position", (campaign_id,)).fetchall()
+        files = {r["rec"]: r["filename"] for r in rows}
+        name = dict(zip(files, apart(files.values(), ending=True)))   # v2.153: two recordings with the same file name counted as one session
+        return [(r["run_id"], name[r["rec"]], json.loads(r["rows_json"])) for r in rows]
 
     def roll_log_info(self, campaign_id):
         """v2.111: [{"run", "recording", "name", "saved", "version", "edited"}] of the version of each recording whose rolls count in the Campaign

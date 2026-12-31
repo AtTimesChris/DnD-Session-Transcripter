@@ -6,7 +6,7 @@ import os
 import shutil
 
 APP_NAME = "Local SessionKeeper"
-APP_VERSION = "2.152"
+APP_VERSION = "2.153"
 
 def app_root() -> Path:
     # Keep portable data alongside the application when running from source.
@@ -56,16 +56,26 @@ def default_config() -> dict:
         "backup_folder_as_is": "",   # v2.95.1: you said No to using the folder above this one
     }
 
+fault = ""   # v2.153: why config.json could not be read ("" = it could): main.py asks before the program goes on without your settings
+
+
+def read_settings(path) -> dict:
+    """The settings in the file. ValueError when it is no JSON object. Notepad may put a mark (BOM) before the first letter: that is no fault."""
+    saved = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(saved, dict):
+        raise ValueError("it holds no settings (they stand between { and })")
+    return saved
+
+
 def load_config() -> dict:
-    path = app_root() / "config.json"
+    global fault
+    path, fault = app_root() / "config.json", ""
     config = default_config()
     if path.exists():
         try:
-            saved = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(saved, dict):
-                raise ValueError("config.json must contain a JSON object")
-            config.update(saved)
-        except Exception:
+            config.update(read_settings(path))
+        except Exception as exc:
+            fault = str(exc) or type(exc).__name__
             # Do not silently discard a hand-edited file: keep a copy, then use defaults.
             try:
                 shutil.copy2(path, path.with_suffix(".json.bad"))
@@ -115,11 +125,11 @@ def save_config(config: dict) -> bool:
     path = app_root() / "config.json"
     log = logging.getLogger("localsessionkeeper")
     try:
-        now = json.loads(path.read_text(encoding="utf-8"))
-        now = now if isinstance(now, dict) else None
+        now = read_settings(path)
     except (OSError, ValueError):
-        now = None   # no file yet, or one that cannot be read (load_config kept a copy of that)
-    why = _why_not(config, now)
+        now = None   # no file yet, or one that cannot be read
+    why = "config.json cannot be read, and saving would put the standard settings over yours" if now is None and path.is_file() else ""
+    why = _why_not(config, now) or why
     if why:
         log.warning("Settings not saved: %s", why)
         if _tell:

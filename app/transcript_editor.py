@@ -202,8 +202,15 @@ class TranscriptEditor(EnterStays,QDialog):
         draft = self._read_draft()
         if draft is not None:
             try:
+                older = self._draft_is_older(draft)   # v2.153: after Identify speakers or an import, Yes put the lines from before it back
                 with asking():   # the note "Opening the transcript editor" waits
-                    recover = QMessageBox.question(self, "Recover transcript draft", "An autosaved draft exists for this transcript. Recover the draft instead of the last saved version?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                    recover = QMessageBox.No if older is None else QMessageBox.question(self, "Recover transcript draft",
+                        (f"An autosaved draft of this transcript exists, but it is OLDER than the saved version:\n\nDraft: {older[0]}\nSaved version last changed: {older[1]} "
+                         "(for example by Identify speakers or an import)\n\nYes puts the older lines and speakers back in its place. No opens the saved version; the draft is "
+                         "kept beside the others under another name.\n\nPut the older draft back?") if older else
+                        "An autosaved draft exists for this transcript. Recover the draft instead of the last saved version?",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No if older else QMessageBox.Yes)
+                if older and recover != QMessageBox.Yes: self._put_draft_aside("older")
                 if recover == QMessageBox.Yes:
                     run = dict(run); run["segments_json"] = json.dumps(draft.get("segments", []), ensure_ascii=False); run["speaker_map_json"] = json.dumps(draft.get("speaker_map", {}), ensure_ascii=False); self.run = run; self._draft_recovered = True; self._dirty = True
             except Exception:
@@ -295,7 +302,7 @@ class TranscriptEditor(EnterStays,QDialog):
             if ans==QMessageBox.Cancel: return
             change_reviewed=ans==QMessageBox.Yes
         moved=0
-        self._undo_capture()
+        self._undo_capture(); who=self._speakers_before([sid])
         for x in current:
             if x.get("speaker_id")!=sid or (x.get("speaker_confirmed") and not change_reviewed): continue
             x["speaker_id"]=target; moved+=1
@@ -303,6 +310,7 @@ class TranscriptEditor(EnterStays,QDialog):
         if not any(x.get("speaker_id")==sid for x in current): self.speaker_map.pop(sid,None)
         self.segments=current; self._speaker_ids_cache=None
         self._populate_speakers(); self._render_segments(); self._undo_capture()
+        self._speakers_after(who)
         self.history.addItem(f"Removed speaker {sid}: {moved} line(s) → {self._speaker_label(target) if target else 'no speaker'}")
         self._schedule_draft_save()
 
@@ -317,7 +325,7 @@ class TranscriptEditor(EnterStays,QDialog):
         dlg=DuplicateReviewDialog(current,pairs,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
         # v2.64.1: not blocking: the editor and other windows stay usable; the choices are applied by line id to the
         # transcript as it is when you press Apply
-        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.new_times(),d.merges()))
+        dlg.accepted.connect(lambda d=dlg: self._apply_duplicate_review(d.removals(),d.new_times(),d.merges(),d.kept_for()))
         dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); dlg.show()
         if isinstance(edit_id,str): dlg.show_line(edit_id)   # a button passes its checked state
         return dlg
@@ -344,18 +352,25 @@ class TranscriptEditor(EnterStays,QDialog):
         try: self.name_db.meta_set(self._removed_key(),json.dumps(old[-2000:],ensure_ascii=False))
         except Exception: pass
 
-    def _apply_duplicate_review(self,removals,stretches,merges=()):
+    def _apply_duplicate_review(self,removals,stretches,merges=(),kept_for=None):
         gone=set(removals)
         if not gone and not stretches: return
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
-        from .dedupe import plan_times
+        from .dedupe import plan_times, still_said
         from .activity_log import result as log_result
         # v2.139: a pair whose words changed since it was listed is not merged: your later words would be lost
         now={x.get("_edit_id"):str(x.get("text") or "").strip() for x in current}
         stale=[m for m in merges if any(now.get(i)!=t for i,t in m["was"].items())]; merges=[m for m in merges if m not in stale]
         for m in stale: gone.discard(m["gone"]); stretches={k:v for k,v in stretches.items() if k!=m["keep"]}
         if stale: self._notify(f"{len(stale)} pair(s) not merged: their words changed meanwhile. Open Review duplicates again.")
+        # v2.153: a line goes only while its words stand in a line that stays: the other one may have been removed or changed in the editor meanwhile
+        merged={m["gone"] for m in merges}
+        alone={i for i,(words,others) in (kept_for or {}).items() if i in gone and i not in merged
+               and (now.get(i)!=words or not any(still_said(r,now,gone) for r in others))}
+        if alone:
+            gone-=alone; stretches={k:v for k,v in stretches.items() if not any(k in r for i in alone for r in kept_for[i][1])}
+            self._notify(f"{len(alone)} line(s) not removed: the line it repeats is gone or changed meanwhile, or would go too. Open Review duplicates again.")
         if not gone and not stretches: return
         stretches,refused=plan_times(current,gone,stretches)   # v2.64.2: a time that would push a line over its neighbours is refused
         rev=sum(1 for x in current if x.get("_edit_id") in gone and x.get("speaker_confirmed"))
@@ -405,13 +420,19 @@ class TranscriptEditor(EnterStays,QDialog):
             self._notify("Every speaker has a player set, and every line has a speaker."); return
         dlg=UnknownSpeakersDialog(current,ids,unk,self._speaker_label,fmt_time,self._play_range if self.audio_path else None,self)
         # v2.64.1: not blocking; applied by line id to the transcript as it is when you press Apply
-        dlg.accepted.connect(lambda d=dlg: self._apply_unknown_speakers(d.changes(),d.tick_reviewed()))
+        dlg.accepted.connect(lambda d=dlg: self._apply_unknown_speakers(d.changes(),d.tick_reviewed(),d.was))
         dlg.setAttribute(Qt.WA_DeleteOnClose); dlg.setModal(False); dlg.show()
 
-    def _apply_unknown_speakers(self,changes,tick):
+    def _apply_unknown_speakers(self,changes,tick,was=None):
+        """was: {edit id: (speaker, Reviewed)} as listed: a line you changed in the editor meanwhile is left (v2.153: a Reviewed line got the other speaker)."""
         if not changes: return
         try: current=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
+        if was is not None:
+            now={x.get("_edit_id"):(x.get("speaker_id") or "",bool(x.get("speaker_confirmed"))) for x in current}
+            left=[i for i in changes if now.get(i)!=was.get(i)]; changes={i:s for i,s in changes.items() if i not in left}
+            if left: self._notify(f"{len(left)} line(s) left as they are: you changed their speaker or Reviewed tick since the window was opened.")
+            if not changes: return
         if QMessageBox.question(self,"Unknown speakers",f"Give {len(changes)} line(s) their new speaker? Ctrl+Z undoes it.",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         self._undo_capture()
         for x in current:
@@ -1098,11 +1119,50 @@ class TranscriptEditor(EnterStays,QDialog):
         if hasattr(self,"undo_btn"):
             self.undo_btn.setEnabled(bool(getattr(self,"_undo_stack",None) or getattr(self,"_ok_said",None))); self.redo_btn.setEnabled(bool(getattr(self,"_redo_stack",None)))
 
+    @staticmethod
+    def _who_is(m):
+        """What an entry of the speaker map says, to compare two."""
+        role=(m or {}).get("role") or "Unknown"
+        if role=="Unknown" and not any(str((m or {}).get(f) or "").strip() for f in ("player","character","player_nicknames")): return None   # nobody yet
+        return (role,*(str(m.get(f) or "").strip() for f in ("player","character","player_nicknames")),bool(m.get("include_in_notes",role in {"Player","DM"})))
+
+    def _free_speaker_id(self):
+        """The first number no speaker has, nor one that Undo merge or Ctrl+Z may bring back (v2.153: they became one person)."""
+        taken=set(self._speaker_ids())|{sid for was,_now in getattr(self,"_speaker_steps",{}).values() for sid in was}|({self._speaker_merge_undo["source"]} if self._speaker_merge_undo else set()); n=1
+        while f"SPEAKER_{n:02d}" in taken: n+=1
+        return f"SPEAKER_{n:02d}"
+
+    def _speakers_typed(self):
+        """What is typed and ticked in the speaker list now, into speaker_map."""
+        self.speaker_map.update({k:v for k,v in self._values_raw([])[2].items() if k in self.speaker_map and not str(k).startswith("_")})
+
+    def _speakers_before(self,sids):
+        """v2.153: who these speakers are before a command that changes speaker_map; give the answer to _speakers_after when it is done. Ctrl+Z of that
+        command (and only of that one) then brings back who they are too: the lines came back, but their speakers were nobody."""
+        self._speakers_typed(); return hash(tuple(self._undo_key or ())),{sid:copy.deepcopy(self.speaker_map.get(sid)) for sid in sids}
+
+    def _speakers_after(self,before):
+        at,was=before; now=hash(tuple(self._undo_key or ()))
+        if at!=now: self.__dict__.setdefault("_speaker_steps",{})[at,now]=(was,{sid:copy.deepcopy(self.speaker_map.get(sid)) for sid in was})
+
+    def _speakers_back(self,state,undoing):
+        left,to=hash(tuple(self._undo_key or ())),hash(tuple(self._state_key(state))); steps=getattr(self,"_speaker_steps",{})
+        step=steps.get((to,left) if undoing else (left,to))
+        if not step: return
+        put,there=step if undoing else step[::-1]
+        self._speakers_typed()
+        for sid,entry in put.items():
+            if self._who_is(self.speaker_map.get(sid))!=self._who_is(there[sid]): continue   # you typed something else since
+            if entry is None: self.speaker_map.pop(sid,None)
+            else: self.speaker_map[sid]=copy.deepcopy(entry)
+        self._populate_speakers()
+
     def _restore_state(self,state,label):
         from .activity_log import result
         result(label,f"lines={len(state)}")
         row=self.table.currentRow(); in_list=self.table.hasFocus()
         self.segments=[dict(s) for s in state]; self._speaker_ids_cache=None
+        self._speakers_back(state,label=="Undo")
         self._render_segments(); self._highlighted_playback_row=-1
         if self.table.rowCount(): self.table.setCurrentCell(min(max(row,0),self.table.rowCount()-1),3)
         if in_list: self._focus_to_list()   # v2.83: so the next Ctrl+Z undoes the step before, not typing in the text
@@ -1434,10 +1494,12 @@ class TranscriptEditor(EnterStays,QDialog):
         if rx is None or row<0 or self.table.isRowHidden(row): return
         text=self._row_text(row)
         if not rx.search(text): self.find_step(1); return
-        repl=self.replace_edit.text()
-        self._set_row_text(row,rx.sub(lambda m: repl,text,count=1))
+        repl=self.replace_edit.text(); last=getattr(self,"_find_last",None)
+        # v2.153: the match you see selected, not the first one of the line
+        m=next((m for m in rx.finditer(text) if last and last[0]==row and (m.start(),m.end())==tuple(last[1:])),None) or rx.search(text)
+        self._set_row_text(row,text[:m.start()]+repl+text[m.end():])
         self.history.addItem(f"Replaced '{self.find_edit.text()}' with '{repl}' in one segment")
-        self._find_last=(row,-1,-1)   # look for the next match from the start of this line
+        after=m.start()+len(repl)-1; self._find_last=(row,after,after)   # the next match after the new words
         self._schedule_draft_save(); self.find_step(1)
 
     def replace_all(self):
@@ -1685,6 +1747,24 @@ class TranscriptEditor(EnterStays,QDialog):
                 self.autosave_callback(latest["text"],json.dumps(latest["segments"],ensure_ascii=False),json.dumps(latest["speaker_map"],ensure_ascii=False))
         self._final_autosave_flushed=True
 
+    def _put_draft_aside(self,why):
+        aside=self.draft_path.with_name(f"{self.draft_path.stem}.{why}_{datetime.datetime.now():%Y-%m-%d_%H%M%S}.txt")
+        try: self.draft_path.replace(aside); return f"It is kept as {aside.name} in the folder {aside.parent}."
+        except OSError: return "It could not be put aside: your next change writes over it."
+
+    def _draft_is_older(self,draft):
+        """v2.153: None: the draft holds what is saved. (its time, the time of the last change) when the saved version was changed after it; else ()."""
+        def lines(segs): return [(round(float(s.get("start") or 0),2),round(float(s.get("end") or 0),2),s.get("speaker_id") or "",str(s.get("text") or "").strip(),bool(s.get("speaker_confirmed")),bool(s.get("confirmed_voice_sample"))) for s in segs]
+        def who(m): return {k:self._who_is(v) for k,v in (m or {}).items()
+                            if not str(k).startswith("_") and isinstance(v,dict) and (v.get("player") or v.get("character") or (v.get("role") or "Unknown")!="Unknown")}
+        run=self.run; keys=run.keys()
+        if lines(draft["segments"])==lines(json.loads(run["segments_json"] or "[]")) and who(draft.get("speaker_map"))==who(json.loads((run["speaker_map_json"] if "speaker_map_json" in keys else "") or "{}")): return None
+        last=self.name_db.last_change(run["id"]) if hasattr(self.name_db,"last_change") else None
+        try: made,changed=(datetime.datetime.fromisoformat(str(t)).astimezone() for t in (draft.get("saved_at"),last))
+        except ValueError: return ()
+        # a save writes its time a little after its own draft's: that is no later change
+        return (f"{made:%d %b %Y %H:%M}",f"{changed:%d %b %Y %H:%M}") if (changed-made).total_seconds()>60 else ()
+
     def _read_draft(self):
         """The draft kept on the disk, or None. v2.152: one that cannot be read is kept under another name and said (it was passed over in silence, and
         the next edit wrote over it)."""
@@ -1694,9 +1774,7 @@ class TranscriptEditor(EnterStays,QDialog):
             if isinstance(draft,dict) and isinstance(draft.get("segments"),list): return draft
             why="it holds no lines"
         except (OSError,ValueError) as exc: why=str(exc)
-        aside=self.draft_path.with_name(f"{self.draft_path.stem}.damaged_{datetime.datetime.now():%Y-%m-%d_%H%M%S}.txt")
-        try: self.draft_path.replace(aside); kept=f"It is kept as {aside.name} in the folder {aside.parent}."
-        except OSError: kept="It could not be put aside: your next change writes over it."
+        kept=self._put_draft_aside("damaged")
         if self.logger: self.logger.warning("Autosaved draft of %s cannot be read (%s). %s",self.run["id"],why,kept)
         QTimer.singleShot(0,self,lambda: self._notify("The autosaved draft of this transcript is damaged and cannot be used; you see the last saved version. "+kept))
         return None
@@ -2770,16 +2848,14 @@ class TranscriptEditor(EnterStays,QDialog):
         if use_playhead:
             boundary=playhead
         boundary=max(selected['start'],min(boundary,selected['end']))
-        left_id=str(uuid.uuid4()); right_id=str(uuid.uuid4())
-        left_seg={**selected,'text':left,'end':boundary,'_edit_id':left_id,'words':[]}
+        right_id=str(uuid.uuid4()); self._split_since_merge(selected['_edit_id'],[right_id])
+        # v2.153: the first part stays the same line (as when it is split with |): its choices in the roll finder and its quote hang on that id
+        left_seg={**selected,'text':left,'end':boundary,'words':[]}
         right_seg={**selected,'text':right,'start':boundary,'_edit_id':right_id,'words':[],'speaker_confirmed':False,'confirmed_voice_sample':False}
         # Update the existing row in place.
         self._cw(row,0).setText(fmt_time(left_seg['start']))
         self._cw(row,1).setText(fmt_time(left_seg['end']))
         self._cw(row,3).setPlainText(left)
-        for col in range(self.table.columnCount()):
-            widget=self._cw(row,col)
-            if widget is not None: widget.setProperty('edit_id',left_id)
         # Insert only the new row; do not rebuild the complete table.
         self.table.insertRow(row+1)
         self._make_row_widgets(row+1,right_seg)
@@ -2928,6 +3004,8 @@ class TranscriptEditor(EnterStays,QDialog):
                     piece['speaker_confirmed']=False
                 if i>0: piece['confirmed_voice_sample']=False
                 new.append(piece)
+            self._split_since_merge(edit_id,[x['_edit_id'] for x,sid in zip(new[1:],sids[1:]) if sid is None])
+            if sids and sids[0] is not None and self._speaker_merge_undo: self._speaker_merge_undo["lines"].discard(edit_id)   # you said who it is
             self._unregister_speaker_combo(self._cw(row,2)); self.table.removeRow(row)
             for i,piece in enumerate(new):
                 self.table.insertRow(row+i); self._make_row_widgets(row+i,piece)
@@ -3975,14 +4053,14 @@ class TranscriptEditor(EnterStays,QDialog):
             except Exception: turns=[]
         # Each range gets the text of its own clip, so padding shared by neighbouring ranges is not offered twice.
         clips=data.get("clips") or [{"clip_start":max(0.0,v["start"]-v.get("padding",0)),"segments":data.get("segments",[])}]
+        from .dedupe import without_removed
+        removed=self.removed_lines()
         ranges=[]
         for a,b in v.get("ranges",[(v["start"],v["end"])]):
             clip=next((c for c in clips if abs(float(c["clip_start"])-max(0.0,a-v.get("padding",0)))<0.01),None)
-            if clip is not None: ranges.append((a,b,clip["segments"]))
+            if clip is not None: ranges.append((a,b,without_removed(clip["segments"],removed,current)))   # v2.153: they were offered again
         playing=lambda: self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState
-        from .dedupe import matches_removed
-        removed=self.removed_lines()
-        fresh=[x for x in data.get("segments",[]) if not matches_removed(x,removed)]   # v2.64.2: lines you removed stay out
+        fresh=without_removed(data.get("segments",[]),removed,current)   # v2.64.2: lines you removed stay out
         if len(fresh)<len(data.get("segments",[])):
             self._notify(f"{len(data.get('segments',[]))-len(fresh)} new line(s) left out: the same words as lines you removed as duplicates.")
         data=dict(data,segments=fresh)
@@ -4698,6 +4776,8 @@ class TranscriptEditor(EnterStays,QDialog):
         self.table.selectRow(row-1); self._cw(row-1,3).setFocus()
         self.history.addItem("Merged segment with previous")
         self._schedule_draft_save()
+        lost=len({k for k,_f in self.name_db.roll_overrides(self.run["id"]) if f"line:{b['_edit_id']}" in k}) if hasattr(self.name_db,"roll_overrides") else 0
+        if lost: self._notify("The second line had choices of yours in the roll finder: look at that roll again, they stay with the line that is gone (Ctrl+Z brings it back).")
 
     def remove_selected(self):
         row=self._selected_row()
@@ -4746,7 +4826,9 @@ class TranscriptEditor(EnterStays,QDialog):
         elif source_map and not target_map: target_map=source_map
         answer=QMessageBox.question(self,"Confirm speaker merge",f"Reassign {affected} segment(s) from {source} to {target}?\n\nText, timestamps, Reviewed flags and voice-sample flags will be preserved. A backup will be kept for undo.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
         if answer!=QMessageBox.Yes:return
-        self._speaker_merge_undo={"segments":copy.deepcopy(current),"speaker_map":copy.deepcopy(self.speaker_map),"source":source,"target":target}
+        self._undo_capture(); who=self._speakers_before([source,target])
+        self._speaker_merge_undo={"lines":{x["_edit_id"] for x in current if x.get("speaker_id")==source},"parts":set(),"source":source,"target":target,
+                                  "source_map":copy.deepcopy(self.speaker_map.get(source)),"target_map":copy.deepcopy(self.speaker_map.get(target)),"merged_map":copy.deepcopy(target_map)}
         try:
             self.backup_dir.mkdir(parents=True,exist_ok=True)
             backup_path=self.backup_dir/f"speaker_merge_{self.run['id']}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
@@ -4758,17 +4840,37 @@ class TranscriptEditor(EnterStays,QDialog):
         self.segments=current
         self.speaker_map.pop(source,None)
         if target_map:self.speaker_map[target]=target_map
-        self._populate_speakers(); self._render_segments(); self._schedule_draft_save()
+        self._populate_speakers(); self._render_segments(); self._undo_capture(); self._speakers_after(who); self._schedule_draft_save()
         self.history.addItem(f"Merged {source} into {target} · {affected} segment(s)")
         QMessageBox.information(self,"Speakers merged",f"{affected} segment(s) reassigned to {target}. Use Undo speaker merge to reverse this operation before closing the editor.")
+
+    def _split_since_merge(self,edit_id,new_ids):
+        """The parts of a merged line go back to its speaker too when the merge is undone."""
+        merge=self._speaker_merge_undo
+        if merge and edit_id in merge["lines"]: merge["lines"].update(new_ids); merge["parts"].update(new_ids)
 
     def undo_speaker_merge(self):
         if not self._speaker_merge_undo:
             self._notify("There is no speaker merge to undo in this editing session."); return
-        snapshot=self._speaker_merge_undo
-        self.segments=copy.deepcopy(snapshot["segments"]); self.speaker_map=copy.deepcopy(snapshot["speaker_map"])
+        snapshot=self._speaker_merge_undo; source,target=snapshot["source"],snapshot["target"]
+        try: current=self._read_rows()
+        except Exception as e: self._timestamp_problem(e); return
+        if not any(x.get("_edit_id") in snapshot["lines"] and x.get("speaker_id")==target for x in current):
+            self._speaker_merge_undo=None; self._notify("That merge is undone already: none of its lines has that speaker any more."); return
+        self._speakers_typed()
+        if self._who_is(self.speaker_map.get(source)) not in (None,self._who_is(snapshot["source_map"])): source=self._free_speaker_id()   # somebody else has that number now
+        # v2.153: only the merge is taken back; it put every line back to that moment, with all you had corrected since
+        self._undo_capture(); who=self._speakers_before([source,target]); back=0
+        for x in current:
+            if x.get("_edit_id") in snapshot["lines"] and x.get("speaker_id")==target: x["speaker_id"]=source; back+=1
+        there={x.get("_edit_id") for x in current}; left=len([i for i in snapshot["lines"] if i in there or i not in snapshot["parts"]])-back
+        self.segments=current
+        if snapshot["source_map"] is not None: self.speaker_map[source]=copy.deepcopy(snapshot["source_map"])
+        same=lambda m: {f:str((m or {}).get(f) or "") for f in ("role","player","character","player_nicknames")}
+        if snapshot["target_map"] is not None and same(self.speaker_map.get(target))==same(snapshot["merged_map"]): self.speaker_map[target]=copy.deepcopy(snapshot["target_map"])
         self._speaker_merge_undo=None
-        self._populate_speakers(); self._render_segments(); self._schedule_draft_save()
+        self._populate_speakers(); self._render_segments(); self._undo_capture(); self._speakers_after(who); self._schedule_draft_save()
+        self._notify(f"{back} line(s) have their speaker back. What you changed since the merge stays"+(f"; {left} line(s) you gave another speaker or removed since are left as they are." if left else "."))
         self.history.addItem(f"Undid merge of {snapshot['source']} into {snapshot['target']}")
 
     def rewind_one_second(self):
@@ -4804,9 +4906,8 @@ class TranscriptEditor(EnterStays,QDialog):
         """v2.148: who a speaker is, filled in as in the mapping under the lines. values: role, player, player_nicknames, character, only what was typed;
         the rest comes along from the campaign's people. sid "": a new speaker. -> its id."""
         if not sid:
-            self.segments=self._read_rows(); taken=set(self._speaker_ids()); n=1
-            while f"SPEAKER_{n:02d}" in taken: n+=1
-            sid=f"SPEAKER_{n:02d}"; self.speaker_map[sid]={"role":"Unknown","player":"","character":"","include_in_notes":False}
+            self.segments=self._read_rows(); self._speaker_ids_cache=None
+            sid=self._free_speaker_id(); self.speaker_map[sid]={"role":"Unknown","player":"","character":"","include_in_notes":False}
             self._populate_speakers(); self._render_segments(); self.history.addItem(f"Added {sid}")
         t=self.mapping_table; row=next(r for r in range(t.rowCount()) if t.item(r,0).text()==sid)
         if "player" in values: t.item(row,2).setText(values["player"])   # first: the people list fills the others
@@ -4820,9 +4921,7 @@ class TranscriptEditor(EnterStays,QDialog):
     def add_speaker(self):
         try: self.segments=self._read_rows()
         except Exception as e: self._timestamp_problem(e); return
-        existing=set(self._speaker_ids()); n=1
-        while f"SPEAKER_{n:02d}" in existing:n+=1
-        sid=f"SPEAKER_{n:02d}"; self.speaker_map[sid]={"role":"Unknown","player":"","character":"","include_in_notes":False}
+        self._speaker_ids_cache=None; sid=self._free_speaker_id(); self.speaker_map[sid]={"role":"Unknown","player":"","character":"","include_in_notes":False}
         self._populate_speakers(); self._render_segments(); self.history.addItem(f"Added {sid}")
         if self._people:   # v2.89
             self.panel_btn.setChecked(True); row=self._speaker_ids().index(sid); self.mapping_table.scrollToItem(self.mapping_table.item(row,0))
@@ -4830,11 +4929,13 @@ class TranscriptEditor(EnterStays,QDialog):
         self._schedule_draft_save()
 
     def reset_speaker_assignments(self):
-        if QMessageBox.question(self, "Reset speaker assignments", "Back up the current speaker assignments and mapping, then clear all automatic speaker labels and mappings for this transcript? Transcript text and timestamps will be preserved.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        ticks = sum(1 for r in range(self.table.rowCount()) if self._row_reviewed(r))
+        if QMessageBox.question(self, "Reset speaker assignments", (f"This also takes off all {ticks:,} Reviewed tick(s).\n\n" if ticks else "") + "Back up the current speaker assignments and mapping, then clear all automatic speaker labels and mappings for this transcript? Transcript text and timestamps will be preserved.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
             self.backup_dir.mkdir(parents=True, exist_ok=True)
             current_segments = self._read_rows()
+            self._undo_capture(); who = self._speakers_before([k for k in self.speaker_map if not str(k).startswith("_")])
             backup = {"run_id": self.run["id"], "created_at": datetime.datetime.now().astimezone().isoformat(), "segments": current_segments, "speaker_map": self.speaker_map}
             path = self.backup_dir / f"speaker_assignments_{self.run['id']}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             path.write_text(json.dumps(backup, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4844,7 +4945,7 @@ class TranscriptEditor(EnterStays,QDialog):
                 segment["confirmed_voice_sample"] = False
             self.segments = current_segments
             self.speaker_map = {}
-            self._populate_speakers(); self._render_segments()
+            self._populate_speakers(); self._render_segments(); self._undo_capture(); self._speakers_after(who)
             self.history.addItem(f"Speaker assignments reset · backup: {path.name}")
             self._schedule_draft_save()
             QMessageBox.information(self, "Speaker assignments reset", f"Assignments cleared. Backup saved to:\n{path}")

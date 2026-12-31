@@ -103,6 +103,8 @@ def copy_db(db_path, out):
     try:
         src.backup(dst)
         dst.execute("PRAGMA journal_mode=DELETE")   # one file on its own, like any copy
+    except BaseException:   # v2.153: a copy that was cut off stayed, as large as the data
+        dst.close(); tmp.unlink(missing_ok=True); raise
     finally:
         dst.close(); src.close()
     tmp.replace(out)
@@ -129,6 +131,9 @@ def copy_before_run(db_path, backups_dir, now=None, usage=shutil.disk_usage):
         return None, []
     if not Path(db_path).is_file():
         return None, []
+    for part in folder.glob(AUTO_PREFIX + "*.part"):   # v2.153: of a program that was closed during its copy
+        if now - part.stat().st_mtime > AUTO_HOURS * 3600:
+            part.unlink(missing_ok=True)
     if usage(str(folder)).free < 2 * Path(db_path).stat().st_size + LOW_SPACE:   # v2.152: said; it was passed over in silence
         raise OSError("the disk with the backups folder is too full")
     out = copy_db(db_path, folder / (AUTO_PREFIX + time.strftime("%Y-%m-%d_%H%M", time.localtime(now)) + ".sqlite3"))

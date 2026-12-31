@@ -14,10 +14,10 @@ def base(tmp_path, text="Hello there"):
     path = tmp_path / "data" / "localsessionkeeper.sqlite3"; path.parent.mkdir(exist_ok=True); path.unlink(missing_ok=True)
     c = sqlite3.connect(path)
     c.execute("CREATE TABLE campaigns (id, name)"); c.execute("CREATE TABLE recordings (id, campaign_id, filename)")
-    c.execute("CREATE TABLE transcript_runs (recording_id, segments_json, speaker_map_json, created_at)")
+    c.execute("CREATE TABLE transcript_runs (recording_id, segments_json, speaker_map_json, created_at, reviewed_count DEFAULT 0)")
     c.execute("INSERT INTO campaigns VALUES('c','The Lost: Mine')"); c.execute("INSERT INTO recordings VALUES('r','c','Session 1.m4a')")
     old, new = [{"start": 1, "speaker_id": "A", "text": "old"}], [{"start": 3661, "speaker_id": "A", "text": text, "speaker_confirmed": True}]
-    c.executemany("INSERT INTO transcript_runs VALUES('r',?,?,?)", [(json.dumps(old), "{}", "2026-01-01"), (json.dumps(new), '{"A": {"player": "Sam"}}', "2026-02-01")])
+    c.executemany("INSERT INTO transcript_runs VALUES('r',?,?,?,0)", [(json.dumps(old), "{}", "2026-01-01"), (json.dumps(new), '{"A": {"player": "Sam"}}', "2026-02-01")])
     c.commit(); c.close()
     return path
 

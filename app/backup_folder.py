@@ -2,7 +2,7 @@
 
     Backup\\localsessionkeeper_2026-12-22_1745.zip     the whole database, checked after writing, each one complete on its own
     Settings\\config_2026-12-22_1745.json              the settings, when they changed
-    Current Transcriptions\\<campaign>\\<session>.txt   the newest transcript of every session, to read without the program
+    Current Transcriptions\\<campaign>\\<session>.txt   the most Reviewed transcript of every session, to read without the program
 
 Each backup stands alone on purpose: with only the differences kept, one bad file would spoil every later backup.
 How long they stay: the newest 7, the last one of each of the past 7 days and 8 weeks, and the last one of every month for good. The rule only
@@ -150,12 +150,12 @@ def transcript_text(session, segments, speaker_map, made):
 
 
 def write_texts(conn, folder):
-    """The newest transcript of every session, written only where it changed. -> (written, [names left alone])."""
+    """The most Reviewed transcript of every session, written only where it changed. -> (written, [names left alone])."""
     written, left, used = 0, [], set()
     rows = conn.execute("SELECT r.id, r.filename, c.name FROM recordings r JOIN campaigns c ON c.id=r.campaign_id ORDER BY c.name, r.filename, r.id").fetchall()
     for rid, filename, campaign in rows:
         run = conn.execute("SELECT segments_json, speaker_map_json, created_at FROM transcript_runs WHERE recording_id=? "
-                           "ORDER BY created_at DESC, rowid DESC LIMIT 1", (rid,)).fetchone()
+                           "ORDER BY COALESCE(reviewed_count,0) DESC, created_at DESC, rowid DESC LIMIT 1", (rid,)).fetchone()   # as Database.best_run
         if not run:
             continue
         session = Path(filename or "").stem

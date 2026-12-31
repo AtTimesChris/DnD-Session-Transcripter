@@ -18,6 +18,7 @@ from .luck import luck_table, line as luck_line
 from .people import dm_ids
 from .quotes import clock, quotes_markdown
 from .roll_finder import combat_log, session_stats
+from .file_names import write_whole, yaml_quote
 from .death_saves import death_saves, line as death_line
 from .talk_time import by_person, minutes_text, share_text, to_remember
 
@@ -277,7 +278,7 @@ def with_moments(cards, points, most=6):
 
 def new_note(title, campaign_name, played_on, sections):
     """A new session note: front matter, a Recap for you to write, each generated part, then My notes."""
-    front = ["---", "type: session-note", f'campaign: "{campaign_name}"', f'session: "{title}"']
+    front = ["---", "type: session-note", f"campaign: {yaml_quote(campaign_name)}", f"session: {yaml_quote(title)}"]
     if played_on:
         front.append(f"played_on: {played_on}")
     front += ["tags:", "  - dnd/session", "---", ""]
@@ -332,5 +333,5 @@ def write_session_note(path, title, campaign_name, played_on, sections):
     new, _replaced, _added = merge_note(old, sections)
     if new == old:
         return path, "unchanged"
-    path.write_text(new, encoding="utf-8")
+    write_whole(path, new)
     return path, "updated"

@@ -26,7 +26,7 @@ class BackupWindow(QDialog):
         self.setWindowTitle("Backup folder"); self.resize(760, 560)
         layout = QVBoxLayout(self)
         about = QLabel("Backups in a folder of your choice, for instance on a NAS: the whole database as a zip that is read back and compared, your settings "
-                       "when they changed, and the newest transcript of every session as a text file you can read without the program.")
+                       "when they changed, and the most Reviewed transcript of every session as a text file you can read without the program.")
         about.setWordWrap(True); layout.addWidget(about)
         row = QHBoxLayout(); row.addWidget(QLabel("Folder:"))
         self.folder = QLineEdit(str(config.get("backup_folder") or "")); self.folder.setPlaceholderText("Choose a folder (the program makes its own folders inside)")

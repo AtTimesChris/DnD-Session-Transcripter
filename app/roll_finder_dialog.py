@@ -745,7 +745,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
         saved = self.overrides.get((key, field))
         if (value or "") == (current or "") or (saved is not None and (value or "") == (saved or "")):
             return   # v2.59: also when it was just saved (Enter, then the box losing focus, sent it twice)
-        self._set_choice(key, field, value)
+        with self._one_step(FIELD_NAMES.get(field, field.replace("_", " "))):
+            self._set_choice(key, field, value)
         self._rebuild()
 
     def _use_fight_suggestions(self, x):
@@ -790,7 +791,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
         finally:
             self._in_step = False
             from .database import now_iso
-            self._steps.add(label, before, dict(self.ctx.overrides()), now_iso(), was, dict(times()))
+            after, put = dict(self.ctx.overrides()), getattr(self.ctx, "put_back", None)
+            if after == before and put:   # v2.153: the same choice once more is no change: it keeps its time, or Ctrl+Z took it away instead of the one before
+                for (key, field), when in times().items():
+                    if was.get((key, field)) not in (None, when) and (key, field) in after:
+                        put(key, field, after[key, field], was[key, field])
+            self._steps.add(label, before, after, now_iso(), was, dict(times()))
 
     def _together(self):
         """v2.84.1: the choices set inside are written to the database once (only around loops that ask nothing)."""
@@ -2123,12 +2129,13 @@ class RollFinderDialog(QDialog, _RowPlayback):
         if text == (head.get("folder_vs") or ""):
             return
         by_key = {x["key"]: x for x in self.all_rows}
-        for k in head.get("member_keys") or []:
-            y = by_key.get(k)
-            if y is None or (y.get("vs") and y["vs"] != head.get("folder_vs")):
-                continue
-            if y["type"] == "taken" or y["key"] == y.get("key0") or not y.get("vs"):
-                self._set_choice(k, "target", text)
+        with self._one_step("Target / by of an attack"), self._together():
+            for k in head.get("member_keys") or []:
+                y = by_key.get(k)
+                if y is None or (y.get("vs") and y["vs"] != head.get("folder_vs")):
+                    continue
+                if y["type"] == "taken" or y["key"] == y.get("key0") or not y.get("vs"):
+                    self._set_choice(k, "target", text)
         self._rebuild()
 
     def _ac_from_table(self, out):
@@ -3011,7 +3018,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def _set_field(self, key, field, value):
         """v2.44: Asked for / Used you set: kept, then the rows are worked out again."""
-        self._set_choice(key, field, value)
+        with self._one_step(FIELD_NAMES.get(field, field.replace("_", " "))):   # v2.153: Ctrl+Z gives back the choice it replaced
+            self._set_choice(key, field, value)
         self._rebuild()
 
     def _fit_columns(self):
@@ -4007,7 +4015,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if not ok:
                 return
             reason = reason.strip()
-        self._set_choice(x["key"], "reason", reason)
+        with self._one_step("the reason"):
+            self._set_choice(x["key"], "reason", reason)
         self.overrides = self.ctx.overrides()
         for y in self.all_rows:
             if y["key"] == x["key"]:
@@ -4021,7 +4030,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                                         "Shield is still added when cast.", current, 0, 40)
         if not ok:
             return
-        self.ctx.set_override(f"ac|{who}", "ac", str(value) if value else "")
+        with self._one_step(f"the AC of {who}"):
+            self.ctx.set_override(f"ac|{who}", "ac", str(value) if value else "")
         self._reload()
 
     def add_roll_at(self, edit_id, selected=None):
@@ -4611,19 +4621,17 @@ class RollFinderDialog(QDialog, _RowPlayback):
             QMessageBox.information(self, "Your changes", "You have not changed anything in this transcript's roll finder."); return
         dlg = YourChangesDialog(items, self.fmt_time, self)
         dlg.exec()
-        for it in dlg.moved():   # v2.50: re-attach a choice to the row it belongs to now
-            self.ctx.set_override(it["move_to"], it["field"], it["value"])
-            self.ctx.set_override(it["key"], it["field"], "")
         undo = dlg.undone()
-        if not undo:
-            if dlg.moved():
-                self._reload()
-            return
-        for key, field in undo:
-            self._set_choice(key, field, "")
-            if field == "outcome":
-                self._set_choice(key, "reason", "")
-        self._reload()
+        with self._one_step("what you changed in Your changes…"):
+            for it in dlg.moved():   # v2.50: re-attach a choice to the row it belongs to now
+                self.ctx.set_override(it["move_to"], it["field"], it["value"])
+                self.ctx.set_override(it["key"], it["field"], "")
+            for key, field in undo:
+                self._set_choice(key, field, "")
+                if field == "outcome":
+                    self._set_choice(key, "reason", "")
+        if undo or dlg.moved():
+            self._reload()
 
     def _toggle_row(self, r):
         """v2.43: ▶ on a row also selects it, so the lines panel shows the row you are listening to."""
@@ -4687,7 +4695,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
 
     def _set_who(self, key, text):
         self._catch_up()
-        self._set_choice(key, "who", text.strip())
+        with self._one_step("Who"):   # v2.153: Ctrl+Z took the choice away, or an earlier one of another row
+            self._set_choice(key, "who", text.strip())
         self.overrides = self.ctx.overrides()
         for x in self.all_rows:
             if x["key"] == key:
@@ -5032,14 +5041,15 @@ class RollFinderDialog(QDialog, _RowPlayback):
             notify("P, F and N are for rolls; on a damage row use I (ignore this number) or C (checked)." if x["kind"] == "damage"
                    else "This row has no Pass / fail: use C (checked) to tick it.", self)
             return
-        self._set_choice(x["key"], "outcome", value)
-        self._set_choice(x["key"], "reason", "")
-        self.overrides = self.ctx.overrides()
-        x["outcome"], x["manual"] = value, True
-        self._behind = True
-        if value == "ignore":
-            self._ignored_note(x)
-        self._set_checked(self._with_rows_under(head or x), True)
+        with self._one_step("Pass / fail and its ✓"):
+            self._set_choice(x["key"], "outcome", value)
+            self._set_choice(x["key"], "reason", "")
+            self.overrides = self.ctx.overrides()
+            x["outcome"], x["manual"] = value, True
+            self._behind = True
+            if value == "ignore":
+                self._ignored_note(x)
+            self._set_checked(self._with_rows_under(head or x), True)
         self._advance()
 
     def _next_to_check(self):

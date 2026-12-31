@@ -54,7 +54,8 @@ def by_weapon(rows):
     for (who, what), (n, hits, misses, dmg, dn) in out.items():
         if n == 0:
             continue
-        res.append((who, what, n, hits, misses, dmg, round(dmg / hits, 1) if hits and dmg else None))
+        said = min(hits, dn)   # v2.153: only over the hits whose damage was said (two damage types on one hit are one hit)
+        res.append((who, what, n, hits, misses, dmg, round(dmg / said, 1) if said and dmg else None))
     return sorted(res, key=lambda x: (-x[2], x[0].casefold(), x[1].casefold()))
 
 

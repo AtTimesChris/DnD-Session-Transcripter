@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.152
+# Local SessionKeeper — v2.153
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,16 +14,20 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.152 (current)
+## v2.153 (current)
 
-- An autosave that cannot read the lines says so in the yellow bar. It was only in the log.
-- A damaged autosaved draft is kept under another name and you are told. Before, nothing was said and your next change wrote over it.
-- After Identify speakers one note names the steps that were not done (Match voices, Missed speech, Second voices, Other readings). When no safety copy of the database could be made before a run, such as on a full disk, you are told why.
-- Load AI points (a folder) measures each session by its most Reviewed version and names the points it leaves out.
-- Export to Obsidian names a session it could not export because its lines cannot be read.
-- A line you removed as a duplicate stays away when its apostrophe is written the other way (don’t / don't).
-- Taken out: the old book lookups at Google Books and Open Library, which nothing used any more. Books are looked up in D&D Beyond's own list, as before.
-- Inside: which version stands for a session, who the DM is, cutting a text into words and cleaning a file name are each written once.
+- Delete version names its Reviewed lines and roll choices, asks you to type DELETE and saves a copy first. New: Recording → Put back a deleted recording or version…. How to put a whole backup back is in the README.
+- Keep your Reviewed lines also brings the roll choices, added rolls and Said as of those lines. It is asked when you add a session to the queue, so the queue no longer waits at night.
+- The queue no longer changes the campaign or session you have chosen. Stop now also stops sessions that start by themselves, and No leaves the queue on. The program no longer closes by itself after a stop that was held back.
+- The daily backup is looked at every hour, so a program left open for days is backed up too. A mistake in config.json is said at the start and not written over. A start that fails, and a button that fails, say so.
+- An autosaved draft that is older than the saved version (after Identify speakers or an import) says so with both times, and No is the default. Identify speakers and Import reviewed work ask you to look at a draft first.
+- Undo merge (speakers) takes back only the merge: it also undid everything you corrected since. Ctrl+Z after Merge speakers, Remove speaker and Reset brings back who the speakers are too, and Reset names the Reviewed ticks it takes off.
+- Split at cursor keeps your roll choices with the first part of the line; Merge previous says when the second line had some.
+- Unknown speakers and Review duplicates leave a line you changed in the editor meanwhile, and the last copy of a line is never removed. Replace changes the match you see selected. Re-transcribe no longer offers lines you removed.
+- Ctrl+Z in the roll finder gives back the choice before, also for Who, Asked for, Used, Target, Result and AC.
+- Who was in which session keeps an earlier character in its session, and the export to Obsidian uses it. A D&D Beyond link stays when you import a character that is in the list already or merge two names.
+- Obsidian notes are written whole or not at all, so a full disk cannot empty one; quotes in a title no longer break a note's properties; two sessions with the same title get a note each. The backup folder shows the most Reviewed version of each session.
+- A stretch marked Not a fight no longer wins Biggest hit or First Blood, and damage per hit counts only the hits whose damage was said. A learned voice under a wrong name goes when you correct it. Two sessions with the same file name are two in the Campaign summary.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.
@@ -43,6 +47,17 @@ This page describes the newest version only. What changed in each version is kep
 1. Close SessionKeeper and back up `data`, `recordings`, `config.json`, `backups` and `runtime`.
 2. Unzip the release overlay over your existing folder (it never contains `config.json`, `.venv`, `data` or `recordings`).
 3. Run `RUN.bat`. Run `INSTALL.bat` again if the `requirements` files changed. The database upgrades itself on first start.
+
+## Put a backup back
+**One deleted recording or version:** Recording → Put back a deleted recording or version…, and choose its copy.
+
+**Everything, from the backup folder:**
+1. Close SessionKeeper, and the watcher if it is on.
+2. In the program's `data` folder, move `localsessionkeeper.sqlite3` and any `localsessionkeeper.sqlite3-wal` and `-shm` to another folder. Do not delete them: they are the way back.
+3. Open the newest `localsessionkeeper_<date>.zip` in the backup folder and copy the `.sqlite3` file in it to `data`, under the name `localsessionkeeper.sqlite3`.
+4. Start the program and look at a session you know. What you did after the date of that backup is not in it.
+
+Copies on this PC (`backups` folder, `.sqlite3`) go back the same way. If the settings are damaged, the backup folder holds copies of `config.json` too.
 
 ## Your data
 `config.json`, `data/`, `recordings/`, `logs/`, `backups/`, `runtime/` and `.venv/` hold your own data and are never uploaded (see `.gitignore`). `config.example.json` shows the settings.

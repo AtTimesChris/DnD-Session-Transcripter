@@ -4,11 +4,12 @@ Asked each time a transcription starts on a recording that already has Reviewed 
 lines exactly as you left them (text, speaker, times, Reviewed), and Whisper's new text only between them: a new line
 that sits mostly inside a Reviewed line's time is dropped."""
 import copy
+import json
+import re
 
 
 def best_reviewed_run(runs):
     """The transcript version with the most Reviewed lines: (run, count), or (None, 0). runs: rows with segments_json."""
-    import json
     best, n = None, 0
     for r in runs or ():
         try:
@@ -41,6 +42,47 @@ def keep_reviewed(old_segments, new_segments, share=0.5):
         out.append(dict(s))
     out.sort(key=lambda s: (float(s.get("start") or 0), float(s.get("end") or 0)))
     return out, len(kept), dropped
+
+
+_LINE, _TIME = re.compile(r"line:([^|]+)"), re.compile(r"(?:^|[|])([0-9]+[.][0-9]+)(?=[|]|$)")
+
+
+def carried_choices(overrides, kept_segments):
+    """v2.153: the roll finder's choices that still have their line in the new version. overrides: {(row key, field): value}.
+    -> ({(row key, field): value}, how many stay behind). A key names its line by id, or (older ones) by the time the line starts; a roll you
+    added, a name you gave, an AC and a stretch that was no fight come along always; "looked through" (covered|) never, and is not counted."""
+    ids = {str(s.get("_edit_id")) for s in kept_segments or () if s.get("_edit_id")}
+    spans = [(float(s.get("start") or 0), float(s.get("end") or 0)) for s in kept_segments or ()]
+
+    def there(key, value):
+        if "added|" in key and '"instead_of"' in str(value or ""):   # your own roll for one that was found: without that line it would stand beside the wrong one
+            try:
+                first = json.loads(value).get("instead_of")
+            except ValueError:
+                first = ""
+            if first:
+                return there(str(first), "")
+        if "added|" in key or key.startswith(("award|", "ac|", "fight|")):   # of the whole session
+            return True
+        named = _LINE.findall(key) + _LINE.findall(str(value or ""))
+        if named:
+            return all(i in ids for i in named)
+        t = _TIME.search(key)
+        return bool(t) and any(a - 0.35 <= float(t[1]) <= b + 0.35 for a, b in spans)
+    mine = {(k, f): v for (k, f), v in (overrides or {}).items() if not str(k).startswith("covered|")}   # "no more rolls here" was said of the old words
+    out = {(k, f): v for (k, f), v in mine.items() if there(str(k), v)}
+    return out, len(mine) - len(out)
+
+
+def carried_talk(choices, kept_segments):
+    """v2.153: your Said as choices ({start: kind}) of the lines that were kept. -> (choices, how many stay behind)."""
+    from .talk_kind import chosen, set_choice
+    out = {}
+    for s in kept_segments or ():
+        kind = chosen(choices, s.get("start") or 0)
+        if kind:
+            out = set_choice(out, s.get("start") or 0, kind)
+    return out, max(0, len(choices or {}) - len(out))
 
 
 def carried_speakers(kept_segments, speaker_map):

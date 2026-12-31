@@ -51,12 +51,19 @@ class SessionCastWindow(QDialog):
         box.setCurrentIndex(next((i for i in range(box.count()) if tuple(box.itemData(i)) == tuple(value)), 0))
 
     def save(self):
-        """Only what differs from what the program works out by itself is kept, so a later change still reaches the rest."""
-        rows = {}
+        """Only what differs from what the program works out by itself is kept, so a later change still reaches the rest. v2.153: an earlier
+        character of the player is kept too, also when the transcript names it (elsewhere a session without a row has today's character); another name in a
+        transcript only when you chose it: it may be a mistake Player Assignment offers to put right."""
+        stored = self.db.session_cast(self.campaign_id)
+        rows, today = {}, {p.casefold(): str(c or "").casefold() for p, c in self.db.player_characters(self.campaign_id).items()}
         for r, s in enumerate(self.sessions):
             for c, p in enumerate(self.people):
                 here, name = self.table.cellWidget(r, c).currentData(); auto = self.cells[s["id"], p["player"].casefold()]["auto"]
-                rows[s["id"], p["player"]] = None if (here, name) == (auto[0], auto[1] if auto[0] else "") else (here, name)
+                who = p["player"].strip().casefold(); was = self.cells[s["id"], who]
+                chosen = (here, name) != (was["here"], was["character"] if was["here"] else "") or stored.get((s["id"], who)) == (True, name)
+                earlier = name.casefold() in {x.casefold() for x in pp._parts(p["other_characters"])}
+                other = here and name and today.get(who, "") not in ("", name.casefold()) and (chosen or earlier)
+                rows[s["id"], p["player"]] = None if (here, name) == (auto[0], auto[1] if auto[0] else "") and not other else (here, name)
         self.db.save_session_cast(rows)
         result("Who was in which session saved", f"{sum(v is not None for v in rows.values())} set by hand")
         self.accept()

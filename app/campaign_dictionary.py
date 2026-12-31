@@ -225,6 +225,10 @@ class CampaignDictionaryDialog(QDialog):
         akas={a.casefold() for a in aka_add}
         self.table.item(t,C_AKA).setText(merged(self._text(t,C_AKA),aka_add))
         self.table.item(t,C_MIS).setText(merged(self._text(t,C_MIS),[m for m in mis_add if m.casefold() not in akas]))
+        for r in moving:   # v2.153: the link to the sheet went with the row that was taken out
+            if self._text(r,C_URL) and not self._text(t,C_URL): self._link(t,self._text(r,C_URL),self.table.item(r,C_REF).data(Qt.UserRole) or self._text(r,C_REF),self.table.item(r,C_REF).toolTip())
+            elif self._text(r,C_URL) and self._text(r,C_URL)!=self._text(t,C_URL):
+                QMessageBox.information(self,"Two D&D Beyond links",f"Both names had a D&D Beyond link. Kept: {self._text(t,C_URL)}\nLeft out: {self._text(r,C_URL)}")
         for r in sorted(moving,reverse=True): self.table.removeRow(r)
 
     def merge_near_duplicates(self):
@@ -301,6 +305,20 @@ class CampaignDictionaryDialog(QDialog):
             self._append(name,aliases,category,"Bulk import",approved); existing.add(name.casefold()); added+=1
         QMessageBox.information(self,"Bulk import complete",f"Added {added} as “{default_category}” (unless a line named its own). Skipped {duplicates} duplicate or empty line(s). Click Save to keep them.")
 
+    def _link(self,r,url,refreshed="",status=""):
+        self.table.item(r,C_URL).setText(url); item=self.table.item(r,C_REF)
+        item.setData(Qt.UserRole,str(refreshed)); item.setText(self._pretty_date(str(refreshed))); item.setToolTip(status)
+
+    def _add_character(self,name,source,url,refreshed="",status=""):
+        """v2.153: a character with its link: in the row that has the name already, or in a new one (Save kept only the first of two rows with one
+        name, so the link just imported was gone). -> False when you kept another link."""
+        row=next((r for r in range(self.table.rowCount()) if self._text(r,C_NAME).casefold()==name.casefold()),None)
+        if row is None: self._append(name,"","Character",source,True,url,refreshed,status); return True
+        old=self._text(row,C_URL)
+        if old and old!=url and QMessageBox.question(self,"Another D&D Beyond link",f"{name} has a link already:\n{old}\n\nPut this one in its place?\n{url}",
+                                                     QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes: return False
+        self._link(row,url,refreshed,status); return True
+
     def import_ddb(self):
         url,ok=QInputDialog.getText(self,"Import D&D Beyond character","Paste the character's PUBLIC share URL (not a private campaign URL):")
         if not ok or not url.strip(): return
@@ -308,7 +326,7 @@ class CampaignDictionaryDialog(QDialog):
             data=fetch_public_character(url)
             if data["name"].casefold() in {"d&d beyond character sheet", "d&d beyond", "character sheet"}:
                 raise RuntimeError("D&D Beyond returned a generic page title instead of the character name. Enter the character name manually or try a PDF/JSON export.")
-            self._append(data["name"],"","Character","D&D Beyond public page",True,data["url"],data["refreshed"],data["status"])
+            if not self._add_character(data["name"],"D&D Beyond public page",data["url"],data["refreshed"],data["status"]): return
             extra="\n".join(x for x in (f"Race: {data['race']}" if data.get("race") else "",f"Class: {data['classes']}" if data.get("classes") else "") if x)
             QMessageBox.information(self,"Character imported",f"Imported name: {data['name']}\n{extra}\nLast refreshed: {data['refreshed']}\n\nOnly the public name and summary are kept in this list.")
         except Exception as exc:
@@ -316,7 +334,7 @@ class CampaignDictionaryDialog(QDialog):
             if "no character name" in str(exc).casefold() or "generic page title" in str(exc).casefold():
                 name,ok=QInputDialog.getText(self,"Enter character name","The public page did not expose the character name. Enter it manually:")
                 if ok and name.strip():
-                    self._append(name.strip(),"","Character","D&D Beyond public page (name entered manually)",True,url.strip(),"","Name entered manually; page metadata unavailable")
+                    self._add_character(name.strip(),"D&D Beyond public page (name entered manually)",url.strip(),"","Name entered manually; page metadata unavailable")
 
     def _fetch_characters(self, urls):
         """v2.34: read characters (with the connected account when there is one), keep a dated snapshot of each,
@@ -531,6 +549,8 @@ class CampaignDictionaryDialog(QDialog):
                 QMessageBox.information(self,"PDF text preview","The importer could not confidently identify the character name. Here is the extracted text to help you identify the correct field:\n\n"+preview)
                 name,ok=QInputDialog.getText(self,"Character name not detected","Enter the character's canonical name:")
                 if not ok or not name.strip():return
+            if any(self._text(r,C_NAME).casefold()==name.strip().casefold() for r in range(self.table.rowCount())):
+                QMessageBox.information(self,"In the list already",f"{name.strip()} is in the list already; nothing was added."); return
             self._append(name.strip(),"","Character","Imported: "+p.name,True)
             QMessageBox.information(self,"Character imported",f"Added {name.strip()}. Review the name and add aliases if needed.")
         except Exception as exc: QMessageBox.warning(self,"Could not import character sheet",f"The file could not be read: {exc}")
@@ -545,5 +565,12 @@ class CampaignDictionaryDialog(QDialog):
                 "source_url":self._text(r,C_URL),"last_refreshed":self._text(r,C_REF),
                 "import_status":self.table.item(r,C_REF).toolTip() if self.table.item(r,C_REF) else "",
                 "approved_for_whisper":self.table.item(r,C_WHISPER).checkState()==Qt.Checked})
+        seen,twice=set(),[]
+        for e in entries:
+            k=e["canonical_name"].casefold()
+            if k in seen: twice.append(e["canonical_name"])
+            seen.add(k)
+        if twice and QMessageBox.question(self,"The same name twice","Only the first row of a name is kept; what the others hold (other names, a link) is lost:\n\n"+", ".join(twice[:12])
+                +"\n\nSave anyway? No: go back, and use Merge for them.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes: return
         try:self.db.save_campaign_dictionary(self.campaign_id,entries); self.accept()
         except Exception as exc:QMessageBox.critical(self,"Could not save dictionary",str(exc))

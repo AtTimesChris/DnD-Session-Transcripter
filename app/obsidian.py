@@ -2,7 +2,7 @@ from pathlib import Path
 import hashlib
 from datetime import datetime
 from .clock import long_clock as _clock
-from .file_names import clean
+from .file_names import clean, write_whole, yaml_quote
 from .people import dm_ids
 
 SUBFOLDERS = ("Sessions", "Characters", "NPCs", "Locations", "Items", "Quests", "Events", "Transcripts", "Attachments")
@@ -10,10 +10,6 @@ SUBFOLDERS = ("Sessions", "Characters", "NPCs", "Locations", "Items", "Quests", 
 
 def safe_folder_name(name: str) -> str:
     return clean(name, "-", "Untitled Campaign")
-
-
-def yaml_quote(value: str) -> str:
-    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
 
 
 def export_campaign_stub(campaign, vault_path: str, root_folder: str, logger):
@@ -148,10 +144,10 @@ def write_transcript_note(path: Path, content: str):
         return path, "created"
     meta, body = _split_note(path.read_text(encoding="utf-8", errors="replace"))
     if meta.get("sk_body_sha256") and meta["sk_body_sha256"] == _body_hash(body):
-        path.write_text(content, encoding="utf-8")
+        write_whole(path, content)
         return path, "updated"
     alt = path.with_name(path.stem + " (new export).md")
-    alt.write_text(content, encoding="utf-8")
+    write_whole(alt, content)
     return alt, "kept-edited"
 
 

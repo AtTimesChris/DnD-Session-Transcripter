@@ -3,6 +3,8 @@ in the Obsidian export; only the part between its markers is replaced on a later
 import re
 from pathlib import Path
 
+from .file_names import write_whole
+
 CATEGORIES = ("NPC", "Location", "Group", "Monster / Creature", "Character", "Item", "Deity", "Event", "Game")   # spells and feats are rules, not people or places
 _BLOCK = "%% sk:begin names %%\n{body}\n%% sk:end names %%"
 _PATTERN = re.compile(r"%% sk:begin names %%\n.*?\n?%% sk:end names %%", re.S)
@@ -83,7 +85,7 @@ def write_marked_note(path, heading, key, body):
     new = pattern.sub(lambda _m: block, text, count=1)
     if new == text:
         return "unchanged"
-    path.write_text(new, encoding="utf-8")
+    write_whole(path, new)
     return "updated"
 
 
@@ -96,5 +98,5 @@ def write_names_note(path, campaign_name, body):
     text = path.read_text(encoding="utf-8", errors="replace")
     if not _PATTERN.search(text):
         return "kept"
-    path.write_text(_PATTERN.sub(lambda _m: _BLOCK.format(body=body), text, count=1), encoding="utf-8")
+    write_whole(path, _PATTERN.sub(lambda _m: _BLOCK.format(body=body), text, count=1))
     return "updated"

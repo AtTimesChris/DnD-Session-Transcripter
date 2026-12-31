@@ -40,7 +40,7 @@ class Keeper:
         self.root, self.pipe, self.open_now, self.now, self._said = Path(root), pipe, open_now, now, ""
 
     def _settings(self):
-        d = json.loads((self.root / "config.json").read_text(encoding="utf-8"))
+        d = json.loads((self.root / "config.json").read_text(encoding="utf-8-sig"))
         return d if isinstance(d, dict) else {}
 
     def look(self):

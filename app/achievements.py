@@ -87,7 +87,7 @@ def achievements(rows, seed="", names=None, checked_only=True):
         best = _best(players, key, least)
         if best:
             add(award, best[0], plural(best[1], word))
-    hits = [r for r in used if r.get("kind") == "damage" and r.get("damage") is not None and r.get("role") != "DM"
+    hits = [r for r in used if r.get("kind") == "damage" and r.get("damage") is not None and r.get("role") != "DM" and not r.get("contest")   # v2.153: "Not a fight"
             and (r.get("character") or r.get("player"))]
     if hits:
         top = max(hits, key=lambda r: (int(r["damage"]), -float(r.get("start") or 0)))
@@ -138,7 +138,7 @@ def achievements(rows, seed="", names=None, checked_only=True):
         add("dm_hits", [DM], f"{dm_hits} of {dm_tries} attacks hit")
     # ---- v2.72 ----
     first = [r for r in sorted(used, key=lambda r: float(r.get("start") or 0)) if r.get("kind") == "damage" and r.get("damage") is not None
-             and r.get("role") != "DM" and (r.get("character") or r.get("player"))]
+             and r.get("role") != "DM" and not r.get("contest") and (r.get("character") or r.get("player"))]
     if first and not many:   # v2.84: over a whole campaign it is not "of the session"
         r = first[0]
         add("first_blood", [r.get("character") or r.get("player")], f"{int(r['damage'])} damage" + (f" on {r['vs']}" if r.get("vs") else ""),

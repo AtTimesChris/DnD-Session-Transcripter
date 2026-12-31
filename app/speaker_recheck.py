@@ -160,6 +160,9 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
     reserved.update(seg["speaker_id"] for seg in segments if locked(seg))
     reserved.update(str(k) for k, v in speaker_map.items() if not str(k).startswith("_") and _meaningful(v))
 
+    def person(key):
+        return str((name_of(key[1]) or key[1]) if key[0] == "id" else key[1]).strip().casefold()
+
     unresolved = sorted((c for c in cluster_seconds if c not in assignment), key=lambda c: -cluster_seconds[c])
     for cluster in unresolved:
         if cluster in mixed or not centroids.get(cluster) or not references:
@@ -169,7 +172,8 @@ def recheck_segments(segments, turns, speaker_map=None, centroids=None, stored_p
             scores[key] = max(scores.get(key, -1.0), cosine(centroids[cluster], vec))
         ranked = sorted(scores.items(), key=lambda kv: -kv[1])
         best_key, best_score = ranked[0]
-        runner_up = ranked[1][1] if len(ranked) > 1 else -1.0
+        # v2.153: the rival is another person: somebody in two voice groups lost to their own saved voice and stayed unknown
+        runner_up = next((s for key, s in ranked[1:] if person(key) != person(best_key)), -1.0)
         if best_score < cfg["match_threshold"] or best_score - runner_up < cfg["match_margin"]:
             continue
         if best_key[0] == "id":

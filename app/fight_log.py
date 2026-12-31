@@ -116,7 +116,7 @@ def damage_to(rows, party):
     for r in rows:
         n = r.get("amount") if r.get("kind") == "taken" else r.get("damage") if r.get("kind") == "dm_damage" else None
         who = low.get(whose(r).casefold())
-        if who is None or n is None or r.get("twice") or r.get("no_one"):
+        if who is None or n is None or r.get("twice") or r.get("no_one") or r.get("contest"):
             continue
         t = float(r["start"])
         if not any(w == who and a == int(n) and t - u <= 30 for u, w, a, _r in out):

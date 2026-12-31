@@ -190,7 +190,7 @@ def test_transcribe_queues_and_starts_when_idle(window, app):
     w.campaign_list.setCurrentRow(0); app.processEvents()
     w._import_paths([str(_wav(tmp / "Session 2.wav"))]); w.recording_table.selectRow(0); app.processEvents()
     started = []
-    w.transcribe_selected = lambda: started.append(True)       # Whisper itself is not run in tests
+    w.transcribe_selected = lambda **k: started.append(True)       # Whisper itself is not run in tests
     w.process_selected("both")
     assert started == [True]
     assert sorted(t["task_type"] for t in db.queued_processing_tasks(True)) == ["diarize", "transcribe"]

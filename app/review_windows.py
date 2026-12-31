@@ -169,6 +169,16 @@ class DuplicateReviewDialog(QDialog):
                 out.append(self.merging[r][4].get("_edit_id"))
         return [x for x in dict.fromkeys(out) if x]
 
+    def kept_for(self):
+        """v2.153: {line to remove: (its words, [per row {line it repeats: its words}])}, as they were listed."""
+        words, out = lambda k: str(self.segments[k].get("text") or "").strip(), {}
+        for r, g in enumerate(self.groups):
+            ch, a, bs = self._rem(r).currentData(), g["main"], g["partners"]
+            for k, others in ([(a, bs)] if ch == REMOVE_A else [(b, [a]) for b in bs] if ch == REMOVE_B else []):
+                eid = self.segments[k].get("_edit_id")
+                out.setdefault(eid, (words(k), []))[1].append({self.segments[o].get("_edit_id"): words(o) for o in others})
+        return out
+
     def new_times(self):
         from .dedupe import line_up_by_words, span_times
         out = {}
@@ -218,6 +228,7 @@ class UnknownSpeakersDialog(QDialog):
         super().__init__(parent)
         self.segments, self.speaker_ids, self.play, self.label, self.fmt = segments, list(speaker_ids), play, speaker_label, fmt_time
         self._changes = {}
+        self.was = {s.get("_edit_id"): (s.get("speaker_id") or "", bool(s.get("speaker_confirmed"))) for s in segments}   # v2.153: as listed
         self.setWindowTitle("Unknown speakers")
         from .window_state import fit_screen; fit_screen(self, 1150, 680)
         lay = QVBoxLayout(self)

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QMessageBox, QLineEdit, QGroupBox, QStatusBar,
     QHeaderView, QAbstractItemView, QDialog, QDialogButtonBox, QToolButton, QWidget, QInputDialog, QProgressBar, QGridLayout
 )
+from . import came_out
 from .clock import length
 from .config import APP_VERSION
 from .dialogs import CampaignDialog
@@ -2051,6 +2052,8 @@ class MainWindow(QMainWindow):
         with self.db.one_save():
             for (key, field), value in rolls.items():
                 self.db.set_roll_override(run_id, key, field, value, when=times.get((key, field), ""))
+        now = self.db.roll_overrides(run_id)
+        came_out.choices("Roll choices kept", rolls, now)
         said, unsaid = carried_talk(json.loads(self.db.meta_get(f"talk|{old_id}") or "{}"), kept)
         if said:
             self.db.meta_set(f"talk|{run_id}", json.dumps(said))
@@ -2140,6 +2143,8 @@ class MainWindow(QMainWindow):
             text = "\n".join(str(s.get("text") or "") for s in merged)
             self.db.update_transcript_run(run_id, text, json.dumps(merged, ensure_ascii=False), json.dumps(smap, ensure_ascii=False))
             self.logger.info("Kept %s Reviewed line(s) from run %s in run %s; %s new line(s) inside them left out", kept, old_id, run_id, dropped)
+            came_out.reviewed_kept("Reviewed lines kept", [s for s in old_segs if s.get("speaker_confirmed") and str(s.get("text") or "").strip()],
+                                   json.loads(self.db.run(run_id)["segments_json"] or "[]"))   # v2.156: read back from the new version
             told = f"The new version kept your {kept:,} Reviewed line(s); {dropped:,} new line(s) that fell inside them were left out."
             try:
                 told += self._carry_choices(old_id, run_id, [s for s in merged if s.get("speaker_confirmed")])
@@ -2680,7 +2685,9 @@ class MainWindow(QMainWindow):
         target=folder/f"{name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
         text=json.dumps(data,ensure_ascii=False,indent=1,default=str)
         target.write_text(text,encoding="utf-8")
-        if json.loads(target.read_text(encoding="utf-8"))["recording"]["id"]!=data["recording"]["id"]: raise OSError("the copy could not be read back")
+        back=target.read_text(encoding="utf-8")
+        if json.loads(back)["recording"]["id"]!=data["recording"]["id"]: raise OSError("the copy could not be read back")
+        came_out.say("Copy before deleting",versions=(len(data["transcript_runs"]),len(json.loads(back)["transcript_runs"])),same=(text,back))
         return target
 
     def put_back_deleted(self):
@@ -2688,12 +2695,15 @@ class MainWindow(QMainWindow):
         folder=Path(self.config.get("backups_dir","backups"))/"deleted_recordings"
         path,_kind=QFileDialog.getOpenFileName(self,"Put back a deleted recording or version",str(folder),"Copies made when deleting (*.json)")
         if not path:return
-        try: done=self.db.put_back(json.loads(Path(path).read_text(encoding="utf-8")),self.current_campaign_id)
+        try:
+            data=json.loads(Path(path).read_text(encoding="utf-8")); done=self.db.put_back(data,self.current_campaign_id)
         except (OSError,ValueError) as exc:
             QMessageBox.information(self,"Put back",f"Nothing was put back: {exc}."); return
         except Exception as exc:
             self.logger.exception("Putting back %s failed",path); QMessageBox.critical(self,"Put back",f"Nothing was put back:\n{exc}"); return
         self.logger.info("Put back from %s: %s",path,done)
+        kept=[json.loads(r.get("segments_json") or "[]") for r in data["transcript_runs"]]; now=[json.loads((self.db.run(r["id"]) or {"segments_json":"[]"})["segments_json"] or "[]") for r in data["transcript_runs"]]
+        came_out.lines("Put back",[s for x in kept for s in x],[s for x in now for s in x],versions=(len(kept),sum(self.db.run(r["id"]) is not None for r in data["transcript_runs"])))
         self.refresh_recordings(); self.refresh_campaigns(self.current_campaign_id)
         self._notify(f"Put back: {done['name']}, {done['versions']} transcript version(s), {done['reviewed']:,} Reviewed line(s). The copy stays where it is.")
 
@@ -3052,6 +3062,9 @@ class MainWindow(QMainWindow):
                 return
             text = "\n".join(sg.get("text", "") for sg in new_segs)
             self.db.update_transcript_run(target["id"], text, json.dumps(new_segs, ensure_ascii=False), json.dumps(new_map, ensure_ascii=False), force_snapshot=True)
+            saved = json.loads(self.db.run(target["id"])["segments_json"] or "[]")
+            came_out.lines("Reviewed work imported", new_segs, saved)
+            came_out.reviewed_kept("Reviewed there already", [s for s in tgt_segs if s.get("speaker_confirmed")], saved)
             self._write_run_exports(target["id"])
             self.logger.info("Imported reviewed work %s -> %s | %s", source["id"], target["id"], {k: v for k, v in report.items() if k != "speaker_ids"})
             self.refresh_recordings()

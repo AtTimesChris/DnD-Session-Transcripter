@@ -18,6 +18,7 @@ import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import came_out
 from .file_names import clean as safe_name
 from .run_checks import copy_db
 from .transcript_search import speaker_name
@@ -245,6 +246,22 @@ def back_up(db_path, folder, work_dir, *args, **kwargs):
         return _back_up(db_path, folder, work_dir, *args, **kwargs)
 
 
+def _held(conn):
+    """How much of your work a database holds."""
+    one = lambda sql: int(conn.execute(sql).fetchone()[0] or 0)
+    return {"sessions": one("SELECT COUNT(*) FROM recordings"), "versions": one("SELECT COUNT(*) FROM transcript_runs"),
+            "reviewed": one("SELECT SUM(MAX(0, COALESCE(reviewed_count, 0))) FROM transcript_runs"), "roll_choices": one("SELECT COUNT(*) FROM roll_overrides")}
+
+
+def _holds(db_path):
+    """The same of the program's own database, only read. None when it cannot be told."""
+    try:
+        with contextlib.closing(sqlite3.connect(Path(db_path).absolute().as_uri() + "?mode=ro", uri=True, timeout=10)) as conn:
+            return _held(conn)
+    except sqlite3.Error:
+        return None
+
+
 def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil.disk_usage, step=lambda text: None):
     """One backup now. -> {"file", "size", "texts", "left", "removed", "kept"}. Raises, with nothing removed, when anything is not right."""
     now, folder, work_dir = now or datetime.now(), _whole(folder), Path(work_dir)
@@ -262,9 +279,13 @@ def _back_up(db_path, folder, work_dir, config_path=None, now=None, usage=shutil
         left_over.unlink(missing_ok=True)
     try:
         step("step 1 of 4: copying the database")
+        was = _holds(db_path)
         copy_db(db_path, local)
+        now_there = _holds(db_path)
         conn = sqlite3.connect(local)
         try:
+            if was and was == now_there:   # v2.156: not when something was saved meanwhile: then either is right
+                held = _held(conn); came_out.say("Backup", **{k: (was[k], held.get(k, -1)) for k in was})
             step("step 2 of 4: checking the copy")
             if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise OSError("The copy of the database does not pass its check; no backup was made.")

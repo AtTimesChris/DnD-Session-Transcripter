@@ -588,7 +588,7 @@ def read_back(a, row):
         want = damage_taken(a) if k == "total" and a.get("taken_as") else a.get(k)
         if want in (None, "") or same(want, row.get(k)) or (k == "adv" and want == "-"):
             continue
-        if k == "effect" or (k == "check" and check_from_label(want) == check_from_label(row.get(k) or "") is not None):
+        if k == "effect" or (k == "check" and (manual_check(want) if want == CONCENTRATION else check_from_label(want)) == check_from_label(row.get(k) or "") is not None):
             continue   # Result is on the damage row under it; the same check under another name
         missing.append(name)
     return fields_text({k: row.get(k) for k in names}), missing

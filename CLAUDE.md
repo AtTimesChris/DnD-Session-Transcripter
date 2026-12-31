@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.155)
+# CLAUDE.md (current: v2.156)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -94,6 +94,8 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Files are written with `file_names.write_whole` (whole or not at all); `apart` keeps two names from becoming one file.
 - Undo in the editor (v2.153): a change that touches who a speaker is keeps `_speakers_before` / `_speakers_after` beside its step; new speaker ids come from `_free_speaker_id`. In the roll finder everything one press does goes in `with self._one_step(label)`.
 - The queue gets the recording and the answer passed in; it never selects a row. A new version takes the choices along that belong to Reviewed lines (`reviewed_carry.carried_choices`).
+- Did it come out right (v2.156): `came_out` logs what should have come out beside what is read back (`say`, `lines`, `choices`, `PhoneWork`; numbers and fingerprints only, never words), and `tools/check_testing.py` compares them
+  (`compare` in testing_checks.json). A new command that saves or changes the user's work calls it, with a test that breaks the program and sees it differ.
 - UI: short notes via `notices.notify` / `self._notify` (yellow bar, not pop-ups); colours from `theme.tone`; working
   windows end `__init__` with `window_state.finish(self)` (size and place, a window of its own, note bar).
   A literal `&` on a button, check box or group title is written `&&`.

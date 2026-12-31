@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.155
+# Local SessionKeeper — v2.156
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,19 +14,11 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.155 (current)
+## v2.156 (current)
 
-- Phone: a note typed there was cut at 300 letters without a word. It stays whole now. A change that could not be carried out is named in the log, so the reason can be found.
-- Roll finder: a number of the DM's followed by “he doesn't hit you” is found as an attack that missed; its target is the one the DM said it goes for; damage corrected in the next breath (“sorry, it's four”) counts once.
-- Roll finder: half or three-quarters cover counts in the AC only when it was said, by the one attacked or by the DM to them. What the DM says about advantage (pack tactics) is shown in the roll's note.
-- “What came of it” has Damaged, on the PC and on the phone.
-- Adding or editing a roll: loot keeps the die you gave it (any die); Died or Stable on a death save ends the fall in the figures; a concentration DC follows the damage when you correct it; cover counts when the AC comes from the character sheet.
-- Merge previous takes your roll finder choices of the second line along, and Ctrl+Z takes them back. When it cannot tell which roll is which it says so.
-- Quotes: when you gave the line another speaker after keeping it, the list says so (“now …”) and “Take over the speaker” changes it. The export names such quotes.
-- Obsidian: a session with a new title no longer gets a second note without asking: rename the old one, or merge your own words into the new one. No is the default, and nothing is deleted.
-- Compare and merge: Split new line keeps “Use new, replace Reviewed lines too”, and closing asks first. The edit report no longer counts a neighbour's words as removed, and “Speaker changed” is counted.
-- Initiative window: pressing “+ Creature or guest” several times quickly keeps the newest row in view.
-- Deleting a session or a campaign takes everything of it along (quotes, events and more stayed behind); all of it is in the copy made first.
+- After saving a transcript, merging, splitting or removing lines, Undo and Redo, Review duplicates, putting in new text, importing Reviewed work, putting back a deleted version, an Obsidian export, a backup, saving a roll, Undo in the roll finder and work sent from the phone, the program reads back what is there and writes both numbers in its log: how many lines, Reviewed lines, words and choices there should be, and how many there are. Never words or names.
+- /check-testing compares the two: the same is a pass, a difference is a fault and is told. A line that only shows that something was used no longer counts as passed; it is called “used, result not checked”.
+- Adding a Concentration save no longer says “Not shown as you filled it in: Asked for”: it was kept all along, the row only calls it CON save.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

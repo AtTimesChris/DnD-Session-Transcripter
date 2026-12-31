@@ -21,7 +21,7 @@ from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armo
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
                           intent_line, result_lines, chose_to_fail, worked_out_damage, death_save_later,
                           against_each_adv)
-from . import fight_cast, initiative, turn_order, roll_hints   # v2.84 (initiative: v2.128)
+from . import came_out, fight_cast, initiative, turn_order, roll_hints   # v2.84 (initiative: v2.128)
 from .choice_steps import ChoiceSteps, certain_new_place, leave_answered, news   # v2.84
 from .roll_walk import in_order, listed_name, next_span, span   # v2.121
 from .whose import whose
@@ -3757,6 +3757,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     self._set_choice(k, f, value)
                     if f == "outcome":
                         self._set_choice(k, "reason", "")
+            came_out.choices("Several rolls changed", {(k, f): value for k in keys}, dict(self.ctx.overrides()))
             self._rebuild()
             from .activity_log import result
             result("Several rows", name, f"{len(keys)} changed", f"{left} left alone")
@@ -4007,6 +4008,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 self._set_choice(y["key"], "checked", "1")
             if parent.get(theirs) != mine and theirs != mine and parent.get(mine) != theirs:
                 self._set_choice(theirs, "group_under", mine)
+        came_out.choices("Rolls merged", {**{(k, f): v for k, f, v in fill}, **{(y["key"], "outcome"): "ignore" for y in gone}}, dict(self.ctx.overrides()))
         self._expanded.add(mine)
         self._rebuild()
 
@@ -4414,6 +4416,8 @@ class RollFinderDialog(QDialog, _RowPlayback):
                   (y.get("result") or key == y["key"]) and not (y.get("result") or {}).get("rerolled")), None) or next(
                  (y for y in self.all_rows if y["type"] == "roll" and key in (y["key"], y["event"].get("added_key"))), None)
         text, missing = read_back(a, dict(self._prefill_from(x), start=x["start"]) if x else None)
+        given = len(read_back(a, None)[1])   # v2.156: the boxes you filled in, and how many the row shows
+        came_out.say("Roll saved", row=(1, x is not None), boxes=(given, given - len(missing)))
         when = self.fmt_time(float(x["start"]))[:8] if x else ""
         notify((f"Saved and read back at {when}: {text}." if x else "Saved, but no row shows it now.")
                + (f" ⚠ Not shown as you filled it in: {', '.join(missing)}." if missing else "") + extra, self)
@@ -5706,6 +5710,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             with self._together():
                 for key, field, was, when in back:
                     put(key, field, was, when)
+            came_out.choices("Undo in the roll finder", {(key, field): was for key, field, was, _when in back}, dict(self.ctx.overrides()))
             self._steps.drop()
             self._reload()
             notify(f"Undid {label} ({n} choice(s) back as they were).", self)

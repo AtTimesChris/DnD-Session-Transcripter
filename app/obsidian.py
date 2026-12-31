@@ -2,6 +2,7 @@ from pathlib import Path
 import hashlib
 import re
 from datetime import datetime
+from . import came_out
 from .clock import long_clock as _clock
 from .file_names import clean, write_whole, yaml_quote
 from .people import dm_ids
@@ -156,6 +157,16 @@ def write_transcript_note(path: Path, content: str):
 NOTE_PARTS = ("Inspiration given and not yet used", "Inspiration:", "Levelling up", "Time in the game:", "Hit points said aloud:", "Talk:", "joking / off topic", "narration")
 
 
+def _read(path):
+    """v2.156: a note as it is now, only to compare: "" when there is none, None when it cannot be read (a NAS that went away does not stop the export)."""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return None
+
+
 def export_session_notes(campaign, items, vault_path, root_folder, logger):
     """v2.72: a session note per recording in "Sessions" (session_note.py): who played, quotes, achievements, combat,
     rolls, luck and a link to the transcript note. items: iterable of dicts {recording_name, title, played_on,
@@ -182,11 +193,16 @@ def export_session_notes(campaign, items, vault_path, root_folder, logger):
                                   characters=it.get("characters"), segments=it.get("segments"),
                                   talk_choices=it.get("talk_choices"), events=it.get("events"), quests=it.get("quests"),
                                   recording_id=it.get("recording_id", ""), titles=it.get("titles"), points=it.get("points"), recap=it.get("recap") or "")
-        path, status = write_session_note(folder / (safe_folder_name(title) + ".md"), title, campaign["name"], it.get("played_on") or "", sections)
+        note = folder / (safe_folder_name(title) + ".md"); had = _read(note)
+        path, status = write_session_note(note, title, campaign["name"], it.get("played_on") or "", sections)
         logger.info("Obsidian session note %s: %s", status, path)
+        now = _read(path); there = [k for k in sections if f"%% sk:begin {k} %%" in (now or "")]   # v2.156: a part whose markers you took out is yours
+        if had is not None and now is not None:
+            came_out.say("Session note exported", parts=(len(there), sum(f"%% sk:begin {k} %%\n{sections[k]}\n%% sk:end {k} %%" in now for k in there)), your_own_words=(own_words(had), own_words(now)))
         text = str(sections)
         logger.info("Obsidian session note parts | %s", ", ".join(p for p in NOTE_PARTS if p in text) or "none of the optional ones")
         results.append((it["recording_name"], path, status))
+    came_out.say("Session notes, one each", notes=(len(results), len({str(p).casefold() for _n, p, _s in results if Path(p).is_file()})))
     return results
 
 
@@ -202,6 +218,8 @@ def export_story_note(campaign, items, vault_path, root_folder, logger):
     path = campaign_folder(vault_path, root_folder, campaign) / "Story so far.md"
     status = write_marked_note(path, f"# Story so far: {campaign['name']}", "story", body)
     logger.info("Obsidian story note %s: %s", status, path)
+    if status != "kept" and (now := _read(path)) is not None:
+        came_out.say("Story so far exported", lines=(len(body.splitlines()), len(body.splitlines()) if body in now else 0))
     return path, status
 
 
@@ -216,6 +234,8 @@ def export_names_note(campaign, entries, items, vault_path, root_folder, logger)
     path = folder / "People and places.md"
     status = write_names_note(path, campaign["name"], body)
     logger.info("Obsidian names note %s: %s | names=%d said=%d", status, path, len(entries), len(found))
+    if status != "kept" and (now := _read(path)) is not None:
+        came_out.say("People and places exported", lines=(len(body.splitlines()), len(body.splitlines()) if body in now else 0))
     return path, status
 
 
@@ -319,4 +339,6 @@ def export_session_transcripts(campaign, items, vault_path, root_folder, logger,
         path, status = write_transcript_note(folder / name, build_transcript_note(campaign, recording_name, run, segments, speaker_map))
         logger.info("Obsidian transcript %s: %s", status, path)
         results.append((recording_name, path, status))
+    written = [Path(p) for _n, p, s in results if p]
+    came_out.say("Transcript notes, one each", notes=(len(written), len({str(p).casefold() for p in written if p.is_file()})))   # v2.156
     return results

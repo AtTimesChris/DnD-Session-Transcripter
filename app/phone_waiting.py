@@ -7,6 +7,7 @@ import re
 import time
 
 from . import phone_along as along
+from .came_out import PhoneWork
 from .phone_rules import mark_of, put_ids
 from .phone_server import Refused
 
@@ -158,7 +159,7 @@ class Waiting:
         ids = {str(k): str(v) for k, v in ids.items()} if isinstance(ids, dict) else {}
         if not isinstance(ops, list) or len(ops) > 200 or any(not isinstance(o, dict) or not isinstance(o.get("args"), dict) or not o.get("id") or o.get("name") not in LINE_WORK | ROLL_WORK for o in ops):
             raise Refused("That could not be read.", 400)
-        ed = self._editor(run); done = self._done(); did, began = [], time.monotonic()
+        ed = self._editor(run); done = self._done(); did, began = [], time.monotonic(); work = PhoneWork()
         if first:
             ed.flush_autosave(); self.db.keep_history(run)   # the text as it was before: in the version's history
         self._quiet = True
@@ -170,7 +171,8 @@ class Waiting:
                 if was is not None:
                     ids.update({k: v for k, v in was.items() if k != "|left"}); did.append({"id": o["id"], "ok": True, **({"left": was["|left"]} if was.get("|left") else {})}); continue
                 try:
-                    new = self._carry_out(ed, run, o, put_ids(o["args"], ids)); done[str(o["id"])] = dict(new); left = new.pop("|left", None); ids.update(new); did.append({"id": o["id"], "ok": True, **({"left": left} if left else {})})
+                    args = put_ids(o["args"], ids); new = self._carry_out(ed, run, o, args); done[str(o["id"])] = dict(new); left = new.pop("|left", None); ids.update(new)
+                    work.done(o["name"], args, new.get(str(o.get("new") or ""), ""), left or ()); did.append({"id": o["id"], "ok": True, **({"left": left} if left else {})})
                 except Refused as exc:
                     did.append(dict(exc.extra, id=o["id"], why=str(exc)))
                     # v2.155: only how many was in the log. What you typed is not written there, only which part and the kind of box
@@ -185,6 +187,7 @@ class Waiting:
             self.db.meta_set(DONE_KEY, json.dumps(dict(list(done.items())[-KEPT:])))
         from .activity_log import result
         result("Phone page, work sent", f"{sum(1 for x in did if x.get('ok'))} done, {sum(1 for x in did if not x.get('ok'))} to look at")
+        work.say("Phone work saved", json.loads(self.db.run(run)["segments_json"] or "[]"))   # v2.156: read from the database, change by change
         return {"did": did, "ids": ids}
 
     def _done(self):

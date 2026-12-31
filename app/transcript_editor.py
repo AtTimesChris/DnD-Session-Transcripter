@@ -1,4 +1,4 @@
-import json, uuid, copy, re, bisect, time, math, datetime, inspect, contextlib, threading
+import json, logging, uuid, copy, re, bisect, time, math, datetime, inspect, contextlib, threading
 from difflib import SequenceMatcher
 from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QUrl, QTimer, QThread, Signal, QProcess
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTable
     QTableWidgetItem, QPushButton, QHeaderView, QLineEdit, QMessageBox, QComboBox, QInputDialog, QCheckBox, QPlainTextEdit, QSplitter, QListWidget,
     QListWidgetItem, QAbstractItemView, QTabWidget, QGridLayout, QSlider, QWidget)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
+from . import came_out
 from .background import WorkBar, asking, run_blocking_in_thread, saying, step
 from .run_import import possible_duplicates
 from .quality import looks_repetitive
@@ -122,6 +123,7 @@ class TranscriptSaveWorker(QThread):
         self.draft_path = Path(draft_path)
         self.payload = payload
         self.error_message = ""
+        self.at_the_end = False   # v2.156: the last save of the window: what came out is logged, also when it is right
 
     def run(self):
         db = None
@@ -143,6 +145,7 @@ class TranscriptSaveWorker(QThread):
                 json.dumps(self.payload["speaker_map"], ensure_ascii=False)
             )
             events = [dict(x) for x in db.transcript_edit_events_since(self.run_id, before_rowid)]
+            self._read_back(db, segments_json)
             self.saved.emit(events)
         except Exception as exc:
             self.error_message = str(exc)
@@ -151,6 +154,16 @@ class TranscriptSaveWorker(QThread):
             if db is not None:
                 try: db.close()
                 except Exception: pass
+
+    def _read_back(self, db, segments_json):
+        """v2.156: what the database holds now beside what was to be saved; every save is looked at, only the last or a wrong one is logged."""
+        try:
+            row, lines = db.run(self.run_id), self.payload["segments"]
+            if self.at_the_end or row["segments_json"] != segments_json:
+                came_out.say("Transcript saved", lines=(len(lines), row["segment_count"]), reviewed=(sum(bool(s.get("speaker_confirmed")) for s in lines), row["reviewed_count"]),
+                             same=(segments_json, row["segments_json"]))
+        except Exception:
+            logging.getLogger("localsessionkeeper").exception("The saved transcript could not be read back")
 
 
 TEXT_ROW_MAX=420   # v2.68: a line's text box grows to this height (was 170), then scrolls
@@ -391,6 +404,7 @@ class TranscriptEditor(EnterStays,QDialog):
         self._render_segments(); self._highlighted_playback_row=-1; self._undo_capture()
         self.history.addItem(f"Removed {len(gone)} line(s) chosen in Review duplicates"+(f", {len(merges)} by merging" if merges else ""))
         self._schedule_draft_save(); log_result("Review duplicates",f"{len(gone)} removed",f"{len(merges)} merged")
+        self._came_out("Duplicates removed",self.segments,left=(len(current)-len(gone),self.table.rowCount()))
         if getattr(self,"_times_win",None) is not None: self._times_win.refresh(self._times_win.table.currentRow())   # Tidy times lists them afresh
 
     def save_voiceprints_now(self):
@@ -1171,6 +1185,7 @@ class TranscriptEditor(EnterStays,QDialog):
         if in_list: self._focus_to_list()   # v2.83: so the next Ctrl+Z undoes the step before, not typing in the text
         self._undo_state=[dict(s) for s in state]; self._undo_key=self._state_key(state)
         self._update_undo_buttons(); self.history.addItem(label); self._schedule_draft_save()
+        self._came_out(f"{label} in the editor",state)
 
     def undo(self):
         self._undo_capture()
@@ -1578,6 +1593,16 @@ class TranscriptEditor(EnterStays,QDialog):
             rows=self._read_rows(); self._shared_rows=(self._rows_version,rows)
         return rows
 
+    def _lines_now(self):
+        """v2.156: the lines as the list shows them, or None while a time is half typed."""
+        try: return self._rows_shared()
+        except Exception: return None
+
+    def _came_out(self,what,should,**more):
+        """v2.156: the lines as they should be after a command beside the lines read back from the list, in the log."""
+        now=self._lines_now()
+        if should is not None and now is not None: came_out.lines(what,should,now,**more)
+
     def _schedule_draft_save(self, *_):
         self._dirty=True; self._rows_version+=1
         self._edit_version=getattr(self,"_edit_version",0)+1   # v2.45: the roll finder beside the editor looks again when this changes
@@ -1738,7 +1763,7 @@ class TranscriptEditor(EnterStays,QDialog):
             return
         latest=self._snapshot_payload()  # raises ValueError for an invalid row: the caller must not close silently
         if self.database_path:
-            final_worker=TranscriptSaveWorker(self.database_path,self.run["id"],self.draft_path,latest)
+            final_worker=TranscriptSaveWorker(self.database_path,self.run["id"],self.draft_path,latest); final_worker.at_the_end=True
             final_worker.start(); final_worker.wait()
             if final_worker.error_message:
                 raise RuntimeError("Final transcript autosave failed: "+final_worker.error_message)
@@ -3093,11 +3118,12 @@ class TranscriptEditor(EnterStays,QDialog):
                                 "and are marked Reviewed. Split times come from Whisper's word timings where the line still has them, "
                                 "otherwise from the length of each part: listen to the new lines.\n\nGo ahead? (Ctrl+Z undoes it.)",
                                 QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
-        self._undo_capture()
+        self._undo_capture(); was=self._lines_now()
         added=self._apply_markup_rows(plan)
         self.apply_speaker_filter()
         self.history.addItem(f"Split at | · {len(plan)} line(s) into {len(plan)+added}")
-        self._schedule_draft_save(); self._undo_capture()
+        self._schedule_draft_save(); self._undo_capture(); now=self._lines_now()
+        if was is not None and now is not None: came_out.split("Lines split",was,plan,now)
         if len(plan)==1:
             row=self._row_for_edit_id(plan[0][0])
             if row>=0 and not self.table.isRowHidden(row):
@@ -4114,7 +4140,7 @@ class TranscriptEditor(EnterStays,QDialog):
                              f"{summary['removed']} segment(s) replaced by {summary['added']} ({summary['words_before']} → {summary['words_after']} words) · "
                              f"speakers from {summary['speakers_from']} · {settings_text}")
         if self.logger: self.logger.info("Range merged | run=%s | %s",self.run["id"],{k:x for k,x in summary.items() if k not in ("new_ids","picked_ids")})
-        self._schedule_draft_save()
+        self._schedule_draft_save(); self._came_out("New text put in",merged,left=(len(current)-summary["removed"]+summary["added"],self.table.rowCount()))
         return summary["new_ids"],summary["picked_ids"]
 
     def _replace_rows_in_place(self,current,merged):
@@ -4770,7 +4796,7 @@ class TranscriptEditor(EnterStays,QDialog):
         except Exception as e: self._timestamp_problem(e); return
         if ask and a['speaker_id']!=b['speaker_id'] and QMessageBox.question(self,"Different speakers","These segments have different speakers. Merge and keep the previous segment's speaker?",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         merged_text=(a['text']+" "+b['text']).strip(); merged_end=max(a['end'],b['end'])
-        self._undo_capture(); before=hash(tuple(self._undo_key or ()))
+        self._undo_capture(); before=hash(tuple(self._undo_key or ())); was=self._lines_now()
         self._cw(row-1,1).setText(fmt_time(merged_end))
         self._cw(row-1,3).setPlainText(merged_text)
         self._unregister_speaker_combo(self._cw(row, 2))
@@ -4782,13 +4808,16 @@ class TranscriptEditor(EnterStays,QDialog):
         self._rebuild_playback_index()
         self.table.selectRow(row-1); self._cw(row-1,3).setFocus()
         self.history.addItem("Merged segment with previous")
-        self._schedule_draft_save()
+        self._schedule_draft_save(); self._undo_capture()   # v2.156: the step is taken at once, and its lines are the ones read back here
+        self._came_out("Lines merged",was and came_out.merged(was,a['_edit_id'],b['_edit_id'],merged_text,merged_end))
         if not hasattr(self.name_db,"roll_overrides"): return
         from .choice_steps import choices_after_merge   # v2.155: its choices in the roll finder come along, when it is sure which roll they are of
         moved=choices_after_merge(self.name_db.roll_overrides(self.run["id"]),b['_edit_id'],a['_edit_id'],b['text'],a['text'],merged_text)
         if moved is None: self._notify("The second line had choices of yours in the roll finder: look at that roll again, they stay with the line that is gone (Ctrl+Z brings it back).")
         elif moved:
-            self._put_choices(moved); self._undo_capture()
+            self._put_choices(moved)
+            now=self.name_db.roll_overrides(self.run["id"])
+            came_out.choices("Roll choices of a merged line",{**{(k,f):"" for k,to,f,_w,_n in moved if k!=to},**{(to,f):new for _k,to,f,_w,new in moved}},now)
             self.__dict__.setdefault("_choice_steps",{})[before,hash(tuple(self._undo_key or ()))]=moved
             self._notify("Merged. What you had set on the roll of the second line came along.")
 
@@ -4823,7 +4852,7 @@ class TranscriptEditor(EnterStays,QDialog):
         self._rebuild_playback_index()
         if self.table.rowCount(): self.table.selectRow(min(row,self.table.rowCount()-1))
         self.history.addItem("Removed segment")
-        self._schedule_draft_save()
+        self._schedule_draft_save(); self._came_out("Line removed",[s for s in current if s['_edit_id']!=target_id])
 
     def merge_speakers(self):
         ids=self._speaker_ids()

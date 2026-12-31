@@ -161,7 +161,7 @@ def marked(old, new):
     return " ".join(html.escape(x) if j in same else f"<b>{html.escape(x)}</b>" for j, x in enumerate(b))
 
 
-NAMES_OF = ("Character", "NPC", "Location", "Group", "Monster / Creature")
+NAMES_OF = ("Character", "NPC", "Location", "Group", "Faction / Organisation", "Monster / Creature")
 SHEET_PARTS = ("spells", "feats", "features", "magic_items", "weapons", "items")
 
 

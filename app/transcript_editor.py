@@ -4201,10 +4201,13 @@ class TranscriptEditor(EnterStays,QDialog):
         q=combine_lines(segs,self._who)
         if q is None:
             self._notify("The selected lines have no words to quote."); return
-        note,ok=QInputDialog.getText(self,"Keep as a quote",f"{q['text'][:400]}\n\nNote: what was going on (optional)")
+        old=next((x for x in db.quotes(self.run["recording_id"]) if q["edit_id"] and x["edit_id"]==q["edit_id"]),None)   # v2.154: it was cut back to this line, and the note was lost
+        longer=old is not None and len(old["text"].split("\n"))>len(q["text"].split("\n"))
+        shown=(f"This line is a quote already{', with more lines, which stay' if longer else ''}:\n\n" if old else "")+(old if longer else q)["text"][:400]
+        note,ok=QInputDialog.getText(self,"Keep as a quote",f"{shown}\n\nNote: what was going on (optional)",text=old["note"] if old else "")
         if not ok: return
         db.add_quote(self.run["recording_id"],self.run.get("id",""),q["edit_id"],q["start"],q["end"],q["speaker_id"],q["speaker_name"],q["text"],note.strip())
-        self._notify(("Kept as a quote" if len(rows)==1 else f"{len(rows)} lines kept as one quote")
+        self._notify(("It was a quote already: its note is kept"+("" if longer else " and its words are as the line is now") if old else "Kept as a quote" if len(rows)==1 else f"{len(rows)} lines kept as one quote")
                      +("" if q["reviewed"] else " (a speaker in it is not ticked Reviewed yet: check who said it)")+". ❝ Quotes lists them.")
         self._update_tool_counts()
         win=getattr(self,"_quotes_win",None)

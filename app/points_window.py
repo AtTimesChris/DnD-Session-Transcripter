@@ -59,7 +59,7 @@ class NewNamesDialog(QDialog):
     """v2.83: names found in the points (session_points.new_names): tick, correct the spelling, choose the kind. v2.142: or say that it is a name you
     have, or another one in this list: Same as. have: the names in Campaign names; heard: {name: longer forms said in the transcript}."""
 
-    KINDS = ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character", "Deity", "Event", "Game", "Other")
+    KINDS = ("NPC", "Location", "Item", "Group", "Faction / Organisation", "Monster / Creature", "Character", "Deity", "Event", "Game", "Other")
     NAME, KIND, SAME, HOW, TIMES, FIRST = range(6)
 
     def __init__(self, found, parent=None, have=(), heard=None):
@@ -466,8 +466,9 @@ class PointsDialog(QDialog):
             self._note(f"{n} point(s) to check." + ("" if rolls else " No rolls are saved for this version: open the roll finder once for fights and rolls."))
 
     def _request(self, d):
+        from .name_index import CATEGORIES
         names = [str(e.get("canonical_name")) for e in d.get("entries") or ()
-                 if e.get("category") in ("NPC", "Location", "Group", "Item", "Monster / Creature", "Character", "Deity", "Event", "Game")]
+                 if e.get("category") in CATEGORIES]
         return {"people": d.get("people") or (), "names": names}
 
     def save_request(self):

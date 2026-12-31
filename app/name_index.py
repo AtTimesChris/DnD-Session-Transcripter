@@ -5,9 +5,18 @@ from pathlib import Path
 
 from .file_names import write_whole
 
-CATEGORIES = ("NPC", "Location", "Group", "Monster / Creature", "Character", "Item", "Deity", "Event", "Game")   # spells and feats are rules, not people or places
+KINDS = ("Character", "NPC", "Location", "Item", "Spell", "Monster / Creature", "Group", "Faction / Organisation", "Deity", "Region / Plane", "Quest", "Event", "Game", "Other")   # the kinds of Campaign names: the one list
+CATEGORIES = ("NPC", "Location", "Group", "Faction / Organisation", "Monster / Creature", "Character", "Item", "Deity", "Event", "Game")   # spells and feats are rules, not people or places
 _BLOCK = "%% sk:begin names %%\n{body}\n%% sk:end names %%"
 _PATTERN = re.compile(r"%% sk:begin names %%\n.*?\n?%% sk:end names %%", re.S)
+
+
+def kind_of(kind, source=""):
+    """v2.154: a kind as the program knows it: until then Add a name in Correct names had words of its own, which nothing else understood.
+    "Character / campaign name" also stands for "not known" (names learned from your edits): a character only where you chose it."""
+    if kind == "Character / campaign name" and source == "Correct names":
+        return "Character"
+    return {"Place": "Location", "Creature": "Monster / Creature", "Faction": "Faction / Organisation"}.get(kind, kind)
 
 
 def _names(entry):

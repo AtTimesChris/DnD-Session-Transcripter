@@ -6,13 +6,14 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QTableWidg
     QPushButton,QDialogButtonBox,QHeaderView,QFileDialog,QMessageBox,QInputDialog,
     QPlainTextEdit,QComboBox,QFormLayout)
 from .ddb_import import fetch_public_character
+from .name_index import KINDS
 
 # Aliases are legitimate nicknames, shortened names or alternate names.
 # Candidate transcription mishearings are intentionally not stored here;
 # context-aware mishearing resolution is reserved for Phase 3.
 SUGGESTED_ALIASES = {}
 AMBIGUOUS = {"Hither","Yon","Order Up","Red","Juniper","Star","Ernest","Iris","Tasha"}
-CATEGORIES = ["Character","NPC","Location","Item","Spell","Monster / Creature","Group","Faction / Organisation","Deity","Region / Plane","Quest","Event","Game","Other"]
+CATEGORIES = list(KINDS)
 WHISPER_HELP = ("Use in Whisper: when ticked and Campaign context is on, this spelling and its “also known as” names (never the "
                 "mistranscriptions) are given to Whisper before transcribing, as a vocabulary hint, so names like “Vaelith” are spelled "
                 "correctly. Untick names that are also ordinary words (Red, Star, Order Up): hinting them can make Whisper insert them "

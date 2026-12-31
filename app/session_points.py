@@ -10,6 +10,7 @@ to pick the lock". Nothing is summarised, so a point can be plain or a little od
 import re
 from difflib import SequenceMatcher
 
+from .name_index import CATEGORIES
 from .points_text import clock
 from .quotes import _FILLER, _TABLE
 from .fight_log import damage_to
@@ -91,7 +92,7 @@ def name_table(entries, players=()):
     out = []
     for e in entries or ():
         name, cat = _clean(e.get("canonical_name")), str(e.get("category") or "")
-        if cat not in ("NPC", "Location", "Item", "Group", "Monster / Creature", "Character", "Deity", "Event", "Game") or len(name) < 3:
+        if cat not in CATEGORIES or len(name) < 3:
             continue
         if name.casefold() in party or any(name.casefold().startswith(p + " ") or p.startswith(name.casefold() + " ") for p in party):
             continue

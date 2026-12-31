@@ -191,11 +191,11 @@ def together(base, mine, now):
 
 def still_missing(heard, segments):
     """Lines kept from an earlier listen that nothing has been written over since."""
-    open_spans = spans([(h["start"], h["end"], "") for h in heard], segments, least=0.0)
+    still = {int(n) for _a, _b, n in spans([(h["start"], h["end"], str(n)) for n, h in enumerate(heard)], segments, least=0.0)}   # v2.154: each by itself: joined with the one beside it, it went with that one
     def written(h):   # v2.83: a second voice always has a line beside it: it is done when its words are there
         return any(_inside(_words(h["text"]), _words(s.get("text"))) for s in segments if float(s.get("start") or 0) < h["end"] + 2 and float(s.get("end") or 0) > h["start"] - 2)
-    return without_repeats([h for h in heard if (not written(h) if h.get("over") or h.get("pair") else False)
-                            or any(a <= h["start"] + 0.01 and h["end"] - 0.01 <= b for a, b, _w in open_spans)], segments)
+    return without_repeats([h for n, h in enumerate(heard) if (not written(h) if h.get("over") or h.get("pair") else False)
+                            or n in still], segments)
 
 
 def speaker_of(h):

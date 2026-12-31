@@ -193,10 +193,21 @@ def import_reviewed(source_segments, source_map, target_segments, target_map, se
     copied = removed = skipped_clips = 0
     original_locked = sum(1 for s in target if _locked(s))
     chosen = {clip_key(c) for c in src} if copy_text else set(text_clips or ())
+    # v2.154: a new line that goes for one clip may hold the words of another Reviewed line too: that one comes over whole as well, or its words were nowhere
+    unlocked = [(float(s.get("start", 0)), float(s.get("end", 0))) for s in target if not _locked(s)]
+    locked_target = TurnIndex([{"start": float(s.get("start", 0)), "end": float(s.get("end", 0)), "speaker_id": "x"} for s in target if _locked(s)])
+    comes = lambda c: not locked_target.overlaps(float(c["start"]), float(c["end"])) and not matches_removed(c, skip_lines)
+    along, going = 0, [] if copy_text else [c for c in src if clip_key(c) in chosen and comes(c)]
+    while going:
+        a, b = float(going[0]["start"]), float(going.pop(0)["end"])
+        for sa, sb in unlocked:
+            if sb > sa and min(b, sb) - max(a, sa) >= 0.5 * (sb - sa):
+                for c in src:
+                    ca, cb = float(c["start"]), float(c["end"])
+                    if clip_key(c) not in chosen and comes(c) and min(cb, sb) - max(ca, sa) >= 0.5 * (cb - ca):
+                        chosen.add(clip_key(c)); going.append(c); along += 1
     text_mode = bool(chosen)
     if text_mode:
-        locked_target = TurnIndex([{"start": float(s.get("start", 0)), "end": float(s.get("end", 0)), "speaker_id": "x"}
-                                   for s in target if _locked(s)])
         doomed, clips = set(), []
         for clip in sorted(src, key=lambda s: (float(s["start"]), float(s["end"]))):
             if clip_key(clip) not in chosen:
@@ -270,7 +281,7 @@ def import_reviewed(source_segments, source_map, target_segments, target_map, se
               "copy_text": text_mode, "duplicates_flagged": duplicates_flagged, "text_kept_from_new": len(src) - copied - skipped_clips if text_mode else len(src),
               "source_clips_without_new_speech": len(gaps),
               "gap_seconds": sum(float(s["end"]) - float(s["start"]) for s in gaps),
-              "speaker_ids": dict(id_map), "skipped_removed_before": skipped_removed}
+              "speaker_ids": dict(id_map), "skipped_removed_before": skipped_removed, "came_along": along}
     return target, target_map, report
 
 
@@ -286,6 +297,8 @@ def summarise_import(report, target_map=None):
         lines.append(f"Carried over with your corrected text and timestamps: {report['text_copied']} clip(s), "
                      f"replacing {report['text_replaced_segments']} new segment(s).")
         lines.append(f"Reviewed clips that keep the new transcript's text (speaker only): {report['text_kept_from_new']}")
+        if report.get("came_along"):
+            lines.append(f"{report['came_along']} clip(s) more than you chose came over whole: a new segment held their words together with those of a clip you chose.")
         if report.get("duplicates_flagged"):
             lines.append(f"{report['duplicates_flagged']} unreviewed segment(s) overlap text you reviewed. Nothing was removed: open the editor and use Review duplicates\u2026 (or Show \u2192 Possible duplicates) to check them yourself.")
         if report.get("skipped_removed_before"):

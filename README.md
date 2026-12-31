@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.153
+# Local SessionKeeper — v2.154
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,20 +14,13 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.153 (current)
+## v2.154 (current)
 
-- Delete version names its Reviewed lines and roll choices, asks you to type DELETE and saves a copy first. New: Recording → Put back a deleted recording or version…. How to put a whole backup back is in the README.
-- Keep your Reviewed lines also brings the roll choices, added rolls and Said as of those lines. It is asked when you add a session to the queue, so the queue no longer waits at night.
-- The queue no longer changes the campaign or session you have chosen. Stop now also stops sessions that start by themselves, and No leaves the queue on. The program no longer closes by itself after a stop that was held back.
-- The daily backup is looked at every hour, so a program left open for days is backed up too. A mistake in config.json is said at the start and not written over. A start that fails, and a button that fails, say so.
-- An autosaved draft that is older than the saved version (after Identify speakers or an import) says so with both times, and No is the default. Identify speakers and Import reviewed work ask you to look at a draft first.
-- Undo merge (speakers) takes back only the merge: it also undid everything you corrected since. Ctrl+Z after Merge speakers, Remove speaker and Reset brings back who the speakers are too, and Reset names the Reviewed ticks it takes off.
-- Split at cursor keeps your roll choices with the first part of the line; Merge previous says when the second line had some.
-- Unknown speakers and Review duplicates leave a line you changed in the editor meanwhile, and the last copy of a line is never removed. Replace changes the match you see selected. Re-transcribe no longer offers lines you removed.
-- Ctrl+Z in the roll finder gives back the choice before, also for Who, Asked for, Used, Target, Result and AC.
-- Who was in which session keeps an earlier character in its session, and the export to Obsidian uses it. A D&D Beyond link stays when you import a character that is in the list already or merge two names.
-- Obsidian notes are written whole or not at all, so a full disk cannot empty one; quotes in a title no longer break a note's properties; two sessions with the same title get a note each. The backup folder shows the most Reviewed version of each session.
-- A stretch marked Not a fight no longer wins Biggest hit or First Blood, and damage per hit counts only the hits whose damage was said. A learned voice under a wrong name goes when you correct it. Two sessions with the same file name are two in the Campaign summary.
+- A new character "from session N on" now counts in session N and after, also where the transcript still names the old one. Opening Who was in which session and pressing Save put the old one back.
+- Keep as a quote on a line that is a quote already shows its note and keeps the lines you added. It used to cut the quote back to one line and lose the note you typed.
+- Import reviewed work: when one new line holds the words of a line you chose and of the Reviewed line beside it, both come over. The second one's words were lost.
+- Missed speech: a line you have not judged stays on the list when the stretch just beside it gets a line. It used to vanish for good.
+- The kinds of names are one list everywhere. A Place, Creature, Faction or Character added from Correct names now counts in People and places, What happened and Player Assignment, also the ones you added before. Factions count there too.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

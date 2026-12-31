@@ -1518,13 +1518,17 @@ class Database:
                  "created_at": r["created_at"], "said_as": r["said_as"] if "said_as" in r.keys() else ""}
                 for r in self.conn.execute("SELECT * FROM quotes WHERE recording_id=? ORDER BY start_time, created_at", (recording_id,))]
 
-    def add_quote(self, recording_id, run_id, edit_id, start, end, speaker_id, speaker_name, text, note=""):
+    def add_quote(self, recording_id, run_id, edit_id, start, end, speaker_id, speaker_name, text, note=None):
         """Keep a line as a quote; the same line of the same recording is kept once (its words and speaker are
-        brought up to date). -> the quote's id."""
-        old = self.conn.execute("SELECT id FROM quotes WHERE recording_id=? AND edit_id=? AND edit_id<>''",
+        brought up to date; v2.154: a quote you made longer stays as it is). note: None leaves the one there is. -> the quote's id."""
+        old = self.conn.execute("SELECT id, quote_text FROM quotes WHERE recording_id=? AND edit_id=? AND edit_id<>''",
                                 (recording_id, str(edit_id or ""))).fetchone()
         with self.conn:
             if old:
+                if note is not None:
+                    self.conn.execute("UPDATE quotes SET note=? WHERE id=?", (str(note), old["id"]))
+                if len(str(old["quote_text"]).split("\n")) > len(str(text).split("\n")):
+                    return old["id"]
                 self.conn.execute("UPDATE quotes SET quote_text=?, speaker_id=?, speaker_name=?, start_time=?, end_time=?, run_id=? WHERE id=?",
                                   (str(text), str(speaker_id or ""), str(speaker_name or ""), float(start or 0), float(end or 0),
                                    str(run_id or ""), old["id"]))
@@ -1904,7 +1908,10 @@ class Database:
                     self.conn.execute("UPDATE player_characters SET character_name='' WHERE campaign_id=? AND player=? COLLATE NOCASE", (campaign_id, name))
 
     def campaign_dictionary_entries(self, campaign_id):
-        return self.conn.execute("SELECT * FROM campaign_dictionary WHERE campaign_id=? ORDER BY canonical_name COLLATE NOCASE", (campaign_id,)).fetchall()
+        """Campaign names, as dicts; the kinds in the words of name_index.KINDS (what is stored stays as it is)."""
+        from .name_index import kind_of
+        return [{**dict(r), "category": kind_of(r["category"], r["source"])} for r in
+                self.conn.execute("SELECT * FROM campaign_dictionary WHERE campaign_id=? ORDER BY canonical_name COLLATE NOCASE", (campaign_id,))]
 
     def save_campaign_dictionary(self, campaign_id, entries):
         stamp=now_iso()

@@ -366,6 +366,8 @@ class PeopleWindow(QDialog):
             before = self.sessions if at == 0 else [] if at == len(options) - 1 else self.sessions[:at]
             key = p["player"].casefold()
             rows.update({(s["id"], p["player"]): (True, old["character"]) for s in before if self.cells[s["id"], key]["here"] and self.cells[s["id"], key]["character"] == old["character"]})
+            if before:   # v2.154: and from then on the new one, also where the transcript still names the old one
+                rows.update({(s["id"], p["player"]): (True, p["character"]) for s in self.sessions[len(before):] if self.cells[s["id"], key]["here"] and self.cells[s["id"], key]["character"] == old["character"]})
             if before and old["character"].casefold() not in {x.casefold() for x in pp._parts(p["other_characters"])}:
                 p["other_characters"] = ", ".join([*pp._parts(p["other_characters"]), old["character"]])
         self.db.save_people(self.campaign_id, people); self.db.save_session_cast(rows)

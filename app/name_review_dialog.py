@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTable
 from .corrections_dialog import ShiftCheckTable
 from .name_review import find_suggestions, context_snippet, DEFAULT_THRESHOLD
 from .clock import clock as _clock
+from .name_index import KINDS
 from .window_state import EnterStays
 
 COLUMNS = ["Use", "Listen", "Time", "Speaker", "Heard", "Change to", "Why", "Context"]
@@ -370,7 +371,7 @@ class NameReviewDialog(EnterStays, QDialog):
         name, ok = QInputDialog.getText(self, "Add to Campaign names", "Name to add (as it should be spelled):", text=heard)
         if not ok or not name.strip():
             return
-        cats = ["NPC", "Character / campaign name", "Place", "Creature", "Item", "Faction", "Other"]
+        cats = sorted(KINDS, key=lambda k: k != "NPC")   # v2.154: the kinds of Campaign names, the likeliest first
         cat, ok = QInputDialog.getItem(self, "Add to Campaign names", f"Category for {name.strip()}:", cats, 0, False)
         if not ok:
             return

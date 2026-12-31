@@ -1048,6 +1048,14 @@ class RollFinderDialog(QDialog, _RowPlayback):
         rows = self.ctx.speakers() if character and hasattr(self.ctx, "speakers") else []
         return next((sid for sid, _l in rows if str(self.ctx.lookup(sid)[0] or "").casefold() == str(character).casefold()), "")
 
+    def _names_of_speakers(self):
+        """v2.159: {speaker id: the names that player is called by here: the character, its first word, the player}, without the DM."""
+        out, dms = {}, self._dm_sids()
+        for sid, _label in (self.ctx.speakers() if hasattr(self.ctx, "speakers") else ()):
+            if sid not in dms:
+                c = str(self.ctx.lookup(sid)[0] or "").strip(); out[sid] = [n for n in dict.fromkeys((c, c.split(" ")[0], str(self.ctx.who(sid) or "").strip())) if n]
+        return out
+
     def _yours(self, x):
         """v2.121: Who is your own choice: one was kept and it is another than the finder's. A tick keeps the finder's own Who too; read as chosen, it
         changed what counts (damage "you take" ticked as shown became damage dealt)."""
@@ -1187,7 +1195,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     from .context_clues import advantage_of_dm, cover_said
                     cover, cover_line = e.get("cover") or "", None
                     if not cover and not e.get("added_key") and not (ac_mine or e.get("ac_said")):
-                        cover, cover_line = cover_said(self.segments, sid or self._sid_of(character), self._dm_sids(), e["start"], float((r or {}).get("end") or e["end"]) + 15)
+                        cover, cover_line = cover_said(self.segments, sid or self._sid_of(character), self._dm_sids(), e["start"], float((r or {}).get("end") or e["end"]) + 15, names=self._names_of_speakers())
                     under = COVER.get(cover, 0)
                     ac_now = (ac + (5 if shield else 0) + under) if ac else ac   # v2.46: Shield adds 5 to AC (until the start of their next turn)
                     how = [p for p in (f"Mage Armor said at {self.fmt_time(mage['said'])[:8]}" if mage and mage["said"] is not None else "",

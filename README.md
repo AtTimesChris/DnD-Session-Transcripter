@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.158
+# Local SessionKeeper — v2.159
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,12 +14,15 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.158 (current)
+## v2.159 (current)
 
-- **Take all** (phone page): puts every session of a campaign that is not on the phone yet on it, one after the other. It says first how large it will be with the sound, or takes the lines and rolls only. Stop keeps what came in, and a session that does not work is named while the others go on.
-- **Update all** (phone page): takes every copy again that the PC has otherwise by now, or that did not come in whole. A copy with changes of yours that are not on the PC yet is left as it is, and the page says so.
-- **Sort by** name, or by the day played (newest or oldest first), for the sessions on the phone and those on the PC. Each session shows the day it was played. The phone remembers the order and the days, so both are there without the PC too.
-- When the PC has no prepared sound of a session any more, taking its copy again keeps the sound that is on the phone.
+- Roll finder: damage taken back (“sorry, it's four”) takes back only the last number, and never that of somebody else. “He takes four as well” is one more hit, not a correction.
+- Roll finder: cover the DM gives to one player no longer counts for another who is attacked after it, and “no cover any more” ends it.
+- Merge previous: when both lines ask for a roll, your choice stays where it was and the program says so (it could end up on the wrong roll). A Result line, Target line or What for that points to the line that goes now comes along, and Ctrl+Z takes it back.
+- Quotes: a quote with the line before added, kept again together with the line after, keeps all three lines. The question shows the quote as it will be.
+- Obsidian: when two session notes are merged, your words from the old one stand under My notes, before any heading of yours after it, and no heading is there twice.
+- Phone: sound that came in only partly stays when the PC no longer has that session's sound, and the page says that the rest is gone.
+- Split at cursor is compared in the log too, as Split at | was.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

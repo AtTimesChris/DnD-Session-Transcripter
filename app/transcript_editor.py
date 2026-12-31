@@ -2876,6 +2876,7 @@ class TranscriptEditor(EnterStays,QDialog):
         if use_playhead:
             boundary=playhead
         boundary=max(selected['start'],min(boundary,selected['end']))
+        was=self._lines_now()   # v2.159: compared after it, as Split at | does
         right_id=str(uuid.uuid4()); self._split_since_merge(selected['_edit_id'],[right_id])
         # v2.153: the first part stays the same line (as when it is split with |): its choices in the roll finder and its quote hang on that id
         left_seg={**selected,'text':left,'end':boundary,'words':[]}
@@ -2892,7 +2893,8 @@ class TranscriptEditor(EnterStays,QDialog):
         self._rebuild_playback_index()
         self.table.selectRow(row+1); self._cw(row+1,3).setFocus()
         self.history.addItem("Split segment · boundary " + fmt_time(boundary))
-        self._schedule_draft_save()
+        self._schedule_draft_save(); now=self._lines_now()
+        if was is not None and now is not None: came_out.split("Line split at the cursor",was,[(selected['_edit_id'],[("",left),("",right)],[None,None])],now)
 
     # ---- v2.41: split / speaker markup ----
     def _speaker_lookup(self):
@@ -4226,17 +4228,17 @@ class TranscriptEditor(EnterStays,QDialog):
             self._notify("A quote can be up to 12 lines: select fewer."); return
         try: segs=[dict(self._row_segment(r),_edit_id=self._row_edit_id(r)) for r in rows]
         except Exception as e: self._timestamp_problem(e); return
-        from .quotes import combine_lines
+        from .quotes import combine_lines, joined
         q=combine_lines(segs,self._who)
         if q is None:
             self._notify("The selected lines have no words to quote."); return
         old=next((x for x in db.quotes(self.run["recording_id"]) if q["edit_id"] and x["edit_id"]==q["edit_id"]),None)   # v2.154: it was cut back to this line, and the note was lost
-        longer=old is not None and len(old["text"].split("\n"))>len(q["text"].split("\n"))
-        shown=(f"This line is a quote already{', with more lines, which stay' if longer else ''}:\n\n" if old else "")+(old if longer else q)["text"][:400]
+        whole=joined(old,q) if old else q; longer=whole["text"]!=q["text"]; added=bool(old) and longer and whole["text"]!=old["text"]   # v2.159: the lines of both
+        shown=(f"This line is a quote already{', with more lines, which stay' if longer else ''}:\n\n" if old else "")+whole["text"][:400]
         note,ok=QInputDialog.getText(self,"Keep as a quote",f"{shown}\n\nNote: what was going on (optional)",text=old["note"] if old else "")
         if not ok: return
         db.add_quote(self.run["recording_id"],self.run.get("id",""),q["edit_id"],q["start"],q["end"],q["speaker_id"],q["speaker_name"],q["text"],note.strip())
-        self._notify(("It was a quote already: its note is kept"+("" if longer else " and its words are as the line is now") if old else "Kept as a quote" if len(rows)==1 else f"{len(rows)} lines kept as one quote")
+        self._notify(("It was a quote already: its note is kept"+(" and the lines you chose are added to it" if added else "" if longer else " and its words are as the line is now") if old else "Kept as a quote" if len(rows)==1 else f"{len(rows)} lines kept as one quote")
                      +("" if q["reviewed"] else " (a speaker in it is not ticked Reviewed yet: check who said it)")+". ❝ Quotes lists them.")
         self._update_tool_counts()
         win=getattr(self,"_quotes_win",None)
@@ -4811,15 +4813,16 @@ class TranscriptEditor(EnterStays,QDialog):
         self._schedule_draft_save(); self._undo_capture()   # v2.156: the step is taken at once, and its lines are the ones read back here
         self._came_out("Lines merged",was and came_out.merged(was,a['_edit_id'],b['_edit_id'],merged_text,merged_end))
         if not hasattr(self.name_db,"roll_overrides"): return
-        from .choice_steps import choices_after_merge   # v2.155: its choices in the roll finder come along, when it is sure which roll they are of
-        moved=choices_after_merge(self.name_db.roll_overrides(self.run["id"]),b['_edit_id'],a['_edit_id'],b['text'],a['text'],merged_text)
-        if moved is None: self._notify("The second line had choices of yours in the roll finder: look at that roll again, they stay with the line that is gone (Ctrl+Z brings it back).")
-        elif moved:
+        from .choice_steps import choices_after_merge, pointers_after_merge   # v2.155: its choices in the roll finder come along, when it is sure which roll they are of
+        mine=self.name_db.roll_overrides(self.run["id"]); placed=choices_after_merge(mine,b['_edit_id'],a['_edit_id'],b['text'],a['text'],merged_text)
+        moved=[*(placed or ()),*pointers_after_merge(mine,b['_edit_id'],a['_edit_id'])]   # v2.159: a Result line and the like always come along
+        if placed is None: self._notify("The second line had choices of yours in the roll finder: look at that roll again, they stay with the line that is gone (Ctrl+Z brings it back).")
+        if moved:
             self._put_choices(moved)
             now=self.name_db.roll_overrides(self.run["id"])
             came_out.choices("Roll choices of a merged line",{**{(k,f):"" for k,to,f,_w,_n in moved if k!=to},**{(to,f):new for _k,to,f,_w,new in moved}},now)
             self.__dict__.setdefault("_choice_steps",{})[before,hash(tuple(self._undo_key or ()))]=moved
-            self._notify("Merged. What you had set on the roll of the second line came along.")
+            if placed is not None: self._notify("Merged. What you had set on the roll of the second line came along.")
 
     def _put_choices(self,changes,back=False):
         """v2.155: roll choices that go with a line to another one and back: [(key, new key, field, value, new value)]. A choice changed since goes along as it is now."""

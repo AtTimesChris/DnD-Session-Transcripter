@@ -418,12 +418,13 @@ const stretch=p=>p.whole?"Whole session":clockOf(p.a)+" to "+clockOf(p.b);
 function keptItem(p,now){const short=p.sound&&p.have<p.parts.length,n=compact(p.w.ops).length,k=p.w.clash.length,mine=n||k,ear=p.w.listen.length;
  return el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>openKept(p)},el("div",{cls:"top"},el("b",{},p.title),"on this phone"),
   el("div",{cls:"dim"},dayOf(p.run)+`${stretch(p)} · ${p.rows.length} lines · `+(p.rolls?many(p.rolls.rows.filter(r=>r.type==="roll").length,"roll","rolls")+" · ":p.names?"":"without its rolls: ⤓ takes them too · ")+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
-  short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. Tap ⤓ to go on.`):now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. "+(n?"You see what differs when you send your work.":"Tap ⤓ to take it again.")):p.names&&p.matched===undefined&&now?el("div",{cls:"note"},"⤓ takes more along now: tap it once."):null),
+  short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. `+(now&&now.seconds===0?"The PC has the rest no more.":"Tap ⤓ to go on.")):null,
+  short&&!(now&&now.seconds===0)?null:now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. "+(n?"You see what differs when you send your work.":"Tap ⤓ to take it again.")):p.names&&p.matched===undefined&&now?el("div",{cls:"note"},"⤓ takes more along now: tap it once."):null),
   n+ear?el("button",{cls:"side",type:"button","aria-label":"What waits here",on:()=>waiting(p)},"✎ "+(n+ear)):null,n&&now?el("button",{cls:"side main",type:"button","aria-label":"Send my work",on:()=>act(()=>sendWork(p))},"Send"):k&&now?el("button",{cls:"side main",type:"button",on:()=>clashes(p)},"Look"):ear&&now?el("button",{cls:"side main",type:"button",on:()=>laterList(p)},"Listen"):null,
   isOld(p,now)&&!mine?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
   el("button",{cls:"side",type:"button","aria-label":"Take it off this phone",on:()=>act(async()=>{if(!await choose("Take it off this phone?",[["Take it off",1]],p.title+(mine?". "+many(n+k,"change of yours that is","changes of yours that are")+" not on the PC yet will be lost.":". Only the copy here goes; the PC keeps everything.")))return;await kept("work","readwrite",s=>s.delete(p.run));await dropSound(p.run);await kept("packs","readwrite",s=>s.delete(p.run));await sessions()})},"✕"))}
 /* a copy to take again: the PC has it otherwise, or not all of it came in. Yours: changes that are not on the PC yet */
-const isOld=(p,now)=>!!(now&&now.run)&&(p.sound&&p.have<p.parts.length||p.matched===undefined||!!now.stamp&&now.stamp!==p.stamp), isYours=p=>!!(p.w.ops.length||p.w.clash.length);
+const isOld=(p,now)=>!!(now&&now.run)&&(p.sound&&p.have<p.parts.length&&now.seconds!==0||p.matched===undefined||!!now.stamp&&now.stamp!==p.stamp), isYours=p=>!!(p.w.ops.length||p.w.clash.length);
 function keptPart(ps,by){if(!ps.length)return[];const old=by?sorted(ps.filter(p=>isOld(p,by.get(p.run)))):[],can=old.filter(p=>!isYours(p)),yours=old.length-can.length;
  return[el("h2",{},"On this phone"),can.length?el("div",{cls:"row",style:"margin:0 0 8px"},btn("⤓ Update all: "+can.length+" changed",()=>act(()=>updateAll(can,by)))):null,
   yours?el("p",{cls:"dim"},many(yours,"session is","sessions are")+" not in Update all: changes of yours wait there. Send them first."):null,sorted(ps).map(p=>keptItem(p,by&&(by.get(p.run)||{})))]}
@@ -604,13 +605,13 @@ const rollsIn=(r,a,b)=>{if(!r)return null;const inside=new Set(),rows=r.rows.fil
 const MORE=["matched","said_as","codes","dm","chars","clues","leaps","numbers","of_line","log","creatures","dex","next"];   /* v2.148 (phone_along) */
 const packOf=(s,c,d,a,b,whole,sound)=>Object.assign({},...MORE.map(k=>({[k]:d[k]})),{names:d.names,listed:d.listed,forms:d.forms,form:d.form,twins:d.twins,init:d.init,stats:d.stats,rolls:rollsIn(d.rolls,a,b),table:(d.table||[]).filter(r=>r.at>=a&&r.at<b),poss:(d.poss||[]).filter(r=>r.a>=a&&r.a<b),miss:d.miss&&Object.assign({},d.miss,{rows:d.miss.rows.filter(r=>r.a>=a&&r.a<b)}),ranges:(d.ranges||[]).filter(r=>r.a>=a&&r.a<b),run:s.run,title:s.title,campaign:c,stamp:d.stamp,wav:d.wav,taken:Date.now(),a,b,whole,rows:d.rows.filter(r=>r.b>a&&r.a<b),speakers:d.speakers,sound:!!sound,parts:sound?partsOf(a,b):[],have:0,bytes:0});
 async function packAgain(p,s){const d=await askPack(p.run),end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b)),q=packOf(s,p.campaign,d,p.whole?0:p.a,p.whole?end:p.b,p.whole,p.sound&&d.sound);
- if(p.sound&&!d.sound&&p.have>=p.parts.length)Object.assign(q,{sound:true,parts:p.parts,wav:p.wav});return q}   /* the PC has its sound no more: what is here stays */
+ if(p.sound&&!d.sound)Object.assign(q,{sound:true,parts:p.parts,wav:p.wav,rest:"gone"});return q}   /* the PC has its sound no more: what is here stays, also when it is not all (v2.159) */
 const takeAgain=async(p,s)=>download(await packAgain(p,s));
 /* v2.158: several, one after the other. One that does not work is named at the end and the others go on; what came in stays */
 async function takeMany(jobs,done){const all={stop:false},bad=[];let n=0,ok=0,light=null;busy++;try{light=await navigator.wakeLock?.request("screen")}catch{}
  try{for(const j of jobs){if(all.stop)break;const head=`${++n} of ${jobs.length}: ${j.title}`;
    screen("taking",head,{foot:[[btn("Stop",()=>{all.stop=true;$("saying").textContent="Stopping…"})]]});show(el("div",{cls:"card"},el("p",{id:"saying",role:"status"},"Asking the PC for its lines and rolls…"),el("progress",{max:jobs.length,value:n-1,style:"width:100%"})),el("p",{cls:"dim"},"Keep this page open while they come in."));
-   try{const p=await j.pack();if(all.stop)break;await download(p,true,all,head);if(p.have>=p.parts.length)ok++}
+   try{const p=await j.pack();if(all.stop)break;await download(p,true,all,head);if(p.have>=p.parts.length||p.rest)ok++}
    catch(e){if(e.status===401||e.data?.kept)throw e;bad.push(j.title+": "+e.message);if(!e.status||e.status===423||e.data?.full)break}}}
  finally{busy--;light?.release?.()}
  const rest=jobs.length-ok-bad.length;await sessions([...bad,...(rest?[(all.stop?"Stopped. ":"")+many(rest,"session was","sessions were")+" not finished."]:[])].join("\n"));if(ok)toast(many(ok,"session is","sessions are")+done)}
@@ -622,11 +623,11 @@ async function download(p,quiet,all,head){let stop=false,light=null;const bar=el
  const old=await kept("packs","readonly",s=>s.get(p.run)).catch(()=>null);if(old&&old.wav===p.wav&&JSON.stringify(old.parts)===JSON.stringify(p.parts)){p.have=old.have;p.bytes=old.bytes}   /* the same sound is not fetched twice */
  screen("taking",head||p.title,{foot:[[btn("Stop",()=>{stop=true;if(all)all.stop=true;said.textContent="Stopping…"})]]});show(el("div",{cls:"card"},said,bar));busy++;
  try{if(!p.have)await dropSound(p.run);await kept("packs","readwrite",s=>s.put(p));try{await navigator.storage?.persist?.()}catch{}try{light=await navigator.wakeLock?.request("screen")}catch{}
-  while(p.have<p.parts.length&&!stop){const x=p.parts[p.have];bar.value=p.have;said.textContent=`Sound: piece ${p.have+1} of ${p.parts.length}. The PC makes it smaller first.`;
+  while(p.have<p.parts.length&&!stop&&!p.rest){const x=p.parts[p.have];bar.value=p.have;said.textContent=`Sound: piece ${p.have+1} of ${p.parts.length}. The PC makes it smaller first.`;
    const b=await piece(p.run,x,()=>stop);if(!b)break;await kept("sound","readwrite",s=>s.put(b,[p.run,p.have]));p.have++;p.bytes+=b.size;await kept("packs","readwrite",s=>s.put(p))}}
  catch(e){if(e instanceof Stop)throw e;throw new Stop({full:e.name==="QuotaExceededError",error:e.name==="QuotaExceededError"?"This phone has no room for it. Take a part of the session, or no sound.":"It could not be kept on this phone: "+e.message},409)}
  finally{busy--;light?.release?.();if(S.screen==="taking"&&!quiet)setTimeout(()=>act(sessions))}
- if(!quiet)toast(p.have<p.parts.length?"Stopped. The lines are on this phone; ⤓ goes on with the sound.":p.title+" is on this phone.")}
+ if(!quiet)toast(p.have<p.parts.length&&!p.rest?"Stopped. The lines are on this phone; ⤓ goes on with the sound.":p.title+" is on this phone.")}
 async function piece(run,x,stopped){for(let n=0;n<4&&!stopped();n++){if(n)await pause(1500*n);
   try{const r=await fetch(`/small?run=${encodeURIComponent(run)}&a=${x.a}&b=${x.b}`,{credentials:"same-origin",signal:AbortSignal.timeout(120000)});if(r.ok)return await r.blob()}catch{}
   try{if(away(await(await post("door","",8000)).json()))await join();await askPack(run,true)}catch(e){if(e.data&&e.data.kept)throw e}}   /* the program was opened again: it has to find the sound first */

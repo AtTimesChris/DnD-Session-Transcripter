@@ -19,7 +19,7 @@ from .whose import by, whose
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.155"
+RESULTS_SINCE = "2.159"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -2195,11 +2195,15 @@ SAID_AGAIN = 30.0   # seconds
 _TAKE_BACK = re.compile(r"\b(?:that(?:'?s| is| was) (?:a lie|wrong|not right|not true)|i lied|i'?m lying|scratch that|scrap that|my (?:bad|mistake)|i mean|i meant|correction"
                         r"|no,? sorry|sorry,? no|no,? wait|wait,? no|sorry,? (?:it'?s|that'?s|you|he|she|they))\b", re.I)
 TAKE_BACK_WITHIN = 12.0   # seconds
+_ONE_MORE_HIT = re.compile(r"\b(?:as well|also|another|more)\b|\btoo\b(?=\W*$)", re.I)   # "I mean, he takes four as well": one more, not another number
 
 
 def taken_back(rows):
     """v2.155: damage of the DM's that the same person took back within TAKE_BACK_WITHIN seconds with another number. rows: the roll finder's rows (rolls
-    of kind damage, and damage taken). -> {key of the wrong one: key of the one that counts}. A row whose result you set yourself is left alone."""
+    of kind damage, and damage taken). -> {key of the wrong one: key of the one that counts}. v2.159: only the newest number before it is taken back, and never
+    that of somebody else: when the later line says who it is about, it is the newest of that one. Rows whose Who you set are left alone by the caller; a tick
+    changes nothing here (a tick must never change a figure)."""
+    about = lambda x: str(x.get("character") or "").casefold()
     def seen(x):
         r = x.get("taken") if x.get("type") == "taken" else x.get("result") if x.get("type") == "roll" and x.get("kind") == "damage" and x.get("dm_attack") else None
         if not r:
@@ -2212,12 +2216,16 @@ def taken_back(rows):
         if now is None:
             continue
         kind, t, who, n, text = now
-        if _TAKE_BACK.search(text):
+        if _TAKE_BACK.search(text) and not _ONE_MORE_HIT.search(text):
+            sure = kind == "roll" or x.get("manual") or (x.get("taken") or {}).get("target")   # who "you" is, is only a guess
             for y, was in reversed(had):
                 if t - was[1] > TAKE_BACK_WITHIN:
                     break
-                if was[0] == kind and was[2] == who and 0 < t - was[1] and was[3] != n and y["key"] not in out and y.get("outcome") not in ("ignore", "none"):
+                if was[0] != kind or was[2] != who or t <= was[1] or y.get("outcome") in ("ignore", "none") or sure and about(x) and about(y) and about(x) != about(y):
+                    continue
+                if was[3] != n and y["key"] not in out:
                     out[y["key"]] = x["key"]
+                break
         had.append((x, now))
     return out
 

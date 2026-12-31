@@ -214,18 +214,46 @@ _NO_COVER = re.compile(r"\b(?:if|no|not|don'?t|doesn'?t|without|whatever|would|c
 _MINE, _YOURS = re.compile(r"\b(?:i|i'?m|i'?ve|i'?ll|my|me|we|we'?re)\b", re.I), re.compile(r"\b(?:you|you'?re|you'?ve|you'?ll|your)\b", re.I)
 
 
-def cover_said(segments, sid, dm, start, end, before=60.0):
+_ANY_COVER = re.compile(r"\bcover\b", re.I)
+_COVER_GONE = re.compile(r"\b(?:no|not|don'?t|lose|lost|losing|out of|without|isn'?t|aren'?t|left|leave)\b", re.I)
+_PERHAPS = re.compile(r"\b(?:if|would|could|unless|until|whatever|can|can'?t)\b", re.I)
+
+
+def _said_to(sid, part, at, segments, i, dm, names, start):
+    """v2.159: is the DM's "you" in this sentence the player sid? A name called decides ("Mira, you have…", "you have…, Mira"); else, once the attack has
+    begun, it is the one attacked; before it, the one who spoke last (or answers first). When nobody did it is only taken right before the attack."""
+    called = lambda who: any(re.search(rf"\b{re.escape(n)}\b(?=.*\byou\b)|,\s*{re.escape(n)}\W*$", part, re.I) for n in names.get(who) or () if len(n) >= 3)
+    if called(sid):
+        return True
+    if any(called(who) for who in names if who != sid):
+        return False
+    if at >= start:
+        return True
+    player = lambda s: s.get("speaker_id") and s["speaker_id"] not in dm
+    near = next((s for s in reversed(segments[:i]) if player(s) or at - float(s.get("start") or 0) > 15), None)
+    if near is None or not player(near) or at - float(near.get("start") or 0) > 15:
+        near = next((s for s in segments[i + 1:i + 12] if player(s) and float(s.get("start") or 0) - at <= 8), None)
+    return near["speaker_id"] == sid if near is not None else start - at <= 15
+
+
+def cover_said(segments, sid, dm, start, end, before=60.0, names=None):
     """v2.155: the cover the one attacked is said to have around an attack of the DM: by themselves ("I'm like half cover behind the cart") or by the DM
     to them ("you have three-quarters cover"). Only half and three-quarters cover add to the AC; "cover" alone, a question, "if" and "not" say nothing.
-    The last one said counts. -> (name as in manual_roll.COVER, the line) or ("", None)."""
-    out = ("", None)
-    for s in segments:
+    The last one said counts, and "no cover any more" ends it (v2.159). names: {speaker id: [the names a player goes by]}. -> (name as in manual_roll.COVER, the line) or ("", None)."""
+    out, names = ("", None), names or {}
+    for i, s in enumerate(segments):
         t, who, text = float(s.get("start") or 0), s.get("speaker_id", ""), str(s.get("text") or "")
         if not sid or not start - before <= t <= end or who != sid and who not in dm:
             continue
         for part in re.split(r"(?<=[.!?])\s+", text):
-            m = _COVER.search(part)
-            if m and not part.rstrip().endswith("?") and not _NO_COVER.search(part) and (_MINE if who == sid else _YOURS).search(part):
+            if not _ANY_COVER.search(part) or part.rstrip().endswith("?") or not (_MINE if who == sid else _YOURS).search(part):
+                continue
+            m = _COVER.search(part); gone = _COVER_GONE.search(part) and not _PERHAPS.search(part)
+            if not (gone or m and not _NO_COVER.search(part)) or who != sid and not _said_to(sid, part, t, segments, i, dm, names, start):
+                continue
+            if gone:
+                out = ("", None)
+            else:
                 out = ("Half" if m.group("what").lower() == "half" else "Three-quarters", s)
     return out
 

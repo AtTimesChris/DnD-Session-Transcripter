@@ -293,7 +293,11 @@ def move_session_note(move, logger):
         aside, n = old.with_name(f"{old.stem} (merged).md"), 1
         while aside.exists():
             n += 1; aside = old.with_name(f"{old.stem} (merged {n}).md")
-        write_whole(new, text.rstrip() + ("" if re.search(r"(?m)^## My notes\s*$", text) else "\n\n## My notes") + f"\n\n### From “{old.stem}”\n\n{words}\n")
+        # v2.159: under My notes, before a heading of yours that comes after it; the old note's headings one step below "From", so none is there twice
+        words = re.sub(r"(?m)^(#{1,6})(?= )", lambda m: "#" * min(6, len(m.group(1)) + 2), re.sub(r"(?m)^## My notes[ \t]*\n+", "", words))
+        text = text if (at := re.search(r"(?m)^## My notes[ \t]*$", text)) else text.rstrip() + "\n\n## My notes\n"
+        at = at or re.search(r"(?m)^## My notes[ \t]*$", text); after = re.compile(r"(?m)^#{1,2} |^%% sk:begin ").search(text, at.end()); cut = after.start() if after else len(text)
+        write_whole(new, text[:cut].rstrip() + f"\n\n### From “{old.stem}”\n\n{words}\n" + ("\n" + text[cut:] if after else ""))
         old.rename(aside)
     logger.info("Obsidian session note: %s done after the title changed", move["how"])
 

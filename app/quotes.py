@@ -218,6 +218,33 @@ def extend_text(quote_text, speaker_name, line, who, before=True):
     return f"{extra}\n{body}" if before else f"{body}\n{extra}"
 
 
+def joined(old, new):
+    """v2.159: a quote there is and the lines now kept on its first line, as one quote: no line of either is lost, and the words of a line in both are as
+    they are now. old, new: {"text", "start", "end", "speaker_id", "speaker_name"}. -> such a dict: new itself when it has every line of old."""
+    import difflib
+    said = lambda p: " ".join(_words(p.partition(": ")[2]))
+    had, now = (str(q.get("text") or "").split("\n") for q in (old, new))
+    if len(had) < 2:
+        return new
+    if len(now) < 2:
+        return old
+    out, at, both = [], 0, 0
+    for p in had:
+        j = next((j for j in range(at, len(now)) if said(now[j]) == said(p) or difflib.SequenceMatcher(None, said(now[j]), said(p)).ratio() >= 0.8), None)
+        if j is None:
+            out.append(p)
+        else:
+            out += now[at:j + 1]; at = j + 1; both += 1
+    out += now[at:]
+    if both == len(had):
+        return new
+    if both == len(now):
+        return old
+    names = list(dict.fromkeys(p.partition(": ")[0] for p in out))
+    return {**new, "text": "\n".join(out), "start": min(float(q.get("start") or 0) for q in (old, new)), "end": max(float(q.get("end") or 0) for q in (old, new)),
+            "speaker_name": ", ".join(names), "speaker_id": new.get("speaker_id") or "" if len(names) == 1 else ""}
+
+
 def lines_in(q, lines):
     """v2.157: {the ids of the transcript lines whose words a quote of several lines holds}: they come back as suggestions when the quote goes."""
     clean = lambda t: " ".join(str(t or "").split()); said = {clean(p.partition(": ")[2]) for p in str(q.get("text") or "").split("\n")} - {""}

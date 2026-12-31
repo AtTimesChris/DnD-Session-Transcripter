@@ -1527,15 +1527,19 @@ class Database:
 
     def add_quote(self, recording_id, run_id, edit_id, start, end, speaker_id, speaker_name, text, note=None):
         """Keep a line as a quote; the same line of the same recording is kept once (its words and speaker are
-        brought up to date; v2.154: a quote you made longer stays as it is). note: None leaves the one there is. -> the quote's id."""
-        old = self.conn.execute("SELECT id, quote_text FROM quotes WHERE recording_id=? AND edit_id=? AND edit_id<>''",
+        brought up to date; v2.154: a quote you made longer stays as it is; v2.159: kept with other lines it gets those too, quotes.joined). note: None leaves the one there is. -> the quote's id."""
+        old = self.conn.execute("SELECT * FROM quotes WHERE recording_id=? AND edit_id=? AND edit_id<>''",
                                 (recording_id, str(edit_id or ""))).fetchone()
         with self.conn:
             if old:
                 if note is not None:
                     self.conn.execute("UPDATE quotes SET note=? WHERE id=?", (str(note), old["id"]))
-                if len(str(old["quote_text"]).split("\n")) > len(str(text).split("\n")):
+                from .quotes import joined
+                had = {"text": old["quote_text"], "start": old["start_time"], "end": old["end_time"], "speaker_id": old["speaker_id"], "speaker_name": old["speaker_name"]}
+                q = joined(had, {"text": str(text), "start": start, "end": end, "speaker_id": speaker_id, "speaker_name": speaker_name})
+                if q["text"] == had["text"] and q["text"] != str(text):
                     return old["id"]
+                text, start, end, speaker_id, speaker_name = (q[k] for k in ("text", "start", "end", "speaker_id", "speaker_name"))
                 self.conn.execute("UPDATE quotes SET quote_text=?, speaker_id=?, speaker_name=?, start_time=?, end_time=?, run_id=? WHERE id=?",
                                   (str(text), str(speaker_id or ""), str(speaker_name or ""), float(start or 0), float(end or 0),
                                    str(run_id or ""), old["id"]))

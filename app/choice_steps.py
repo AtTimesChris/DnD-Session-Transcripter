@@ -6,19 +6,25 @@ A step is the difference between your choices before and after: {(row key, field
 the earlier value (which may be an earlier choice of yours, not only the finder's own guess), and only where the choice
 is still what the step made it, so a later change is never lost."""
 
+import json
+
 from .whose import whose
+
+LINE_FIELDS = ("result_line", "target_line", "intent", "leap_line")   # their value is the id of a line
 
 
 def choices_after_merge(overrides, gone, kept, gone_text, kept_text, joined):
     """v2.155: Merge previous: the choices of the line that goes, for the line it is joined to. overrides: {(row key, field): value}; gone, kept: the
     line ids. -> [(key, its new key, field, value, its new value)], or None when it cannot be told which roll is which: the line kept has a number or choices
-    of its own, or the numbers read otherwise in the joined words."""
-    from .roll_finder import read_results
+    of its own, the numbers read otherwise in the joined words, or (v2.159) it is a choice on an ask without a number and the line kept asks for a roll too."""
+    from .roll_finder import detect_check, read_results
     said = lambda text: [(r.get("kind"), r.get("die"), r.get("bonus"), r.get("total"), r.get("nat")) for r in read_results(text or "")]
     old, new = f"line:{gone}|", f"line:{kept}|"
     if not any(old in k or old in str(v) for (k, _f), v in overrides.items()):
         return []
     if any(new in k for k, _f in overrides) or said(kept_text) or said(joined) != said(gone_text):
+        return None
+    if any(f"{old}ask" in k for k, _f in overrides) and (detect_check(kept_text or "") or detect_check(joined or "") != detect_check(gone_text or "")):
         return None
     out = []
     for (key, field), value in overrides.items():
@@ -26,6 +32,26 @@ def choices_after_merge(overrides, gone, kept, gone_text, kept_text, joined):
             out.append((key, key.replace(old, new), field, value, str(value).replace(old, new)))
         elif old in str(value) and field != "added":
             out.append((key, key, field, value, str(value).replace(old, new)))
+    return out
+
+
+def pointers_after_merge(overrides, gone, kept):
+    """v2.159: Merge previous: the choices that name the line that goes (Result line, Target line, What for, the line that set off another attack, the lines
+    of a roll you added): the words are in the line it is joined to now. Always sure. -> as choices_after_merge."""
+    out = []
+    for (key, field), value in overrides.items():
+        new = value
+        if field in LINE_FIELDS and value == gone:
+            new = kept
+        elif field == "added" and gone in str(value):
+            try:
+                a = json.loads(value)
+                a.update({"edit_id": kept} if a.get("edit_id") == gone else {}, **({"lines": {k: kept if v == gone else v for k, v in a["lines"].items()}} if a.get("lines") else {}))
+                new = json.dumps(a) if a != json.loads(value) else value
+            except (ValueError, AttributeError, TypeError):
+                continue
+        if new != value:
+            out.append((key, key, field, value, new))
     return out
 
 

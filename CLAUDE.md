@@ -21,7 +21,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m pytest -q tests -k book_le
 .venv/Scripts/python.exe -m app.transcript_eval [--people] [--common N] [--save NAME]   # word error rate against the Reviewed text (read only)
 ```
 
-Whole suite in about 1.5 minutes, on a copy, also while you edit: `bash tools/fast_tests.sh` (`bash tools/fast_tests.sh -k word` for a part). Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; steps in `autotest_project.py`; never two at once; never edit it or `app/` during a run; a step presses what the user presses with `hands.py` (`ctx.press`, `menu`, `context`, `cell`, `line`, `choose`, `fill`; boxes are answered from `ctx.next`), names in `breaks=` what is broken to prove it can fail, else its pass is refused, and in `also=` other tests it answers; `--todo` lists the tests without a step) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder
+Whole suite in about 1.5 minutes, on a copy, also while you edit: `bash tools/fast_tests.sh` (`bash tools/fast_tests.sh -k word` for a part). Qt must be offscreen (GUI tests build real widgets). Two more testers, both outside git: `AutoTester\` (`OFFSCREEN_TEST.bat`, and `ONSCREEN_TEST.bat`, which takes over mouse and keyboard: ask first; it takes the display nobody watches something on, `--more` when another run follows, so its frame turns green only after the last; steps in `autotest_project.py`; never two at once; never edit it or `app/` during a run; a step presses what the user presses with `hands.py` (`ctx.press`, `menu`, `context`, `cell`, `line`, `choose`, `fill`; boxes are answered from `ctx.next`), names in `breaks=` what is broken to prove it can fail, else its pass is refused, and in `also=` other tests it answers; `--todo` lists the tests without a step) and `GUIDED_TEST.bat` (one open test at a time for the user). If pytest is missing from the venv, install it to a scratch folder
 on `PYTHONPATH`; do not change the venv. No linter or build step. New tests go in `tests/test_vNNN_*.py`.
 Patch scripts written through a Bash heredoc lose backslashes (`\\` becomes `\`, a backslash at a line end joins lines):
 use the Edit tool for lines with backslashes, and re-check with grep. Score detection changes with `app.roll_eval`
@@ -90,13 +90,17 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Whisper settings (prompt = campaign names only, hotwords off, punctuation hint, faster-whisper 1.2.1) and book-name
   levels: docs/DESIGN_NOTES "Whisper settings in force". Re-test before changing them.
 - One home each (v2.148.4): `clock` (how a time is written), `speaker_model` (loads pyannote), `transcript_runs` (the table `transcripts` is only read, for recordings without a version).
+- Nothing deleted for good (v2.153): a session or version is written as a copy first (`export_run`), `Database.put_back` brings it back; an older draft never goes over newer work (`_draft_is_older`, `_put_draft_aside`).
+- Files are written with `file_names.write_whole` (whole or not at all); `apart` keeps two names from becoming one file.
+- Undo in the editor (v2.153): a change that touches who a speaker is keeps `_speakers_before` / `_speakers_after` beside its step; new speaker ids come from `_free_speaker_id`. In the roll finder everything one press does goes in `with self._one_step(label)`.
+- The queue gets the recording and the answer passed in; it never selects a row. A new version takes the choices along that belong to Reviewed lines (`reviewed_carry.carried_choices`).
 - UI: short notes via `notices.notify` / `self._notify` (yellow bar, not pop-ups); colours from `theme.tone`; working
   windows end `__init__` with `window_state.finish(self)` (size and place, a window of its own, note bar).
   A literal `&` on a button, check box or group title is written `&&`.
 
 ## Documents and releases
 
-- Tidying and testing: `docs/TIDY_RULES.md` (when code counts as unused, what is kept for later, what is written twice); `tools/find_unused.py [--twice]` lists what to check. Prompts for a new chat: `docs/PROMPT_TIDY.md`, `docs/PROMPT_TIDY_OVERNIGHT.md`.
+- Tidying and testing: `docs/TIDY_RULES.md` (when code counts as unused, what is kept for later, what is written twice); `tools/tidy_check.py` writes what is new to look at in `docs/TIDY_FOUND.md` (run it first, `--seen` after; it runs `find_unused.py` too). Prompts for a new chat: `docs/PROMPT_TIDY.md`, `docs/PROMPT_TIDY_OVERNIGHT.md`.
 - Session status, work in progress and what is next: `docs/SESSION_HANDOFF.md`. Design decisions with evidence:
   `docs/DESIGN_NOTES.md`. To do and done: `docs/Implementations.md`. The user's screen tests: `docs/TESTING_CHECKLIST.md` (open items
   at the top, passed versions under "Done"). What changed per version: `CHANGELOG.md` (project root, beside README and CLAUDE.md) (a "Versions at a glance" list,

@@ -50,7 +50,7 @@ def test_cover_is_for_the_one_it_was_said_to():
 
 
 def test_cover_that_is_gone_counts_no_more():
-    has = (40, "P1", "I'm in half cover behind the cart.")
+    has = (40, "P1", "The well gives me half cover.")
     assert cover(has) == "Half" and cover(has, (50, "P1", "I'm out of cover now.")) == "" and cover(has, (50, "DM", "Mira, you have no cover any more.")) == ""
     assert cover(has, (50, "DM", "Tov, you have no cover any more.")) == "Half" and cover(has, (50, "DM", "Mira, do you have no cover?")) == "Half"
 
@@ -58,7 +58,7 @@ def test_cover_that_is_gone_counts_no_more():
 def test_the_roll_finder_knows_who_the_cover_was_for(app):   # noqa: F811
     from tests.test_v2155_phone_and_rolls import finder
     for name, there in (("Mira", True), ("Tov", False)):
-        d = finder([("DM", f"{name}, you have half cover."), ("DM", "They are going for Mira."), ("DM", "That's a 16."), ("DM", "And he doesn't hit you.")])
+        d = finder([("DM", f"{name}, you have half cover."), ("DM", "They are going for Mira."), ("DM", "That's a 16."), ("DM", "That one misses you.")])
         row, = (x for x in d.all_rows if x["type"] == "roll" and x["dm_attack"]); d.close(); assert ("cover" in str(row["odd"])) == there, name
 
 
@@ -131,7 +131,7 @@ def test_merged_words_stand_under_my_notes(tmp_path):
     for p in (old, new): session_note.write_session_note(p, p.stem, "Camp", "2026-01-02", {"rolls": "one"})
     old.write_text(old.read_text(encoding="utf-8").replace("## Recap\n", "## Recap\n\nWe crossed.\n") + "I liked the ferry.\n\n## Loot\n\nA rope.\n", encoding="utf-8")
     new.write_text(new.read_text(encoding="utf-8") + "First words.\n\n## Plans\n\nGo north.\n", encoding="utf-8"); whole = new.read_text(encoding="utf-8")
-    obsidian.move_session_note({"old": old, "new": new, "how": "merge"}, logging.getLogger("t")); text = new.read_text(encoding="utf-8")
+    obsidian.move_session_note({"old": old, "new": new, "how": "merge"}); text = new.read_text(encoding="utf-8")
     at = [text.index(w) for w in ("## My notes", "First words.", "We crossed.", "I liked the ferry.", "A rope.", "## Plans", "Go north.")]; assert at == sorted(at)
     heads = [l for l in text.splitlines() if l.startswith("## ")]; assert heads == [l for l in whole.splitlines() if l.startswith("## ")]   # no second My notes, Recap or Loot
     assert all(l in text for l in whole.splitlines()) and (folder / "Night One (merged).md").exists()

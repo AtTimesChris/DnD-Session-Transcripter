@@ -8,6 +8,7 @@ import urllib.error
 import time
 import difflib
 from functools import lru_cache
+from html.parser import HTMLParser
 
 
 def read_reference(path):
@@ -68,50 +69,22 @@ def _space_metadata_request():
     _LAST_METADATA_REQUEST = time.monotonic()
 
 
-class _DDBPageParser:
-    """Small standard-library HTML metadata/link parser; no third-party scraper."""
-    from html.parser import HTMLParser as _HTMLParser
+class _DDBPageParser(HTMLParser):
+    """The meta lines of a D&D Beyond page (its description), with the standard library only."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta = {}
 
-    class Parser(_HTMLParser):
-        def __init__(self):
-            super().__init__(convert_charrefs=True)
-            self.meta = {}
-            self.anchors = []
-            self._anchor_href = None
-            self._anchor_text = []
-            self._in_h1 = False
-            self.h1 = []
-
-        def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "meta":
             attrs = dict(attrs)
-            if tag.lower() == "meta":
-                key = (attrs.get("property") or attrs.get("name") or "").casefold()
-                value = attrs.get("content", "")
-                if key and value:
-                    self.meta[key] = value
-            elif tag.lower() == "a":
-                self._anchor_href = attrs.get("href")
-                self._anchor_text = []
-            elif tag.lower() == "h1":
-                self._in_h1 = True
-
-        def handle_endtag(self, tag):
-            if tag.lower() == "a" and self._anchor_href:
-                self.anchors.append((self._anchor_href, " ".join("".join(self._anchor_text).split())))
-                self._anchor_href = None
-                self._anchor_text = []
-            elif tag.lower() == "h1":
-                self._in_h1 = False
-
-        def handle_data(self, data):
-            if self._anchor_href:
-                self._anchor_text.append(data)
-            if self._in_h1:
-                self.h1.append(data)
+            key, value = (attrs.get("property") or attrs.get("name") or "").casefold(), attrs.get("content", "")
+            if key and value:
+                self.meta[key] = value
 
 
 def _parse_ddb_html(html):
-    parser = _DDBPageParser.Parser()
+    parser = _DDBPageParser()
     parser.feed(html)
     return parser
 

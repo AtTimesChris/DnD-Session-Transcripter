@@ -1,8 +1,10 @@
 from pathlib import Path
 import hashlib
 import re
+from collections import Counter
 from datetime import datetime
 from . import came_out
+from .activity_log import result
 from .clock import long_clock as _clock
 from .file_names import clean, write_whole, yaml_quote
 from .people import dm_ids
@@ -277,17 +279,19 @@ def moved_session_notes(campaign, notes, vault_path, root_folder, known, refused
     return out
 
 
-def move_session_note(move, logger):
+def move_session_note(move):
     """Carries out one of moved_session_notes after you said yes. rename: the note (and its transcript note) takes the new name. merge: your own words of
     the old note go under My notes of the new one; the old note stays, named "(merged)". Nothing is deleted."""
     old, new = move["old"], move["new"]
     if move["how"] == "rename":
         if new.exists():
             raise OSError(f"{new.name} is there already")
-        old.rename(new)
+        had = _read(old); old.rename(new)
         was, now = (new.parent.parent / "Transcripts" / f"{p.stem} - transcript.md" for p in (old, new))
-        if was.is_file() and not now.exists():
+        along = was.is_file() and not now.exists()
+        if along:
             was.rename(now)
+        came_out.say("Session note renamed", note=(1, new.is_file() and not old.exists()), words=(had, _read(new)), transcript_note=(along, along and now.is_file()))   # v2.160
     else:
         words = own_words(old.read_text(encoding="utf-8", errors="replace")); text = new.read_text(encoding="utf-8")
         aside, n = old.with_name(f"{old.stem} (merged).md"), 1
@@ -298,8 +302,9 @@ def move_session_note(move, logger):
         text = text if (at := re.search(r"(?m)^## My notes[ \t]*$", text)) else text.rstrip() + "\n\n## My notes\n"
         at = at or re.search(r"(?m)^## My notes[ \t]*$", text); after = re.compile(r"(?m)^#{1,2} |^%% sk:begin ").search(text, at.end()); cut = after.start() if after else len(text)
         write_whole(new, text[:cut].rstrip() + f"\n\n### From “{old.stem}”\n\n{words}\n" + ("\n" + text[cut:] if after else ""))
-        old.rename(aside)
-    logger.info("Obsidian session note: %s done after the title changed", move["how"])
+        had = _read(old); old.rename(aside); there = [l for l in (_read(new) or "").splitlines() if l.strip()]; put = [l for l in (text + "\n" + words).splitlines() if l.strip()]
+        came_out.say("Session notes merged", lines=(len(put) + 1, len(there)), all_there=(len(put), sum(min(n, there.count(l)) for l, n in Counter(put).items())), old_note=(had, _read(aside)))
+    result(f"Obsidian session note: {move['how']} done after the title changed")
 
 
 def transcript_note_names(recording_name, title=""):

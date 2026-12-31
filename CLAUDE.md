@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.159)
+# CLAUDE.md (current: v2.160)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -75,6 +75,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
 - Roll finder: rows are of three types (`roll`, `taken`, `line`); only `roll` / `taken` reach the roll log and stats.
   Choices live in `roll_overrides` by line key; detection changes are re-scored with `roll_eval.py` before keeping.
   Details: docs/DESIGN_NOTES "Roll finder: how it is built".
+- The editor's table is `lines_table.LinesTable` (v2.160): a box in a cell that gets the focus never changes which lines are chosen while Ctrl is held; the program moving to a line (`setCurrentCell`) selects it.
 - `small_window.SmallWindow(window, change)` tells a window when it is small (under 1150 x 760); a new row of buttons in the editor or roll finder must be folded or
   shortened there too. First sizes of windows go through `window_state.fit_screen`.
 - A tick must never change a figure: a kept Who that equals the finder's (`who_auto`) is not a choice (`_yours`), and a plain tick does not rebuild (`_show_ticks`); call `_catch_up` when a choice needs it (the rows are worked out again by themselves, v2.148.5). `_fill` keeps a row's boxes while `_boxes_show` is the same.

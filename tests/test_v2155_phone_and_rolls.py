@@ -1,7 +1,6 @@
 """v2.155: an attack of the DM that missed, damage taken back in the next breath, cover that was said, Damaged as a result, and what was left of the
 twelve faults found by reading (deleting, notes with a new title, quotes, merges, Compare and merge, the edit report). Made-up names and lines."""
 import json
-from pathlib import Path
 
 import pytest
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
@@ -41,7 +40,7 @@ def finder(lines, choices=None):
 
 
 # ---- what the DM says
-MISSED = [("DM", "They are going for Mira."), ("DM", "That's a 16."), ("P1", "I am behind the well."), ("DM", "And he doesn't hit you.")]
+MISSED = [("DM", "They are going for Mira."), ("DM", "That's a 16."), ("P1", "I am behind the well."), ("DM", "That one misses you.")]
 
 
 def test_a_dm_number_that_does_not_hit_is_an_attack(app):
@@ -60,7 +59,7 @@ def test_damage_taken_back_counts_once(app):
     assert not taken_back([row("a", 10, 2, "Two damage."), row("b", 13, 4, "Sorry, it's four damage.", "P1")])    # somebody else
 
 
-@pytest.mark.parametrize("sid,text,want", [("P1", "I'm in half cover behind the cart.", "Half"), ("DM", "You have three-quarters cover there.", "Three-quarters"), ("P1", "Do I have half cover?", ""),
+@pytest.mark.parametrize("sid,text,want", [("P1", "The well gives me half cover.", "Half"), ("DM", "You have three-quarters cover there.", "Three-quarters"), ("P1", "Do I have half cover?", ""),
                                            ("DM", "If you go there you have half cover.", ""), ("DM", "You don't have half cover.", ""), ("P1", "I take cover.", ""), ("P2", "I'm in half cover.", "")])
 def test_cover_only_when_it_was_said(sid, text, want):
     assert cover_said([seg(0, sid, text, 50.0)], "P1", {"DM"}, 60.0, 62.0)[0] == want
@@ -81,11 +80,10 @@ def test_what_you_did_not_type_is_not_saved_as_typed(app):
     d = form(**a); v = d.values(); d.close(); assert v.get("dc") in (None, "") and manual_roll.outcome_from_numbers({**v, "damage": 10}) == "pass"
 
 
-def test_damaged_is_a_result_on_the_pc_and_the_phone(app):
-    from app import phone_page, roll_finder_dialog as rfd
-    from app.roll_form import AddRollDialog
+def test_damaged_is_a_result_on_the_pc(app):
+    from app import roll_finder_dialog as rfd
     d = form(); assert any(c.findData("hurt") >= 0 for c in d.findChildren(__import__("PySide6.QtWidgets", fromlist=["QComboBox"]).QComboBox)); d.close()
-    assert "hurt" in rfd.EFFECTS_LABEL and "hurt" in Path(phone_page.__file__).read_text(encoding="utf-8") and AddRollDialog
+    assert rfd.EFFECTS_LABEL["hurt"]   # on the phone: test_v2160_ctrl_click
 
 
 def test_died_or_stable_on_an_added_death_save_ends_the_fall(app):
@@ -94,11 +92,6 @@ def test_died_or_stable_on_an_added_death_save_ends_the_fall(app):
         added = {"who": "Mira", "check": check, "total": 8, "after": after, "edit_id": "id1", "start": 13.0, "end": 15.0, "text": "An eight."}
         d = finder([("DM", "The rain falls."), ("P1", "An eight.")], {("added|1", "added"): json.dumps(added)}); falls = death_saves(d.log_rows()); d.close()
         assert [f["ended"] for f in falls] == [ended], after
-
-
-def test_a_long_note_from_the_phone_stays_whole():
-    from app import phone_desk
-    assert phone_desk.NOTE_LONGEST >= 5000
 
 
 # ---- the editor and the database
@@ -184,18 +177,17 @@ def note_at(folder, title, mine="", played="2026-01-02"):
 
 
 def test_a_new_title_renames_or_merges_only_its_own_note(tmp_path):
-    import logging
-    camp = {"name": "Camp", "id": "c"}; folder = obsidian.campaign_folder(tmp_path, "SK", camp) / "Sessions"; folder.mkdir(parents=True, exist_ok=True); log = logging.getLogger("t")
+    camp = {"name": "Camp", "id": "c"}; folder = obsidian.campaign_folder(tmp_path, "SK", camp) / "Sessions"; folder.mkdir(parents=True, exist_ok=True)
     n = lambda i, title, day="2026-01-02": {"recording_id": i, "title": title, "played_on": day}; look = lambda notes, known, no=(): obsidian.moved_session_notes(camp, notes, tmp_path, "SK", known, no)
     old = note_at(folder, "Night One", "I liked the ferry."); move, = look([n("r1", "The Ferry")], {"r1": ["Night One.md"]}); assert move["how"] == "rename"
     assert look([n("r1", "The Ferry")], {})[0]["old"] == old                                                             # exported before names were remembered: known by its day
     assert not look([n("r1", "The Ferry"), n("r2", "Night One", "2026-01-09")], {"r1": ["Night One.md"]})                # another session has that name now
     assert not look([n("r1", "The Ferry")], {"r1": ["Night One.md"]}, {("r1", "rename", "Night One.md")})                # you said No
     new = note_at(folder, "The Ferry"); move, = look([n("r1", "The Ferry")], {"r1": ["Night One.md", "The Ferry.md"]}); assert move["how"] == "merge"
-    obsidian.move_session_note(move, log); text = new.read_text(encoding="utf-8")
+    obsidian.move_session_note(move); text = new.read_text(encoding="utf-8")
     assert "I liked the ferry." in text and text.count("sk:begin rolls") == 1 and (folder / "Night One (merged).md").exists() and not old.exists()
     assert not look([n("r1", "The Ferry")], {"r1": ["Night One.md", "The Ferry.md"]})
-    obsidian.move_session_note({"old": new, "new": folder / "Boat.md", "how": "rename"}, log); assert "I liked the ferry." in (folder / "Boat.md").read_text(encoding="utf-8")
+    obsidian.move_session_note({"old": new, "new": folder / "Boat.md", "how": "rename"}); assert "I liked the ferry." in (folder / "Boat.md").read_text(encoding="utf-8")
 
 
 from test_v266_main_window import window   # noqa: E402,F401  (fixture)

@@ -237,7 +237,7 @@ def _said_to(sid, part, at, segments, i, dm, names, start):
 
 
 def cover_said(segments, sid, dm, start, end, before=60.0, names=None):
-    """v2.155: the cover the one attacked is said to have around an attack of the DM: by themselves ("I'm like half cover behind the cart") or by the DM
+    """v2.155: the cover the one attacked is said to have around an attack of the DM: by themselves ("The well gives me half cover") or by the DM
     to them ("you have three-quarters cover"). Only half and three-quarters cover add to the AC; "cover" alone, a question, "if" and "not" say nothing.
     The last one said counts, and "no cover any more" ends it (v2.159). names: {speaker id: [the names a player goes by]}. -> (name as in manual_roll.COVER, the line) or ("", None)."""
     out, names = ("", None), names or {}

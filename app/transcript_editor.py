@@ -904,7 +904,8 @@ class TranscriptEditor(EnterStays,QDialog):
         root.addLayout(review_row)
         self._coverage_timer=QTimer(self); self._coverage_timer.setSingleShot(True); self._coverage_timer.setInterval(900)
         self._coverage_timer.timeout.connect(self._update_coverage)
-        self.table=QTableWidget(0,7); self.table.setHorizontalHeaderLabels(["Start","End","Speaker","Transcript text","Reviewed","Sample","Said as"])
+        from .lines_table import LinesTable
+        self.table=LinesTable(0,7); self.table.setHorizontalHeaderLabels(["Start","End","Speaker","Transcript text","Reviewed","Sample","Said as"])
         # v2.77 (N23): what the line is, guessed (grey) or set by you (click to change)
         self.table.horizontalHeaderItem(6).setToolTip("🎭 in character · 🗨 an NPC speaking (the DM in a role) · 🎲 about the game. "
                                                       "Grey = a guess from the words; click to set it (click again to move on; "

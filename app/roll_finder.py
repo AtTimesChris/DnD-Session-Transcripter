@@ -1479,7 +1479,7 @@ def _taken_after(ordered, i, t, dm, within=25.0):
     return False
 
 
-# v2.155: "And he doesn't hit you.", "It misses you.": the DM's number just before it was an attack that missed
+# v2.155: "That one misses you.", "It won't hit him.": the DM's number just before it was an attack that missed
 _MISSED_YOU = re.compile(r"\b(?:doesn'?t|does not|didn'?t|did not|won'?t|not going to|not gonna)\s+(?:quite |even )?hit (?:you|him|her)\b|\b(?:miss(?:es|ed)?|missing) (?:you|him|her)\b", re.I)
 
 
@@ -2191,7 +2191,7 @@ _ONE_MORE = re.compile(r"\b(?:another|second|other|also|too|as well|each|more)\b
 SAID_AGAIN = 30.0   # seconds
 
 
-# v2.155: a number taken back in the next line ("You took two damage." ... "No, that's a lie. He took four damage."): the last one is meant
+# v2.155: a number taken back in the next line ("Two damage." ... "No wait, that's wrong. It was four."): the last one is meant
 _TAKE_BACK = re.compile(r"\b(?:that(?:'?s| is| was) (?:a lie|wrong|not right|not true)|i lied|i'?m lying|scratch that|scrap that|my (?:bad|mistake)|i mean|i meant|correction"
                         r"|no,? sorry|sorry,? no|no,? wait|wait,? no|sorry,? (?:it'?s|that'?s|you|he|she|they))\b", re.I)
 TAKE_BACK_WITHIN = 12.0   # seconds

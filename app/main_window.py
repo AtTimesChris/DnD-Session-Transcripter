@@ -3861,7 +3861,7 @@ class MainWindow(QMainWindow):
                     key = f"session_note_no|{m['id']}"; self.db.meta_set(key, json.dumps(kept(key) + [[how, m["old"].name]]))
             elif mine:
                 for m in mine:
-                    move_session_note(m, self.logger)
+                    move_session_note(m)
                 said += f"\n\n{len(mine)} session note(s) " + ("renamed to the new title." if how == "rename" else "merged; the old ones are kept as “(merged)”.")
         return said
 

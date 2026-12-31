@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.159
+# Local SessionKeeper — v2.160
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,15 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.159 (current)
+## v2.160 (current)
 
-- Roll finder: damage taken back (“sorry, it's four”) takes back only the last number, and never that of somebody else. “He takes four as well” is one more hit, not a correction.
-- Roll finder: cover the DM gives to one player no longer counts for another who is attacked after it, and “no cover any more” ends it.
-- Merge previous: when both lines ask for a roll, your choice stays where it was and the program says so (it could end up on the wrong roll). A Result line, Target line or What for that points to the line that goes now comes along, and Ctrl+Z takes it back.
-- Quotes: a quote with the line before added, kept again together with the line after, keeps all three lines. The question shows the quote as it will be.
-- Obsidian: when two session notes are merged, your words from the old one stand under My notes, before any heading of yours after it, and no heading is there twice.
-- Phone: sound that came in only partly stays when the PC no longer has that session's sound, and the page says that the rest is gone.
-- Split at cursor is compared in the log too, as Split at | was.
+- Editor: Ctrl-click on the number of a second or third line keeps it chosen. It dropped out again by itself, so a quote or a command for several lines got only one.
+- Editor: after a shortcut with Ctrl that goes to another line (Ctrl+J, Ctrl+Enter), that line is the selected one. The line before it could stay selected, or none.
+- Obsidian: after a session note is renamed or merged, the program reads back what is there and writes both numbers in its log.
+- Inside: tests of the phone's Damaged and long notes that try them for real, and code that nothing used any more is gone.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

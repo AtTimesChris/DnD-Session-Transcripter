@@ -1324,7 +1324,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 fold[under] = k; uncounted.add(under)
             elif (xr is not None and yr is not None and xr["event"].get("added_key") and not yr["event"].get("added_key") and under not in fold):
                 fold.pop(k); fold[under] = k   # v2.123: which of them counts stays as it is, but yours stays in the folder of its roll ("4d8", then your 17)
-        for k, right in taken_back(out).items():   # v2.155: "That's a lie, he took four": the first number does not count
+        for k, right in taken_back(out).items():   # v2.155: "No wait, it was four": the first number does not count
             if not self._yours(by_key[k]):
                 fold[k] = right; uncounted.add(k); by_key[k]["odd"] = "\n".join(p for p in (by_key[k].get("odd"), "Taken back in the line after it: the later number counts") if p)
         for x in out:

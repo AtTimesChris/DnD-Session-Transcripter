@@ -100,7 +100,7 @@ def test_add_roll_window_new_boxes(app):
     d.kind.setCurrentText("Concentration save"); d._show_fields()
     d.number.setText("12"); d.save_damage.setText("30")
     v = d.values()
-    assert v["dc"] == 15 and v["damage"] == 30 and not d.save_box.isHidden()
+    assert "dc" not in v and "15 from the damage" in (d._update_preview() or d.dc.placeholderText()) and v["damage"] == 30 and not d.save_box.isHidden()
     d.kind.setCurrentText("Initiative"); d._show_fields()
     assert "order" not in d.values() and d.init_box.isHidden()   # v2.128: a table of its own (test_v2128_initiative)
     d._update_preview()

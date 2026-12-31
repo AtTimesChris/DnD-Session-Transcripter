@@ -230,6 +230,10 @@ def event_from_manual(a, key, segments):
         e["npc"] = a["who"]
     if a.get("shield"):
         e["shield"] = {"speaker": "", "text": "set by you"}
+    if a.get("cover") and fam == "dm_attack":   # v2.155
+        e["cover"] = a["cover"]
+    if fam == "death" and a.get("after") == "Stable":
+        e["stable"] = True
     if against:
         e["against"] = against
         e["opposed"] = ", ".join(x.get("by") for x in a.get("against") or [] if x.get("by")) or "the other side"
@@ -310,8 +314,9 @@ def presets(a):
     intent = (a.get("lines") or {}).get("intent")
     if intent:
         first["intent"] = intent
-    if a.get("effect"):
-        last["effect"] = a["effect"]
+    effect = a.get("effect") or ("died" if family(manual_check(a.get("check"))) == "death" and a.get("after") == "Died" else "")   # v2.155: it reached only the note
+    if effect:
+        last["effect"] = effect
     tick = bool(a.get("checked", True))   # v2.63.1: the whole folder is ticked (its row and every row in it)
     if tick:
         first["checked"] = "1"
@@ -341,7 +346,7 @@ def compose_note(a):
     fam = family(manual_check(a.get("check")))
     who, tgt, tot = a.get("who") or "someone", a.get("target") or "", a.get("total")
     hit = {"pass": "hits", "fail": "misses"}.get(a.get("outcome") or outcome_from_numbers(a), "")
-    eff = {"killed": "is killed", "down": "goes down", "died": "dies"}.get(a.get("effect") or "", "")
+    eff = {"hurt": "is hurt", "killed": "is killed", "down": "goes down", "died": "dies"}.get(a.get("effect") or "", "")
     parts = []
     nat = {20: "a natural 20", 1: "a natural 1"}.get(a.get("nat"), "")
     if hit == "hits" and fam in ("attack", "dm_attack") and (a.get("crit") or a.get("nat") == 20):

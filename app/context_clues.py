@@ -209,4 +209,35 @@ def turn_at(handoffs, t, max_age=120.0):
     return best
 
 
-__all__ = ["turn_handoffs", "turn_at", "target_from_context", "explain_damage", "attack_result_lines", "name_in", "weapon_cantrip", "number"]
+_COVER = re.compile(r"\b(?P<what>half|three[\s-]?quarters?|3/4)[\s-]+cover\b", re.I)
+_NO_COVER = re.compile(r"\b(?:if|no|not|don'?t|doesn'?t|without|whatever|would|could|lose[sd]?|loses|out of|ignores?|isn'?t|aren'?t)\b", re.I)
+_MINE, _YOURS = re.compile(r"\b(?:i|i'?m|i'?ve|i'?ll|my|me|we|we'?re)\b", re.I), re.compile(r"\b(?:you|you'?re|you'?ve|you'?ll|your)\b", re.I)
+
+
+def cover_said(segments, sid, dm, start, end, before=60.0):
+    """v2.155: the cover the one attacked is said to have around an attack of the DM: by themselves ("I'm like half cover behind the cart") or by the DM
+    to them ("you have three-quarters cover"). Only half and three-quarters cover add to the AC; "cover" alone, a question, "if" and "not" say nothing.
+    The last one said counts. -> (name as in manual_roll.COVER, the line) or ("", None)."""
+    out = ("", None)
+    for s in segments:
+        t, who, text = float(s.get("start") or 0), s.get("speaker_id", ""), str(s.get("text") or "")
+        if not sid or not start - before <= t <= end or who != sid and who not in dm:
+            continue
+        for part in re.split(r"(?<=[.!?])\s+", text):
+            m = _COVER.search(part)
+            if m and not part.rstrip().endswith("?") and not _NO_COVER.search(part) and (_MINE if who == sid else _YOURS).search(part):
+                out = ("Half" if m.group("what").lower() == "half" else "Three-quarters", s)
+    return out
+
+
+def advantage_of_dm(segments, dm, start, end, before=12.0):
+    """v2.155: the DM's words for the advantage of the attacking creature ("he's got advantage", "that's pack tactics"), shown as evidence. -> text or ''."""
+    for s in reversed(list(segments)):
+        t, text = float(s.get("start") or 0), str(s.get("text") or "")
+        if start - before <= t <= end and s.get("speaker_id", "") in dm and re.search(
+                r"\bpack tactics?\b|\b(?:he|she|it|they)(?:'?s|'?ve| has| have| gets?|'?s got|'?ve got| has got| have got)(?: got)? advantage\b", text, re.I):
+            return text.strip()
+    return ""
+
+
+__all__ = ["cover_said", "advantage_of_dm", "turn_handoffs", "turn_at", "target_from_context", "explain_damage", "attack_result_lines", "name_in", "weapon_cantrip", "number"]

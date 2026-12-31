@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, said_as, shown_name, shown_text, suggest_quotes
+from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, said_as, shown_name, shown_text, speaker_now, suggest_quotes
 from .quotes import count_choice, learn_summary, learned_weights
 from .theme import tone
 
@@ -55,6 +55,7 @@ class QuotesDialog(QDialog):
                                ("＋ Line after", lambda: self.extend_current(False), "Add the transcript line just after this quote to it (the pay-off or the reply)."),
                                ("⇄ Said as", self.toggle_said_as, "In character ⇄ at the table: who the quote is credited to "
                                 "(the character or the player) in notes and copies."),
+                               ("Take over the speaker", self.take_speaker, "The line of this quote has another speaker now (“now …” under Who): credit the quote to that one."),
                                ("Remove", self.remove_current, "Take it off the list. The transcript line is not touched."),
                                ("Copy all as text", self.copy_text, "Every kept quote as text (Markdown) for the session note."),
                                ("Copy selected", self.copy_selected, "Only the selected quote as text.")):
@@ -159,15 +160,19 @@ class QuotesDialog(QDialog):
         self.quotes = self.db.quotes(self.recording_id)
         keep_kept = self.kept.currentRow()
         self.kept.setRowCount(len(self.quotes))
-        grey = QColor("#8b949e")
+        grey = QColor("#8b949e"); lines = self._lines()
         for i, q in enumerate(self.quotes):
-            how = said_as(q)
+            how = said_as(q); q["now"] = speaker_now(q, lines, self.who)   # v2.155: the line was corrected after the quote was kept
             for c, v in enumerate((clock(q["start"]), shown_name(q, self.characters),
                                    "In character" if how == "character" else "At the table",
                                    shown_text(q, self.characters), q["note"])):
                 it = QTableWidgetItem(v)
                 if c != 4:
                     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                if c == 1 and q["now"]:
+                    it.setText(f"{v}\n⚑ " + (f"a line is {q['now']['name']} now" if q["now"]["longer"] else f"now {q['now']['name']}"))
+                    it.setToolTip("You gave a line of this quote another speaker after you kept it. " + ("Its names stand in the words: remove it and keep the lines again to change them."
+                                  if q["now"]["longer"] else "“Take over the speaker” credits the quote to that one; nothing changes by itself."))
                 if c == 2 and not q.get("said_as"):
                     it.setForeground(grey); it.setToolTip("A guess. ⇄ Said as to change it.")
                 self.kept.setItem(i, c, it)
@@ -276,6 +281,17 @@ class QuotesDialog(QDialog):
         start = min(float(q["start"]), float(line.get("start") or 0)); end = max(float(q["end"]), float(line.get("end") or 0))
         self.db.update_quote(q["id"], text, start, end, ", ".join(names), q["speaker_id"] if len(names) == 1 else "")
         self.refill()
+
+    def take_speaker(self):
+        """v2.155: the quote credited to who its line has now."""
+        q = self._kept_item(); now = (q or {}).get("now")
+        from .notices import notify
+        if not now or now["longer"]:
+            notify("Select a kept quote first." if not q else "This quote has several lines with the names in the words: remove it and keep those lines again."
+                   if now else "This quote is credited to who its line has.", self); return
+        self.db.update_quote(q["id"], q["text"], q["start"], q["end"], now["name"], now["speaker_id"]); self.refill()
+        from .activity_log import result
+        result("Quote credited to the line's speaker now", "quotes window")
 
     def remove_current(self):
         q = self._kept_item()

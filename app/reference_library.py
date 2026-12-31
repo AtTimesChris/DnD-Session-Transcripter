@@ -3,7 +3,6 @@ from pathlib import Path
 import hashlib
 import re
 import json
-import urllib.parse
 import urllib.request
 import urllib.error
 import time
@@ -24,13 +23,6 @@ def read_reference(path):
         reader = PdfReader(str(path))
         return "\n".join(page.extract_text() or "" for page in reader.pages)
     raise ValueError(f"Unsupported reference format: {suffix}")
-
-
-def candidate_terms(text, limit=None):
-    """Names and terms of a book (v2.46: the whole book, line by line; see book_names). Deliberately returns no
-    descriptions or surrounding text."""
-    from .book_names import book_terms, MAX_TERMS
-    return [t["term"] for t in book_terms(text, limit or MAX_TERMS)]
 
 
 def term_review(text):
@@ -140,80 +132,6 @@ def _fetch_text(url, timeout=10, provider="D&D Beyond"):
         raise RuntimeError(f"{provider} returned HTTP {exc.code} for its public catalogue page.") from exc
     except Exception as exc:
         raise RuntimeError(f"{provider} request failed: {type(exc).__name__}: {exc}") from exc
-
-
-def _ddb_lookup(title, timeout=10):
-    """Find public D&D Beyond source pages and read page-level metadata only.
-
-    The only search input sent is the user-entered title. We do not crawl chapter
-    links, read book passages, or download protected source content.
-    """
-    search_url = "https://www.dndbeyond.com/search?" + urllib.parse.urlencode({"q": title})
-    search_html = _fetch_text(search_url, timeout, "D&D Beyond")
-    search_page = _parse_ddb_html(search_html)
-
-    source_links = []
-    seen = set()
-    for href, anchor_title in search_page.anchors:
-        absolute = urllib.parse.urljoin("https://www.dndbeyond.com", href)
-        parsed = urllib.parse.urlparse(absolute)
-        path_parts = [part for part in parsed.path.strip("/").split("/") if part]
-        if parsed.netloc.casefold() not in {"www.dndbeyond.com", "dndbeyond.com"}:
-            continue
-        # A source landing page has /sources/<collection>/<slug>. Chapter URLs
-        # have additional path components and are intentionally ignored.
-        if len(path_parts) != 3 or path_parts[0].casefold() != "sources":
-            continue
-        clean_url = urllib.parse.urlunparse(("https", "www.dndbeyond.com", parsed.path.rstrip("/"), "", "", ""))
-        if clean_url not in seen:
-            seen.add(clean_url)
-            source_links.append((clean_url, anchor_title))
-        if len(source_links) >= 5:
-            break
-
-    candidates = []
-    query_norm = " ".join(re.findall(r"[a-z0-9]+", title.casefold()))
-    for source_url, search_title in source_links:
-        page_html = _fetch_text(source_url, timeout, "D&D Beyond")
-        page = _parse_ddb_html(page_html)
-        page_title = (" ".join(page.h1) or page.meta.get("og:title") or page.meta.get("twitter:title") or "").strip()
-        page_title = re.sub(r"\s*[-|]\s*(?:Dungeons\s*&\s*Dragons|D&D Beyond|Sources).*?$", "", page_title, flags=re.I).strip()
-        if not page_title:
-            page_title = search_title
-        page_norm = " ".join(re.findall(r"[a-z0-9]+", page_title.casefold()))
-        score = difflib.SequenceMatcher(None, query_norm, page_norm).ratio()
-        query_words = set(query_norm.split())
-        overlap = len(query_words & set(page_norm.split())) / max(1, len(query_words))
-        if score < 0.48 and overlap < 0.6:
-            continue
-        description = (page.meta.get("og:description") or page.meta.get("description") or "").strip()
-        published = page.meta.get("article:published_time", "") or page.meta.get("date", "")
-        if published:
-            published = published[:10]
-        # Keep this metadata limited to the source landing page, not chapter text.
-        candidates.append({
-            "provider": "D&D Beyond",
-            "title": page_title,
-            "subtitle": "",
-            "authors": [],
-            "publisher": "Wizards of the Coast",
-            "published_date": published,
-            "categories": ["D&D Beyond source"] if not description else ["D&D Beyond source", description[:350]],
-            "description": description[:500],
-            "info_link": source_url,
-            "_match_score": score,
-        })
-    candidates.sort(key=lambda item: item.get("_match_score", 0), reverse=True)
-    for item in candidates:
-        item.pop("_match_score", None)
-
-    # A direct title query can occasionally redirect to a source page without
-    # exposing search-result anchors. Handle that only if the final page is a
-    # canonical source landing page.
-    if not candidates:
-        parsed = urllib.parse.urlparse(search_url)
-        del parsed
-    return candidates
 
 
 # ---------- v2.45: D&D Beyond's public catalogue ----------------------------------------------

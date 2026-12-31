@@ -3831,6 +3831,27 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Speaker identification failed · worker stopped", 15000)
         if not self._queue_active_task_id: QMessageBox.critical(self, "Speaker identification failed", error + "\n\n" + guidance)
 
+    def _session_notes_moved(self, campaign, notes, vault):
+        """v2.155: a session with a new title got a second note, and what you wrote stayed in the old one. Asked, No unless you say yes. -> what was done."""
+        from .obsidian import move_session_note, moved_session_notes
+        ids = [r["id"] for r in self.db.recordings(self.current_campaign_id)]; kept = lambda key: json.loads(self.db.meta_get(key) or "[]")
+        refused = {(i, how, old) for i in ids for how, old in kept(f"session_note_no|{i}")}
+        moves, said = moved_session_notes(campaign, notes, vault, self.config.get("obsidian_folder", "SessionKeeper"), {i: kept(f"session_note|{i}") for i in ids}, refused), ""
+        for how, title, text in (("rename", "Rename the session notes?", "This session's title changed since its note was exported. Yes: the note you have takes the new title, with what "
+                                  "you wrote in it (links to the old name in Obsidian need updating). No: a new note is made and the old one stays as it is."),
+                                 ("merge", "Merge the session notes?", "There are two notes of these sessions, one under an earlier title. Yes: what you wrote in the old one is put under My notes "
+                                  "of the new one, and the old note is kept, named “(merged)”. No: both stay as they are.")):
+            mine = [m for m in moves if m["how"] == how]
+            shown = "\n".join(f"{m['old'].stem}  →  {m['new'].stem}" for m in mine[:12]) + ("\n…" if len(mine) > 12 else "")
+            if mine and QMessageBox.question(self, title, f"{text}\n\n{shown}", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                for m in mine:   # not asked again about this one
+                    key = f"session_note_no|{m['id']}"; self.db.meta_set(key, json.dumps(kept(key) + [[how, m["old"].name]]))
+            elif mine:
+                for m in mine:
+                    move_session_note(m, self.logger)
+                said += f"\n\n{len(mine)} session note(s) " + ("renamed to the new title." if how == "rename" else "merged; the old ones are kept as “(merged)”.")
+        return said
+
     def export_campaign(self):
         if not self.current_campaign_id:
             return
@@ -3893,6 +3914,7 @@ class MainWindow(QMainWindow):
                               "quests": self.db.quests(rec["campaign_id"]) if rec["campaign_id"] else [], "titles": by_id})
             if damaged:   # v2.152
                 message += "\n\nNOT exported, because the saved lines cannot be read (put back a backup): " + ", ".join(damaged) + "."
+            message += self._session_notes_moved(campaign, notes, vault)
             # v2.73: transcript notes take the session title; ones already exported are renamed only if you say so
             from .obsidian import pending_transcript_renames
             root = self.config.get("obsidian_folder", "SessionKeeper")
@@ -3922,8 +3944,17 @@ class MainWindow(QMainWindow):
                 from .obsidian import export_session_notes
                 done = export_session_notes(campaign, notes, vault, self.config.get("obsidian_folder", "SessionKeeper"), self.logger)
                 tally = {}
-                for _name, _path, status in done:
+                for n, (_name, _path, status) in zip(notes, done):
                     tally[status] = tally.get(status, 0) + 1
+                    key, name = f"session_note|{n['recording_id']}", Path(_path).name   # v2.155: to know it again after its title changed
+                    self.db.meta_set(key, json.dumps([x for x in json.loads(self.db.meta_get(key) or "[]") if x != name] + [name]))
+                from .quotes import speaker_now
+                from .obsidian import speaker_display
+                others = [f"{n['title']} ({k})" for n in notes if (k := sum(bool(speaker_now(q, n["segments"], lambda sid, m=n["speaker_map"]: ((m.get(sid) or {}).get("player") or "").strip() or speaker_display(sid, m)))
+                                                                           for q in n["quotes"]))]
+                if others:   # v2.155
+                    message += ("\n\nQuotes whose line has another speaker now than the quote says: " + ", ".join(others)
+                                + ". Editor → Quotes shows them (“now …”); they were exported as they are kept.")
                 message += (f"\n\nSession notes (folder Sessions): {tally.get('created', 0)} new, {tally.get('updated', 0)} brought up to date, "
                             f"{tally.get('unchanged', 0)} unchanged. Only the generated parts are replaced; what you wrote in a note stays.")
                 old = [f"{n['title']} ({n['recap_stale']})" for n in notes if n.get("recap_stale")]

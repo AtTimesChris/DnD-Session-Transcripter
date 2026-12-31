@@ -51,7 +51,7 @@ class AddRollDialog(QDialog):
 
     ADV = [("Normal", ""), ("Advantage", "adv"), ("Disadvantage", "dis"), ("Both (straight)", "both")]
     OUT = [("not said", ""), ("Pass / hit", "pass"), ("Fail / miss", "fail")]
-    EFFECT = [("—", ""), ("Killed it", "killed"), ("Went down", "down"), ("Died", "died")]
+    EFFECT = [("—", ""), ("Damaged", "hurt"), ("Killed it", "killed"), ("Went down", "down"), ("Died", "died")]
     WAS = [("", ""), ("a bad roll", "bad"), ("a good roll", "good")]
     TAKEN = [("the number said", ""), ("half of it (resistance)", "half"), ("double it (vulnerability)", "double"), ("none of it (immune)", "none")]
     SLOTS = ("ask", "intent", "roll", "damage", "damage2", "leap", "target", "result")
@@ -557,6 +557,8 @@ class AddRollDialog(QDialog):
         if a.get("who"):
             self.who.setEditText(a["who"])
         pick(self.adv, a.get("adv") or ""); put(self.number, a.get("total")); pick(self.nat, a.get("nat")); pick(self.die, a.get("die"))
+        if a.get("die"):
+            self._die_touched = True   # v2.155: loot on a d20 (or any die) stays on it
         put(self.other_die, a.get("other_die")); put(self.count, a.get("dice") if (a.get("dice") or 1) > 1 else None)
         more = a.get("added_to") or {}
         self.added_what.setEditText(more.get("what") or ""); put(self.added_amount, more.get("amount"))
@@ -573,7 +575,11 @@ class AddRollDialog(QDialog):
         pick(self.death_after, a.get("after") or "")
         pick(self.taken_as, a.get("taken_as") or ""); pick(self.dealt_as, a.get("taken_as") or ""); self.while_down.setChecked(bool(a.get("while_down")))
         put(self.ac, a.get("ac")); self.shield.setChecked(bool(a.get("shield"))); pick(self.cover, a.get("cover") or "")
-        pick(self.link, a.get("link_to")); put(self.dc, a.get("dc"))
+        pick(self.link, a.get("link_to"))
+        from .manual_roll import compose_note, concentration_dc
+        # v2.155: a DC that follows from the damage is worked out anew, not kept as one you typed (rolls saved before this have it in them)
+        worked_out = a.get("check") == "Concentration save" and a.get("damage") is not None and a.get("dc") == concentration_dc(a["damage"])
+        put(self.dc, None if worked_out else a.get("dc"))
         for (nb, adv, by, ln), x in zip(self.against, a.get("against") or []):
             put(nb, x.get("total")); pick(adv, x.get("adv") or ""); by.setEditText(x.get("by") or ""); self._select(ln, x.get("line"))
         for (nb, natc, ln), was, x in zip(self.rerolls, self.was, a.get("rerolls") or []):
@@ -589,7 +595,6 @@ class AddRollDialog(QDialog):
         self.half.setChecked(bool(a.get("half")))
         self.why.setText(a.get("why") or "")
         # a note you typed stays yours; an empty one, or the sentence itself, is written from the boxes
-        from .manual_roll import compose_note
         self.auto_note.setChecked(not note or bool(a.get("note_auto")) or note == compose_note(a))
         self.note.setText(note)
 
@@ -640,7 +645,7 @@ class AddRollDialog(QDialog):
         if fam == "loot" and not getattr(self, "_die_touched", False) and self.die.currentData() == 20:
             self.die.blockSignals(True); self.die.setCurrentIndex(self.die.findData(100)); self.die.blockSignals(False)
         self.number.setPlaceholderText("not said")
-        self.form.labelForField(self.number).setText({"damage": "Damage (total)", "healing": "Hit points", "passive": "Passive score", "loot": "Number (d100)",
+        self.form.labelForField(self.number).setText({"damage": "Damage (total)", "healing": "Hit points", "passive": "Passive score", "loot": "Number (total)",
                                                       "attack": "To hit (total)", "dm_attack": "To hit (total)"}.get(fam, "Number (total)"))
         self.form.labelForField(self.who).setText("Who was attacked" if fam == "dm_attack" else "Who healed" if fam == "healing" else "Who")
         # rolled again
@@ -774,9 +779,6 @@ class AddRollDialog(QDialog):
             out["after"] = self.death_after.currentData() or ""
         if fam == "save":   # v2.65
             out.update(cause=self.cause.currentText().strip(), damage=val(self.save_damage), half=self.half.isChecked() or None, damage_type=self.save_type.currentText().strip())
-            if out["check"] == "Concentration save" and val(self.dc) is None and out.get("damage") is not None:
-                from .manual_roll import concentration_dc
-                out["dc"] = concentration_dc(out["damage"])
         if fam in ("check", "other", "passive", "save"):
             if val(self.dc) is not None or "dc" not in out:
                 out["dc"] = val(self.dc)

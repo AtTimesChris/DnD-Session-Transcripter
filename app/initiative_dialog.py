@@ -95,7 +95,7 @@ class InitiativeDialog(QDialog):
         if focus:
             self._mark(w); w["name"].setFocus()
             self._new = w["name"]   # v2.148.4: brought into view once the list has grown (_show_new); in a long list it was added out of sight
-            QTimer.singleShot(60, self, self._show_new); QTimer.singleShot(400, self, lambda: (self._show_new(), setattr(self, "_new", None)))
+            QTimer.singleShot(60, self, self._show_new); QTimer.singleShot(400, self, lambda new=w["name"]: self._new is new and (self._show_new(), setattr(self, "_new", None)))   # v2.155: only its own: pressed quickly, an earlier row's end took the newest one's place
         return w
 
     def _show_new(self, *_):

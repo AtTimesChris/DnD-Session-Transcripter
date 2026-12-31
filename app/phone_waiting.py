@@ -3,6 +3,7 @@ here, one by one, by the same do_... as a tap would. Part of PhoneDesk (phone_de
 on the PC since is not touched, and goes back to the phone as a question."""
 import json
 import logging
+import re
 import time
 
 from . import phone_along as along
@@ -172,6 +173,9 @@ class Waiting:
                     new = self._carry_out(ed, run, o, put_ids(o["args"], ids)); done[str(o["id"])] = dict(new); left = new.pop("|left", None); ids.update(new); did.append({"id": o["id"], "ok": True, **({"left": left} if left else {})})
                 except Refused as exc:
                     did.append(dict(exc.extra, id=o["id"], why=str(exc)))
+                    # v2.155: only how many was in the log. What you typed is not written there, only which part and the kind of box
+                    logging.getLogger("localsessionkeeper").warning("Phone page, not carried out | %s | %s | row=%s | %s", o["name"], o["args"].get("field") or o["args"].get("value") if o["name"] in ("set", "mark") else "",
+                                                                    str(o["args"].get("key") or o["args"].get("id") or "")[:60], re.sub(r":.*", "", str(exc))[:120])
                 except Exception:
                     logging.getLogger("localsessionkeeper").exception("Phone page, work sent: %s", o["name"])
                     did.append({"id": o["id"], "why": "That went wrong on the PC. The program's log says what."})

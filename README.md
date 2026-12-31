@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.154
+# Local SessionKeeper — v2.155
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,13 +14,19 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.154 (current)
+## v2.155 (current)
 
-- A new character "from session N on" now counts in session N and after, also where the transcript still names the old one. Opening Who was in which session and pressing Save put the old one back.
-- Keep as a quote on a line that is a quote already shows its note and keeps the lines you added. It used to cut the quote back to one line and lose the note you typed.
-- Import reviewed work: when one new line holds the words of a line you chose and of the Reviewed line beside it, both come over. The second one's words were lost.
-- Missed speech: a line you have not judged stays on the list when the stretch just beside it gets a line. It used to vanish for good.
-- The kinds of names are one list everywhere. A Place, Creature, Faction or Character added from Correct names now counts in People and places, What happened and Player Assignment, also the ones you added before. Factions count there too.
+- Phone: a note typed there was cut at 300 letters without a word. It stays whole now. A change that could not be carried out is named in the log, so the reason can be found.
+- Roll finder: a number of the DM's followed by “he doesn't hit you” is found as an attack that missed; its target is the one the DM said it goes for; damage corrected in the next breath (“sorry, it's four”) counts once.
+- Roll finder: half or three-quarters cover counts in the AC only when it was said, by the one attacked or by the DM to them. What the DM says about advantage (pack tactics) is shown in the roll's note.
+- “What came of it” has Damaged, on the PC and on the phone.
+- Adding or editing a roll: loot keeps the die you gave it (any die); Died or Stable on a death save ends the fall in the figures; a concentration DC follows the damage when you correct it; cover counts when the AC comes from the character sheet.
+- Merge previous takes your roll finder choices of the second line along, and Ctrl+Z takes them back. When it cannot tell which roll is which it says so.
+- Quotes: when you gave the line another speaker after keeping it, the list says so (“now …”) and “Take over the speaker” changes it. The export names such quotes.
+- Obsidian: a session with a new title no longer gets a second note without asking: rename the old one, or merge your own words into the new one. No is the default, and nothing is deleted.
+- Compare and merge: Split new line keeps “Use new, replace Reviewed lines too”, and closing asks first. The edit report no longer counts a neighbour's words as removed, and “Speaker changed” is counted.
+- Initiative window: pressing “+ Creature or guest” several times quickly keeps the newest row in view.
+- Deleting a session or a campaign takes everything of it along (quotes, events and more stayed behind); all of it is in the copy made first.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

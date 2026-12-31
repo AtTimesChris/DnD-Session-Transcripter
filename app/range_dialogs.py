@@ -299,10 +299,10 @@ class RangeMergeDialog(QDialog, _RowPlayback):
         if dlg.exec() != QDialog.Accepted or dlg.result_split is None:
             return
         k, (first, second) = dlg.result_split
-        keep_choice = self._combo(r).currentData()
+        keep_choice = self._combo(r).currentData(); self._edited.add(id(self.slots[r]))
         old_speakers = [c.currentData() for c in self.table.cellWidget(r, C_SPK).combos]
         # keep the speakers already picked for the other lines; both halves of the split line start on Automatic
-        self._new_lines(r, self.slots[r]["new"][:k] + [first, second] + self.slots[r]["new"][k + 1:], NEW if keep_choice == NEW else None,
+        self._new_lines(r, self.slots[r]["new"][:k] + [first, second] + self.slots[r]["new"][k + 1:], keep_choice,   # v2.155: also Use new, replace Reviewed lines too
                         old_speakers[:k] + [AUTO, AUTO] + old_speakers[k + 1:])
 
     def _new_lines(self, r, lines, choice, speakers):
@@ -340,7 +340,7 @@ class RangeMergeDialog(QDialog, _RowPlayback):
 
     def reject(self):
         """v2.144: text you typed is not thrown away without asking."""
-        if self._edited and QMessageBox.question(self, "Compare and merge", f"You corrected the new text of {len(self._edited)} row(s). Close without using it?",
+        if self._edited and QMessageBox.question(self, "Compare and merge", f"You corrected or split the new text of {len(self._edited)} row(s). Close without using it?",
                                                  QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         super().reject()

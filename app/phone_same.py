@@ -24,7 +24,7 @@ function outcomeOf(g,a){const t=nil(a.total)?null:a.total;
  const theirs=(a.against||[]).filter(x=>!nil(x.total)).map(x=>x.total);return theirs.length?t>=Math.max.apply(null,theirs)?"pass":"fail":""}
 function takenOf(g,a){const n=famOf(g,a.check)==="damage"?a.total:a.damage,h=a.taken_as;return nil(n)?null:!TAKEN_AS[h]?n:h==="half"?Math.floor(n/2):h==="double"?n*2:0}
 function noteOf(g,given){const a=filled(given),fam=famOf(g,a.check),who=a.who||"someone",tgt=a.target||"",tot=nil(a.total)?null:a.total,res=a.outcome||outcomeOf(g,a),parts=[],last=t=>{parts[parts.length-1]+=t},and=(...x)=>x.filter(Boolean).join(", ");
- let hit={pass:"hits",fail:"misses"}[res]||"";const eff={killed:"is killed",down:"goes down",died:"dies"}[a.effect||""]||"",nat={20:"a natural 20",1:"a natural 1"}[a.nat]||"";
+ let hit={pass:"hits",fail:"misses"}[res]||"";const eff={hurt:"is hurt",killed:"is killed",down:"goes down",died:"dies"}[a.effect||""]||"",nat={20:"a natural 20",1:"a natural 1"}[a.nat]||"";
  if(hit==="hits"&&(fam==="attack"||fam==="dm_attack")&&(a.crit||a.nat===20))hit="a critical hit";
  let adv={adv:"with advantage",dis:"with disadvantage",both:"with advantage and disadvantage, so straight"}[a.adv||""]||"";if(adv&&!nil(a.other_die))adv+=" (the other die "+a.other_die+")";
  const type=a.damage_type?a.damage_type.toLowerCase()+" ":"",got=takenOf(g,a),taken=TAKEN_AS[a.taken_as]&&got!==null?", "+TAKEN_AS[a.taken_as]+(a.taken_as!=="none"?" to "+got:""):"",after=(a.after||"").trim(),used=a.used?" with "+a.used:"",sp=x=>x?" "+x:"";

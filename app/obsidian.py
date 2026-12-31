@@ -1,5 +1,6 @@
 from pathlib import Path
 import hashlib
+import re
 from datetime import datetime
 from .clock import long_clock as _clock
 from .file_names import clean, write_whole, yaml_quote
@@ -216,6 +217,65 @@ def export_names_note(campaign, entries, items, vault_path, root_folder, logger)
     status = write_names_note(path, campaign["name"], body)
     logger.info("Obsidian names note %s: %s | names=%d said=%d", status, path, len(entries), len(found))
     return path, status
+
+
+def own_words(text):
+    """v2.155: what you wrote in a session note: everything but the front matter, the title, the parts an export makes and the headings left empty."""
+    _meta, body = _split_note(text)
+    body = re.sub(r"%% sk:begin (\w+) %%\n.*?%% sk:end \1 %%", "", body, flags=re.S)
+    body = re.sub(r"(?m)^# .*$", "", body, count=1).replace("_Write what happened here. This part is never changed by an export._", "")
+    parts = re.split(r"(?m)^(?=#{1,6} )", body)
+    return "\n\n".join(p.strip() for p in parts if p.strip() and not re.fullmatch(r"#{1,6} [^\n]*", p.strip())).strip()
+
+
+def moved_session_notes(campaign, notes, vault_path, root_folder, known, refused=()):
+    """v2.155: sessions whose title changed since the last export. notes: the items of export_session_notes; known: {recording id: [the file names its
+    note had]}; for one that was never remembered, the note of the same played-on day that belongs to no session. refused: {(id, how, old name)} you said
+    No to. -> [{"id", "old", "new", "how"}]: "rename" when there is no note of the new name yet, "merge" when there is one and words of yours are in the
+    old one. Never onto a note of another session, and nothing is changed here."""
+    folder = campaign_folder(vault_path, root_folder, campaign) / "Sessions"
+    new_of = {n["recording_id"]: safe_folder_name(n["title"]) + ".md" for n in notes}
+    days, loose = [n.get("played_on") or "" for n in notes], {}
+    taken = {v.casefold() for v in new_of.values()} | {v.casefold() for names in known.values() for v in names}
+    for p in sorted(folder.glob("*.md")) if folder.is_dir() else ():
+        if p.name.casefold() not in taken and "(merged" not in p.stem:
+            meta, _body = _split_note(p.read_text(encoding="utf-8", errors="replace"))
+            if meta.get("type") == "session-note" and meta.get("played_on"):
+                loose.setdefault(meta["played_on"], []).append(p.name)
+    out = []
+    for n in notes:
+        id_, new, day = n["recording_id"], new_of[n["recording_id"]], n.get("played_on") or ""
+        others = {v.casefold() for k, v in new_of.items() if k != id_} | {v.casefold() for k, names in known.items() if k != id_ for v in names}
+        same_day = loose.get(day, []) if day and days.count(day) == 1 and len(loose.get(day, [])) == 1 else []
+        for old in [*reversed(known.get(id_) or []), *same_day]:
+            if Path(old).name != old or old.casefold() == new.casefold() or {old.casefold(), new.casefold()} & others or not (folder / old).is_file():
+                continue
+            how = "merge" if (folder / new).exists() else "rename"
+            if (id_, how, old) in refused or how == "merge" and not own_words((folder / old).read_text(encoding="utf-8", errors="replace")):
+                continue
+            out.append({"id": id_, "old": folder / old, "new": folder / new, "how": how}); break
+    return out
+
+
+def move_session_note(move, logger):
+    """Carries out one of moved_session_notes after you said yes. rename: the note (and its transcript note) takes the new name. merge: your own words of
+    the old note go under My notes of the new one; the old note stays, named "(merged)". Nothing is deleted."""
+    old, new = move["old"], move["new"]
+    if move["how"] == "rename":
+        if new.exists():
+            raise OSError(f"{new.name} is there already")
+        old.rename(new)
+        was, now = (new.parent.parent / "Transcripts" / f"{p.stem} - transcript.md" for p in (old, new))
+        if was.is_file() and not now.exists():
+            was.rename(now)
+    else:
+        words = own_words(old.read_text(encoding="utf-8", errors="replace")); text = new.read_text(encoding="utf-8")
+        aside, n = old.with_name(f"{old.stem} (merged).md"), 1
+        while aside.exists():
+            n += 1; aside = old.with_name(f"{old.stem} (merged {n}).md")
+        write_whole(new, text.rstrip() + ("" if re.search(r"(?m)^## My notes\s*$", text) else "\n\n## My notes") + f"\n\n### From “{old.stem}”\n\n{words}\n")
+        old.rename(aside)
+    logger.info("Obsidian session note: %s done after the title changed", move["how"])
 
 
 def transcript_note_names(recording_name, title=""):

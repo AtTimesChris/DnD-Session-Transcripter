@@ -67,7 +67,8 @@ def death_saves(rows):
             if f is None or f["saves"] or f["ended"]:   # went down again before any save: still the same fall
                 start(who, r, True)
             continue
-        if effect == "died" and who:
+        save = kind == "roll" and r.get("check_kind") == "death"   # v2.155: Died or Stable said on a death save: the save itself counts too
+        if effect == "died" and who and not save:
             f = open_fall.get((session, who.casefold()))
             if f is not None:
                 still_down(f, died=True)
@@ -102,21 +103,23 @@ def death_saves(rows):
         f = open_fall.get((session, who.casefold())) or start(who, r, False)
         still_down(f)
         nat, outcome = r.get("nat"), r.get("outcome")
-        save = {"start": t, "nat": nat, "total": r.get("total"), "what": "not set"}
-        f["saves"].append(save)
+        made = {"start": t, "nat": nat, "total": r.get("total"), "what": "not set"}
+        f["saves"].append(made)
         if nat == 20:
-            save["what"] = "back up"
+            made["what"] = "back up"
             end(f, "nat20", t)
             continue
         if nat == 1:
-            save["what"] = "two failures"; f["failures"] += 2
+            made["what"] = "two failures"; f["failures"] += 2
         elif outcome == "pass":
-            save["what"] = "success"; f["successes"] += 1
+            made["what"] = "success"; f["successes"] += 1
         elif outcome == "fail":
-            save["what"] = "failure"; f["failures"] += 1
+            made["what"] = "failure"; f["failures"] += 1
         else:
             f["unknown"] += 1
-        if f["failures"] >= 3 and f["failures"] - HIT_WHILE_DOWN * len(f["hits"]) < 3:
+        if effect == "died" or r.get("stable"):   # v2.155: you said so on the roll
+            end(f, "died" if effect == "died" else "stable", t)
+        elif f["failures"] >= 3 and f["failures"] - HIT_WHILE_DOWN * len(f["hits"]) < 3:
             f["ended"], f["ended_at"] = "died", t   # only with the hits: open until nothing after it says otherwise
         elif f["failures"] >= 3:
             end(f, "died", t)

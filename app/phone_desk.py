@@ -17,11 +17,13 @@ from .phone_rules import stamp_of
 from .phone_server import Refused
 from .phone_sound import Sound
 from .phone_waiting import Waiting
+from .roll_finder import EFFECTS
 from .roll_walk import in_order, span
 from .whose import whose
 
 ANSWER_IN = 60      # seconds a request waits for the window thread (opening a long session takes a few)
 PAGE_OF_LINES = 60
+NOTE_LONGEST = 20000   # v2.155: a note was cut at 300 letters without a word
 READ_ONLY = {"sessions", "speakers", "rolls", "possible", "lines", "around", "form", "guess", "table", "stats", "twins", "listening", "missed", "ranges", "pack", "pack_rolls", "check", "pc_sound"}
 
 
@@ -380,7 +382,7 @@ class PhoneDesk(Waiting, Sound, QObject):
         d = self._rolls(run); x = self._row(d, key); m = self._main(d, x)
         self._allowed(m, value)
         with d._one_step("a roll marked on the phone"):
-            d._set_outcome(m["key"], value, reason=str(reason)[:200])
+            d._set_outcome(m["key"], value, reason=str(reason)[:NOTE_LONGEST])
             self._tick(d, x, True, opened)
         return self._all(d)
 
@@ -411,7 +413,7 @@ class PhoneDesk(Waiting, Sound, QObject):
             d._set_folder_target(x, value)
         elif field == "target" and m.get("side"):
             d._set_combat(m["key"], "target", value, m.get("vs", ""))
-        elif field == "effect" and m.get("side") in ("player", "dm") and value in ("", "killed", "down", "died"):
+        elif field == "effect" and m.get("side") in ("player", "dm") and value in ("",) + EFFECTS:
             d._set_combat(m["key"], "effect", value, m.get("effect", ""))
         else:
             raise Refused("That does not fit this row.")
@@ -639,7 +641,7 @@ class PhoneDesk(Waiting, Sound, QObject):
         out = dict(before)
         for k in self.TEXTS:
             if k in a:
-                out[k] = str(a[k] or "").strip()[:300]
+                out[k] = str(a[k] or "").strip()[:NOTE_LONGEST if k in ("note", "why", "found") else 300]
         for k in self.NUMBERS:
             if k in a:
                 try:
@@ -659,7 +661,7 @@ class PhoneDesk(Waiting, Sound, QObject):
             lines = {k: v for k, v in a["lines"].items() if k in self.SLOTS and v in here}
             damage = [v for v in a["lines"].get("damage") or [] if v in here][:2]
             out["lines"] = dict(lines, **({"damage": damage} if damage else {}))
-        if out.get("adv") not in ("", None, "adv", "dis", "both") or out.get("outcome") not in ("", None, "pass", "fail") or out.get("nat") not in (None, 1, 20) or out.get("effect") not in ("", None, "killed", "down", "died") or out.get("taken_as") not in ("", None, "half", "double", "none"):
+        if out.get("adv") not in ("", None, "adv", "dis", "both") or out.get("outcome") not in ("", None, "pass", "fail") or out.get("nat") not in (None, 1, 20) or out.get("effect") not in ("", None) + EFFECTS or out.get("taken_as") not in ("", None, "half", "double", "none"):
             raise Refused("That could not be read.", 400)
         if not out.get("check"):
             raise Refused("Choose what kind of roll it was.")

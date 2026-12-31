@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor
 
 from .range_dialogs import _RowPlayback
 from .column_order import arrange
-from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
+from .roll_finder import (matching_dice, read_results, bladesong_said, mage_armor, misheard_words, assess, check_label, sheet, detect_outcome, roll_key, damage_total, settle_damage, taken_back, own_number, read_out, _ME, dm_attacks_counted, damage_counted, session_stats, ac_outcome,
                           detect_advantage, link_damage, repeat_flags, check_choices, DM_CHOICES, check_from_label, stat_rows,
                           critical_said, notable_moments, context_lines, line_key, combat_effect, fight_span, combat_log, DM_ROW, healing_target,
                           repeat_rows, enemy_tally, creature_ac_bounds, ac_guess, reroll_rows, AGAINST_SKILLS,
@@ -25,6 +25,7 @@ from . import fight_cast, initiative, turn_order, roll_hints   # v2.84 (initiati
 from .choice_steps import ChoiceSteps, certain_new_place, leave_answered, news   # v2.84
 from .roll_walk import in_order, listed_name, next_span, span   # v2.121
 from .whose import whose
+from .manual_roll import COVER
 from .theme import tone   # v2.46.1: shared colours
 from .roll_eval import answers_from_checked   # v2.54: rows ticked ✓ Checked saved as answers
 
@@ -45,8 +46,8 @@ DONE_TIP = ("✓ Checked: you listened and this row is right. Ticking it keeps w
 TARGET_TIP = ("Target / by:\n• a player's attack or damage: what they hit\n• a DM attack and its damage: which creature attacked "
               "(Who is the character attacked)\n• Damage taken: what it came from\nGrey = suggested from a name said: pick it from "
               "the list to keep it. Set on the first row of a roll, it applies to the rows under it.")
-PLAYER_EFFECTS = [("", ""), ("Killed it", "killed")]
-DM_EFFECTS = [("", ""), ("Went down", "down"), ("Died", "died")]
+PLAYER_EFFECTS = [("", ""), ("Damaged", "hurt"), ("Killed it", "killed")]   # v2.155: Damaged, still standing
+DM_EFFECTS = [("", ""), ("Damaged", "hurt"), ("Went down", "down"), ("Died", "died")]
 ADV = [("Normal", ""), ("Advantage", "adv"), ("Disadvantage", "dis"), ("Both (straight)", "both")]   # v2.44: "Normal" when nothing was said
 DAMAGE_OUTCOMES = [("Count", ""), ("Ignore this number", "ignore")]
 FLAG = "⚑ "   # v2.44: something for you to check; never acted on by itself
@@ -684,7 +685,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
         """v2.53: (target, suggested target, result, suggested result) for a row. Yours come first; Target / by set on the
         roll's first row applies to its other rows."""
         vs = self.overrides.get((key, "target")) or (self.overrides.get((key0, "target")) if key != key0 else "") or ""
-        effect = self.overrides.get((key, "effect"), "") if side else ""
+        effect = self.overrides.get((key, "effect"), "")   # v2.155: also on a death save (After it: Died), which has no side
+        if not side and effect != "died":
+            effect = ""
         vs_suggest = ""
         if side == "heal":   # v2.72: who was healed, guessed from the lines around it (never an enemy, no Result)
             if not vs:
@@ -736,7 +739,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                     and float(z["start"]) - float(y["start"]) <= window]
             before = [z for z in rows[:i] if z.get("side") == y.get("side") and whose(z) == whose(y)
                       and float(y["start"]) - float(z["start"]) <= window and z.get("effect")]
-            if before or any(z.get("effect") or z.get("effect_suggest") == y["effect_suggest"] for z in near):
+            if before or any(z.get("effect") or z.get("effect_suggest") == y["effect_suggest"] for z in near):   # also Damaged: you said what came of it
                 y["effect_suggest"] = ""
 
     def _set_combat(self, key, field, value, current):
@@ -1040,6 +1043,11 @@ class RollFinderDialog(QDialog, _RowPlayback):
             return e["asked_by"], "", note or f"said by {who(reader)}; {who(e['asked_by'])} made the check"
         return reader, "", note
 
+    def _sid_of(self, character):
+        """The speaker who plays this character here, or ''."""
+        rows = self.ctx.speakers() if character and hasattr(self.ctx, "speakers") else []
+        return next((sid for sid, _l in rows if str(self.ctx.lookup(sid)[0] or "").casefold() == str(character).casefold()), "")
+
     def _yours(self, x):
         """v2.121: Who is your own choice: one was kept and it is another than the finder's. A tick keeps the finder's own Who too; read as chosen, it
         changed what counts (damage "you take" ticked as shown became damage dealt)."""
@@ -1175,14 +1183,22 @@ class RollFinderDialog(QDialog, _RowPlayback):
                         ac = mage["ac"]
                     if blade and ac:
                         ac += blade[0]   # v2.50: Bladesong said before the attack: + INT modifier
-                    ac_now = (ac + 5) if (ac and shield) else ac   # v2.46: Shield adds 5 to AC (until the start of their next turn)
+                    # v2.155: cover adds to the AC only when it was said for this attack, or set by you on a roll you added; an AC said aloud or set by you has it in it
+                    from .context_clues import advantage_of_dm, cover_said
+                    cover, cover_line = e.get("cover") or "", None
+                    if not cover and not e.get("added_key") and not (ac_mine or e.get("ac_said")):
+                        cover, cover_line = cover_said(self.segments, sid or self._sid_of(character), self._dm_sids(), e["start"], float((r or {}).get("end") or e["end"]) + 15)
+                    under = COVER.get(cover, 0)
+                    ac_now = (ac + (5 if shield else 0) + under) if ac else ac   # v2.46: Shield adds 5 to AC (until the start of their next turn)
                     how = [p for p in (f"Mage Armor said at {self.fmt_time(mage['said'])[:8]}" if mage and mage["said"] is not None else "",
                                        f"Bladesong {blade[0]}" if blade else "") if p]
                     label = (f"AC {ac}" + (" (set by you)" if ac_mine else " (said)" if e.get("ac_said") else
                                            f" (sheet + {' + '.join(how)})" if how else
                                            f", or {mage['ac']} with Mage Armor (not said)" if mage else "")) if ac else ""
                     if shield:
-                        label = (label + f" + 5 Shield = {ac_now}") if ac else "Shield: AC + 5"
+                        label = (label + f" + 5 Shield" + ("" if under else f" = {ac_now}")) if ac else "Shield: AC + 5"
+                    if under:
+                        label = (label + f" + {under} {cover.lower()} cover = {ac_now}") if ac else (label + ", " if label else "") + f"{cover} cover: AC + {under}"
                     info = {"options": {}, "label": label}
                     # v2.50.3: one short thing per line (it was one long red sentence); red only with something to check
                     check_me = False
@@ -1191,6 +1207,12 @@ class RollFinderDialog(QDialog, _RowPlayback):
                         on_sheet = any("shield" == str(s).casefold() for s in (summary or {}).get("spells") or [])
                         odd = "\n".join(p for p in (odd, f"Shield +5: {self.ctx.who(shield['speaker'])} said “{shield['text']}”"
                                                     + (" (on their sheet)" if on_sheet else "")) if p)
+                    if under:
+                        odd = "\n".join(p for p in (odd, f"{cover} cover +{under}: " + (f"{self.ctx.who(cover_line.get('speaker_id', ''))} said “{str(cover_line.get('text') or '').strip()}”"
+                                                    if cover_line else "set by you")) if p)
+                    better = "" if e.get("added_key") else advantage_of_dm(self.segments, self._dm_sids(), e["start"], float((r or {}).get("end") or e["end"]))
+                    if better:
+                        odd = "\n".join(p for p in (odd, f"With advantage: “{better}”") if p)
                     if blade:
                         odd = "\n".join(p for p in (odd, f"Bladesong +{blade[0]}: said at {self.fmt_time(blade[1])[:8]}") if p)
                     if r and r.get("dm_answer"):
@@ -1294,6 +1316,9 @@ class RollFinderDialog(QDialog, _RowPlayback):
                 fold[under] = k; uncounted.add(under)
             elif (xr is not None and yr is not None and xr["event"].get("added_key") and not yr["event"].get("added_key") and under not in fold):
                 fold.pop(k); fold[under] = k   # v2.123: which of them counts stays as it is, but yours stays in the folder of its roll ("4d8", then your 17)
+        for k, right in taken_back(out).items():   # v2.155: "That's a lie, he took four": the first number does not count
+            if not self._yours(by_key[k]):
+                fold[k] = right; uncounted.add(k); by_key[k]["odd"] = "\n".join(p for p in (by_key[k].get("odd"), "Taken back in the line after it: the later number counts") if p)
         for x in out:
             x["fold_under"], x["repeat"] = fold.get(x["key"], ""), x["key"] in uncounted
         self._count_duplicate_lines_once(out)   # v2.62: a number on a line that repeats an overlapping line
@@ -2335,7 +2360,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
             if x["type"] == "taken":
                 rows.append({"kind": "taken", "key": x["key"], "start": x["start"], "amount": x["taken"]["amount"], "target": x["target"],
                              "text": x["taken"]["text"], "vs": x.get("vs", ""), "effect": x.get("effect", ""),
-                             "by_dm": self.ctx.role(x["taken"].get("speaker") or "") == "DM",   # v2.112
+                             "twice": bool(x.get("repeat")), "by_dm": self.ctx.role(x["taken"].get("speaker") or "") == "DM",   # v2.112
                              "checked": bool(x.get("checked"))})   # v2.70: achievements count ticked rows only
                 continue
             e, r = x["event"], x["result"]
@@ -2352,7 +2377,7 @@ class RollFinderDialog(QDialog, _RowPlayback):
                          "shield": bool(e.get("shield")), "context": (e.get("context") or "")[:300],
                          "vs": x.get("vs", ""), "effect": x.get("effect", ""),
                          "effect_suggest": "" if x.get("effect") else x.get("effect_suggest", ""),   # v2.59: counted in the summary title
-                         "checked": bool(x.get("checked")), "place": x.get("place"), "order_of": x.get("order_of"), "while_down": bool((r or {}).get("while_down")),   # v2.132
+                         "checked": bool(x.get("checked")), "place": x.get("place"), "order_of": x.get("order_of"), "while_down": bool((r or {}).get("while_down")), "stable": bool(e.get("stable")),   # v2.132
                          # v2.70: the d20 face said ("17 plus 5": 17), for the luck figures
                          "die": ((r or {}).get("die") or (r or {}).get("nat")) if (r or {}).get("kind") == "d20" else None,
                          "die_sheet": _sheet_face(r, x.get("info")),   # v2.72
@@ -6662,7 +6687,7 @@ def target_from(window, seg, main):
 
 FIELD_NAMES = {"not_same": "Not the same roll as", "leap_line": "Set off another attack", "leap_next": "The attack it set off", "title": "Award's title", "places": "Enemies in the initiative order", "contest": "Contest or game", "possible_dismissed": "Possible roll dismissed", "linked": "Linked to a later number", "group_under": "In the folder of", "covered": "No rolls here (stretch)","note": "Note", "result_line": "Result line", "target_line": "Target line", "intent": "What for", "reason": "Why not counted", "checked": "✓ Checked", "outcome": "Pass / fail", "who": "Who", "adv": "Adv / Dis", "check": "Asked for", "used": "Used", "added": "Added roll",
                "ac": "AC", "target": "Target / by", "effect": "Result", "against_adv": "Their Adv / Dis"}
-EFFECTS_LABEL = {"killed": "Killed it", "down": "Went down", "died": "Died"}
+EFFECTS_LABEL = {"hurt": "Damaged", "killed": "Killed it", "down": "Went down", "died": "Died"}
 
 
 class CorrectionsDialog(QDialog):

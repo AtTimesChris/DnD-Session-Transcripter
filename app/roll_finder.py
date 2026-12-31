@@ -19,7 +19,7 @@ from .whose import by, whose
 
 # v2.111: the last version that changed what is found or counted. Raise it with every such change: the Campaign summary then says that the figures
 # saved before are out of date.
-RESULTS_SINCE = "2.150"
+RESULTS_SINCE = "2.155"
 
 SKILLS = {"acrobatics": "Acrobatics", "animal handling": "Animal Handling", "arcana": "Arcana", "athletics": "Athletics",
           "deception": "Deception", "history": "History", "insight": "Insight", "intimidation": "Intimidation",
@@ -850,7 +850,8 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                 check = ("attack", None); unasked = True   # v2.83: "Ten." and the DM answers "Ten, still hit.": the player's attack
         if not check and not in_window and dm and speaker in dm and not counting(text):
             plain = [r for r in read_results(text) if r["kind"] == "d20" and r["total"] is not None and 5 <= r["total"] <= 40]
-            if plain and (_hit_reply(ordered, i, t, dm) or _taken_after(ordered, i, t, dm)):
+            missed = bool(plain) and _missed_after(ordered, i, t, dm)
+            if plain and (missed or _hit_reply(ordered, i, t, dm) or _taken_after(ordered, i, t, dm)):
                 check = ("dm_attack", None)   # v2.58: "Okay, that's a 17+." "It hits." (v2.61: or "You take six damage.")
             elif not plain and any(5 <= r["total"] <= 40 for r in alone_number(text)) and _hit_reply(ordered, i, t, dm):
                 dm_alone = alone_number(text)
@@ -927,6 +928,8 @@ def find_rolls(segments, window=45.0, lead=12.0, people=None, dm=(), late_total=
                                     and s.get("speaker_id", "") and s.get("speaker_id", "") not in dm), None)
                         current["target_sid"] = nxt.get("speaker_id", "") if nxt else ""
                         current["target_guess"] = bool(nxt)   # v2.58: nobody said who: the first player to answer
+                        if not current["target"] and not _hit_reply(ordered, i, t, dm):
+                            current["target"] = _gone_for(ordered, i, t, dm, people)   # v2.155: the one the DM said it goes for
                 events.append(current)
                 in_window = True
             elif text.strip() not in current["context"]:
@@ -1474,6 +1477,49 @@ def _taken_after(ordered, i, t, dm, within=25.0):
         if detect_check(text):
             return False
     return False
+
+
+# v2.155: "And he doesn't hit you.", "It misses you.": the DM's number just before it was an attack that missed
+_MISSED_YOU = re.compile(r"\b(?:doesn'?t|does not|didn'?t|did not|won'?t|not going to|not gonna)\s+(?:quite |even )?hit (?:you|him|her)\b|\b(?:miss(?:es|ed)?|missing) (?:you|him|her)\b", re.I)
+
+
+def _missed_after(ordered, i, t, dm, within=15.0):
+    """v2.155: the DM says within `within` seconds after a number of the DM's own that it does not hit the one spoken to, with no other number of the
+    DM's and no roll asked for in between. -> bool."""
+    for s in ordered[i:i + 12]:
+        if float(s["start"]) - t > within:
+            break
+        text = str(s.get("text") or "")
+        if s is not ordered[i] and detect_check(text):
+            return False
+        if s.get("speaker_id", "") in dm:
+            if _MISSED_YOU.search(text):
+                return True
+            if s is not ordered[i] and any(r["kind"] == "d20" and r.get("total") is not None for r in read_results(text)):
+                return False
+    return False
+
+
+# v2.155: "I'm going for Mira", "they are all coming after Tov": who the DM's next number is against
+_GOING_FOR = re.compile(r"\b(?:going|goes|go|gonna go|coming|comes|heading|turns?|turning|back) (?:for|after|at|on|to)\s+(?:the\s+)?(?P<name>[A-Z][\w']+(?:\s+[A-Z][\w']+)?)")
+
+
+def _gone_for(ordered, i, t, dm, people, within=60.0):
+    """v2.155: the character the DM last said a creature goes for, up to `within` seconds before the DM's number; '' when the DM gave another number
+    in between (that attack was the one). -> canonical name or ''."""
+    for s in reversed(ordered[max(0, i - 40):i + 1]):
+        if t - float(s["start"]) > within:
+            break
+        if s.get("speaker_id", "") not in dm:
+            continue
+        text = str(s.get("text") or "")
+        for m in _GOING_FOR.finditer(text):
+            who = named(m.group("name"), people)
+            if who:
+                return who
+        if s is not ordered[i] and any(r["kind"] == "d20" and r.get("total") is not None for r in read_results(text)):
+            return ""
+    return ""
 
 
 def _dm_number_soon(ordered, i, t, dm, within=20.0):
@@ -2145,6 +2191,37 @@ _ONE_MORE = re.compile(r"\b(?:another|second|other|also|too|as well|each|more)\b
 SAID_AGAIN = 30.0   # seconds
 
 
+# v2.155: a number taken back in the next line ("You took two damage." ... "No, that's a lie. He took four damage."): the last one is meant
+_TAKE_BACK = re.compile(r"\b(?:that(?:'?s| is| was) (?:a lie|wrong|not right|not true)|i lied|i'?m lying|scratch that|scrap that|my (?:bad|mistake)|i mean|i meant|correction"
+                        r"|no,? sorry|sorry,? no|no,? wait|wait,? no|sorry,? (?:it'?s|that'?s|you|he|she|they))\b", re.I)
+TAKE_BACK_WITHIN = 12.0   # seconds
+
+
+def taken_back(rows):
+    """v2.155: damage of the DM's that the same person took back within TAKE_BACK_WITHIN seconds with another number. rows: the roll finder's rows (rolls
+    of kind damage, and damage taken). -> {key of the wrong one: key of the one that counts}. A row whose result you set yourself is left alone."""
+    def seen(x):
+        r = x.get("taken") if x.get("type") == "taken" else x.get("result") if x.get("type") == "roll" and x.get("kind") == "damage" and x.get("dm_attack") else None
+        if not r:
+            return None
+        n = r.get("amount") if x["type"] == "taken" else damage_total(r)
+        return None if n is None else (x["type"], float(x["start"]), str(r.get("speaker") or ""), n, str(r.get("text") or ""))
+    out, had = {}, []
+    for x in sorted(rows, key=lambda x: float(x["start"])):
+        now = seen(x)
+        if now is None:
+            continue
+        kind, t, who, n, text = now
+        if _TAKE_BACK.search(text):
+            for y, was in reversed(had):
+                if t - was[1] > TAKE_BACK_WITHIN:
+                    break
+                if was[0] == kind and was[2] == who and 0 < t - was[1] and was[3] != n and y["key"] not in out and y.get("outcome") not in ("ignore", "none"):
+                    out[y["key"]] = x["key"]
+        had.append((x, now))
+    return out
+
+
 def settle_damage(rows, dm_names=(), chosen=()):
     """v2.112: each hit once and on one side, in the rows of a roll log (changed in place). A row gets "twice" when the same person took the same
     amount up to SAID_AGAIN seconds before ("Nine damage." ... "Yeah, nine damage."), unless the words say it is one more; "no_one" when the damage
@@ -2284,6 +2361,7 @@ def contributions(r):
 
 
 DM_ROW = "DM"   # v2.46
+EFFECTS = ("killed", "down", "died", "hurt")   # what came of a roll; v2.155: hurt = damaged, still standing
 COMBAT_KEYS = {"attacks", "hits", "misses", "damage_dealt", "damage_rolls_no_total", "damage_taken", "attacked", "hit_by_dm",
                "missed_by_dm", "kills", "downs", "deaths"}
 
@@ -2345,7 +2423,7 @@ def combat_contributions(r):
     who = whose(r)
     if not who:
         return None
-    key = {"killed": "kills", "down": "downs", "died": "deaths"}.get(effect)
+    key = {"killed": "kills", "down": "downs", "died": "deaths"}.get(effect)   # "hurt" (Damaged): the damage itself is counted, nothing more
     return [(who, key, 1)] if key else None
 
 

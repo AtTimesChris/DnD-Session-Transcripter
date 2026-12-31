@@ -246,6 +246,30 @@ def _as_character(name, characters):
     return name
 
 
+def speaker_now(q, lines, who):
+    """v2.155: a kept quote whose line has another speaker by now (you corrected it after). lines: the transcript's lines; who: speaker id -> name.
+    -> {"name", "speaker_id", "longer"} or None. longer: a quote of several lines, where the names stand in the words: only said, not changed."""
+    text = str(q.get("text") or "")
+    clean = lambda t: " ".join(str(t or "").split())
+    if "\n" not in text:
+        line = next((s for s in lines if q.get("edit_id") and s.get("_edit_id") == q["edit_id"]), None)
+        sid = (line or {}).get("speaker_id") or ""
+        name = (who(sid) or "") if sid else ""
+        if not name or name == q.get("speaker_name") or sid == q.get("speaker_id") or name == who(q.get("speaker_id") or ""):   # the same speaker by another name (a player named later) is no other person
+            return None
+        return {"name": name, "speaker_id": sid, "longer": False}
+    people = {who(sid) for sid in {s.get("speaker_id") or "" for s in lines} if sid}
+    near = {clean(s.get("text")): s.get("speaker_id") or "" for s in lines
+            if float(q.get("start") or 0) - 1 <= float(s.get("start") or 0) <= float(q.get("end") or 0) + 1}
+    for part in text.split("\n"):
+        name, sep, said = part.partition(": ")
+        sid = near.get(clean(said)) if sep else ""
+        now = (who(sid) or "") if sid else ""
+        if now and now != name and name in people:   # a name nobody has any more: that speaker was renamed, not the line given to another
+            return {"name": now, "speaker_id": sid, "longer": True}
+    return None
+
+
 def shown_name(q, characters=None):
     """v2.73: who a quote is credited to: the character for a quote said in character, the player for one said at
     the table. characters: {player: character}."""

@@ -219,9 +219,21 @@ def _words(text):
     return [w for w in (plain(t) for t in _TOKEN.findall(str(text))) if w]
 
 
-def edit_report(run, max_items=40):
+def _said_in(turns, a, b):
+    """The speaker with the most of a..b in what Identify speakers found, or ''."""
+    by = {}
+    for t in turns or ():
+        both = min(b, float(t.get("end") or 0)) - max(a, float(t.get("start") or 0))
+        if both > 0:
+            by[t.get("speaker_id") or ""] = by.get(t.get("speaker_id") or "", 0) + both
+    return max(by, key=by.get) if by else ""
+
+
+def edit_report(run, max_items=40, turns=None):
     """Markdown report of what the user changed in the segments they marked reviewed, compared with the
-    original Whisper output of the same run. Shows what Whisper gets wrong so settings can be tuned."""
+    original Whisper output of the same run. Shows what Whisper gets wrong so settings can be tuned.
+    v2.155: Whisper's words count for the line their middle lies in (a word of the neighbour was counted as removed by you); turns: what Identify
+    speakers found, to count the lines you gave another speaker (without it: said to be not known)."""
     try:
         raw = json.loads((run["raw_segments_json"] if "raw_segments_json" in run.keys() else "") or "[]")
         cur = json.loads((run["segments_json"] if "segments_json" in run.keys() else "") or "[]")
@@ -238,12 +250,13 @@ def edit_report(run, max_items=40):
     starts = [float(s.get("start", 0)) for s in raw]
     ends_max = [float(s.get("end", 0)) for s in raw]
     long_gaps = []
+    heard, middles, ids = heard_words_index(raw), [heard_words_index([r]).mids for r in raw], {str(s.get("speaker_id") or "") for s in cur}
     for seg in reviewed:
         a, b = float(seg.get("start", 0)), float(seg.get("end", 0))
         i = max(0, bisect.bisect_left(starts, a) - 30)
         over = []
         while i < len(raw) and starts[i] < b:
-            if ends_max[i] > a:
+            if ends_max[i] > a and any(a <= m < b for m in middles[i]):
                 over.append(raw[i])
             i += 1
         for r in over:
@@ -258,9 +271,10 @@ def edit_report(run, max_items=40):
             continue
         if len(over) >= 2:
             stats["merged"] += 1
-        original = [w for r in over for w in _words(r["text"])]
+        original = heard.words[bisect.bisect_left(heard.mids, a):bisect.bisect_left(heard.mids, b)]
         stats["raw_words"] += len(original)
-        if str(over[0].get("speaker_id") or "") != str(seg.get("speaker_id") or "") and over[0].get("speaker_id"):
+        was = _said_in(turns, a, b)
+        if was and was in ids and was != str(seg.get("speaker_id") or ""):   # a number no line has any more was merged with another, not corrected
             stats["speaker_changed"] += 1
         if original == final:
             stats["unchanged"] += 1
@@ -297,7 +311,7 @@ def edit_report(run, max_items=40):
             f"- Where Whisper had heard nothing at all: {stats['no_raw_speech']:,} segments (text you typed in)",
             f"- Made by joining several Whisper segments (merges): {stats['merged']:,}",
             f"- Whisper segments cut into several of yours (splits): {stats['split']:,}",
-            f"- Speaker changed from the original label: {stats['speaker_changed']:,}",
+            "- Speaker changed from what Identify speakers found: " + (f"{stats['speaker_changed']:,}" if turns else "not known (its result is not kept for this version)"),
             f"- Words: Whisper {stats['raw_words']:,} vs yours {stats['final_words']:,}; replaced {stats['words_replaced']:,}, added {stats['words_added']:,}, removed {stats['words_removed']:,}",
             ""]
     out += ["## Most common word replacements (Whisper heard → you wrote)", ""]

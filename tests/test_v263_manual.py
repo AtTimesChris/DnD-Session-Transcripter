@@ -186,7 +186,7 @@ def test_the_add_roll_window_shows_the_fields_of_the_type(app):
     assert v["check"] == "Loot" and v["total"] == 73 and v["die"] == 100 and v["lines"] == {"roll": "e14"} and v["found"] == "a ring"
     dlg.kind.setCurrentText("Attack roll")
     assert dlg.combat.isHidden() is False and dlg.loot_box.isHidden() is True and not dlg.reroll_box.isHidden()
-    dlg.target.setEditText("Grik the Goblin"); dlg.damage.setText("8"); dlg.effect.setCurrentIndex(1)
+    dlg.target.setEditText("Grik the Goblin"); dlg.damage.setText("8"); dlg.effect.setCurrentIndex(dlg.effect.findData("killed"))
     v = dlg.values()
     assert v["target"] == "Grik the Goblin" and v["damage"] == 8 and v["effect"] == "killed" and "die" not in v
     dlg.kind.setCurrentText("DM attack")

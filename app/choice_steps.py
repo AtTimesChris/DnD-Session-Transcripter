@@ -9,6 +9,26 @@ is still what the step made it, so a later change is never lost."""
 from .whose import whose
 
 
+def choices_after_merge(overrides, gone, kept, gone_text, kept_text, joined):
+    """v2.155: Merge previous: the choices of the line that goes, for the line it is joined to. overrides: {(row key, field): value}; gone, kept: the
+    line ids. -> [(key, its new key, field, value, its new value)], or None when it cannot be told which roll is which: the line kept has a number or choices
+    of its own, or the numbers read otherwise in the joined words."""
+    from .roll_finder import read_results
+    said = lambda text: [(r.get("kind"), r.get("die"), r.get("bonus"), r.get("total"), r.get("nat")) for r in read_results(text or "")]
+    old, new = f"line:{gone}|", f"line:{kept}|"
+    if not any(old in k or old in str(v) for (k, _f), v in overrides.items()):
+        return []
+    if any(new in k for k, _f in overrides) or said(kept_text) or said(joined) != said(gone_text):
+        return None
+    out = []
+    for (key, field), value in overrides.items():
+        if old in key:
+            out.append((key, key.replace(old, new), field, value, str(value).replace(old, new)))
+        elif old in str(value) and field != "added":
+            out.append((key, key, field, value, str(value).replace(old, new)))
+    return out
+
+
 class ChoiceSteps:
     def __init__(self):
         self.steps = []   # [(label, when, {(key, field): (value before, value after, its time before)})], oldest first

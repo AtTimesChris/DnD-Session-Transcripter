@@ -1163,6 +1163,9 @@ class TranscriptEditor(EnterStays,QDialog):
         row=self.table.currentRow(); in_list=self.table.hasFocus()
         self.segments=[dict(s) for s in state]; self._speaker_ids_cache=None
         self._speakers_back(state,label=="Undo")
+        left,to=hash(tuple(self._undo_key or ())),hash(tuple(self._state_key(state))); undoing=label=="Undo"   # v2.155: the roll choices that went along
+        moved=getattr(self,"_choice_steps",{}).get((to,left) if undoing else (left,to))
+        if moved: self._put_choices(moved,back=undoing)
         self._render_segments(); self._highlighted_playback_row=-1
         if self.table.rowCount(): self.table.setCurrentCell(min(max(row,0),self.table.rowCount()-1),3)
         if in_list: self._focus_to_list()   # v2.83: so the next Ctrl+Z undoes the step before, not typing in the text
@@ -4767,6 +4770,7 @@ class TranscriptEditor(EnterStays,QDialog):
         except Exception as e: self._timestamp_problem(e); return
         if ask and a['speaker_id']!=b['speaker_id'] and QMessageBox.question(self,"Different speakers","These segments have different speakers. Merge and keep the previous segment's speaker?",QMessageBox.Yes|QMessageBox.No)!=QMessageBox.Yes: return
         merged_text=(a['text']+" "+b['text']).strip(); merged_end=max(a['end'],b['end'])
+        self._undo_capture(); before=hash(tuple(self._undo_key or ()))
         self._cw(row-1,1).setText(fmt_time(merged_end))
         self._cw(row-1,3).setPlainText(merged_text)
         self._unregister_speaker_combo(self._cw(row, 2))
@@ -4779,8 +4783,25 @@ class TranscriptEditor(EnterStays,QDialog):
         self.table.selectRow(row-1); self._cw(row-1,3).setFocus()
         self.history.addItem("Merged segment with previous")
         self._schedule_draft_save()
-        lost=len({k for k,_f in self.name_db.roll_overrides(self.run["id"]) if f"line:{b['_edit_id']}" in k}) if hasattr(self.name_db,"roll_overrides") else 0
-        if lost: self._notify("The second line had choices of yours in the roll finder: look at that roll again, they stay with the line that is gone (Ctrl+Z brings it back).")
+        if not hasattr(self.name_db,"roll_overrides"): return
+        from .choice_steps import choices_after_merge   # v2.155: its choices in the roll finder come along, when it is sure which roll they are of
+        moved=choices_after_merge(self.name_db.roll_overrides(self.run["id"]),b['_edit_id'],a['_edit_id'],b['text'],a['text'],merged_text)
+        if moved is None: self._notify("The second line had choices of yours in the roll finder: look at that roll again, they stay with the line that is gone (Ctrl+Z brings it back).")
+        elif moved:
+            self._put_choices(moved); self._undo_capture()
+            self.__dict__.setdefault("_choice_steps",{})[before,hash(tuple(self._undo_key or ()))]=moved
+            self._notify("Merged. What you had set on the roll of the second line came along.")
+
+    def _put_choices(self,changes,back=False):
+        """v2.155: roll choices that go with a line to another one and back: [(key, new key, field, value, new value)]. A choice changed since goes along as it is now."""
+        now=self.name_db.roll_overrides(self.run["id"])
+        with self.name_db.one_save():
+            for key,to,field,was,new in changes:
+                if back: key,to,was,new=to,key,new,was
+                value=now.get((key,field)); same=str(value or "")==str(was or "")
+                if not value or (now.get((to,field)) if to!=key else not same): continue
+                if to!=key: self.name_db.set_roll_override(self.run["id"],key,field,"")
+                self.name_db.set_roll_override(self.run["id"],to,field,new if same else value)
 
     def remove_selected(self):
         row=self._selected_row()

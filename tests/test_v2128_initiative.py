@@ -164,5 +164,6 @@ def test_a_new_row_in_a_long_list_is_brought_into_view(app):
     for _ in range(14):
         plus.click(); QTest.qWait(120)
     new = w.rows[-1]["name"]
+    QTest.qWait(500)
     assert w.scroll.verticalScrollBar().maximum() > 0 and new.visibleRegion().boundingRect().height() == new.height()
     w.close(); d.close()

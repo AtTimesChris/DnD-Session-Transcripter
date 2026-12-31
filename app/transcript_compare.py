@@ -182,7 +182,7 @@ class TranscriptComparisonDialog(QDialog):
 
     def export_report(self):
         run = self._run(self.panels[0].run_id())
-        text, stats = edit_report(run)
+        text, stats = edit_report(run, turns=self.database.diarization_turns(run["id"]) if self.database else None)
         path, _ = QFileDialog.getSaveFileName(self, "Save edit report", "edit_report.md", "Markdown (*.md);;Text (*.txt)")
         if not path:
             return

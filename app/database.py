@@ -585,7 +585,10 @@ class Database:
         return {"sessions": len(self.recordings(cid)), "versions": len(runs), "reviewed": sum(int(r["reviewed_count"] or 0) for r in runs)}
 
     def delete_campaign(self, cid):
-        with self.conn:
+        with self.conn:   # v2.155: its sessions first: their roll choices, quotes and events stayed behind
+            for rec in [r[0] for r in self.conn.execute("SELECT id FROM recordings WHERE campaign_id=?", (cid,)).fetchall()]:
+                self._drop_recording(rec, [r[0] for r in self.conn.execute("SELECT id FROM transcript_runs WHERE recording_id=?", (rec,)).fetchall()])
+            self._drop_rows("campaign_id", cid)
             self.conn.execute("DELETE FROM campaigns WHERE id=?", (cid,))
 
     def get_campaign(self, cid):
@@ -943,20 +946,24 @@ class Database:
         saved speaker turns and per-transcript skips. The audio file and learned voices are not touched."""
         run_ids = [r[0] for r in self.conn.execute("SELECT id FROM transcript_runs WHERE recording_id=?", (recording_id,)).fetchall()]
         with self.conn:
-            for rid in run_ids:
-                self.conn.execute("DELETE FROM roll_log WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM roll_overrides WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM roll_override_times WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM name_review_run_skips WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM diarization_turns WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM diarization_voices WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM transcript_edit_events WHERE run_id=?", (rid,))
-                self.conn.execute("DELETE FROM transcript_edit_history WHERE run_id=?", (rid,))
-            for table in ("transcript_runs", "transcripts", "processing_tasks", "processing_jobs", "session_points"):
-                self.conn.execute(f"DELETE FROM {table} WHERE recording_id=?", (recording_id,))
-            self.conn.execute("DELETE FROM app_metadata WHERE key=?", (f"recap|{recording_id}",))   # v2.86; in the backup made before
-            self.conn.execute("DELETE FROM recordings WHERE id=?", (recording_id,))
+            self._drop_recording(recording_id, run_ids)
         return len(run_ids)
+
+    def _drop_recording(self, recording_id, run_ids):
+        """v2.155: every row of a recording and its versions, by column, so a table made later goes too (quotes, events, missed speech and the times of
+        choices stayed behind). The learned voices stay. All of it is in the copy made before (_rows_of, _meta_of)."""
+        for rid in run_ids:
+            self._drop_rows("run_id", rid, but=("speaker_voiceprints", "quotes"))
+        self._drop_rows("recording_id", recording_id)
+        for id_ in (recording_id, *run_ids):
+            self.conn.execute("DELETE FROM app_metadata WHERE substr(key, -length(?)) = ?", (f"|{id_}", f"|{id_}"))
+        self.conn.execute("DELETE FROM recordings WHERE id=?", (recording_id,))
+
+    def _drop_rows(self, column, value, but=()):
+        """The rows with this value in every table that has the column."""
+        for (table,) in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            if table not in but and column in {c[1] for c in self.conn.execute(f'PRAGMA table_info("{table}")')}:
+                self.conn.execute(f'DELETE FROM "{table}" WHERE {column}=?', (value,))
 
     def delete_transcript_run(self, run_id):
         row = self.conn.execute("SELECT recording_id FROM transcript_runs WHERE id=?", (run_id,)).fetchone()

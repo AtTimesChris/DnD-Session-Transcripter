@@ -75,7 +75,7 @@ FULL = {"Attack roll": dict(total=19, target="Grik", used="Rapier", outcome="pas
         "DM attack": dict(total=17, target="Grik", used="Bite", ac=15, cover="Half", shield=True, outcome="fail", damage=4, effect="down", after="Poisoned"),
         "Damage": dict(total=8, target="Grik", used="Booming Blade", damage_type="Thunder"), "Healing": dict(total=7, target="Tov", used="Cure Wounds", temp=True),
         "Loot": dict(total=73, die=100, found="a ring"), "Saving throw": dict(total=12, cause="Fireball", damage=28, damage_type="Fire", half=True, dc=15, outcome="fail", added_to={"what": "Bless", "amount": 2}, after="Prone"),
-        "Concentration save": dict(total=14, cause="Bless", damage=22, dc=11, after="lost the spell"), "Death save": dict(nat=1, after="Died"), "Insight check": dict(total=9, adv="both"),
+        "Concentration save": dict(total=14, cause="Bless", damage=22, dc=13, after="lost the spell"), "Death save": dict(nat=1, after="Died"), "Insight check": dict(total=9, adv="both"),
         "Stealth check": dict(total=17, target="the guard", dc=15, outcome="pass", added_to={"what": "Guidance", "amount": 4}, adv="dis", other_die=19), "Passive Perception": dict(total=14, dc=15)}
 
 

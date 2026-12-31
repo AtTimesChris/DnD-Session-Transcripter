@@ -1,4 +1,4 @@
-# CLAUDE.md (current: v2.157)
+# CLAUDE.md (current: v2.158)
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -51,6 +51,7 @@ use the Edit tool for lines with backslashes, and re-check with grep. Score dete
   the same for the editor's lines and the saved ones. Test this part in headless Edge / Chrome: the app's built-in browser has no service workers.
   Work without the PC (v2.147): a change is an op in the store `work`, played over the copy (`applyWork`) and carried out by `phone_waiting.do_send` through the same `do_...` as a tap. A new `do_...` that
   changes something needs a case in `fromKept` and `applyWork`, its name in `LINE_WORK` / `ROLL_WORK`, and a place in `inWords`.
+  v2.158: Take all / Update all go through `takeMany` (`isOld`, `isYours`: work that waits is never overwritten); `tests/test_v2158_phone_many.Browser` drives the real page in a headless Edge: use it for new page work.
   v2.148: `phone_same` holds the phone's copies of rules (note, guessed lines, `{name}`, table, stats): change one in the program and change it there (`test_v2148_same_rules` compares them). `phone_sound`: the editor's player worked from the phone.
   Try phone work on a copy of real sessions too (read-only backup into the scratchpad, deleted after): made-up ones missed an empty list. What is packed must not reuse a name the row has (`a` is its time).
 - Long work runs on QThreads / workers (`transcription`, `diarization` + `speaker_recheck`, `range_transcribe`); the

@@ -221,7 +221,7 @@ class PhoneDesk(Waiting, Sound, QObject):
     # ---- sessions ----
     def do_sessions(self, have=()):
         """have: the versions the phone keeps a copy of; each gets the stamp of its lines now."""
-        from .session_list import ROLL_PROGRESS_KEY, read_json, shown_title
+        from .session_list import ROLL_PROGRESS_KEY, format_day, parse_day, read_json, shown_title, sort_value
         runs = {}
         for r in self.db.all_runs():
             runs.setdefault(r["recording_id"], []).append(r)
@@ -236,12 +236,22 @@ class PhoneDesk(Waiting, Sound, QObject):
                 r = mine[0]; rolls = read_json(self.db.meta_get(ROLL_PROGRESS_KEY.format(r["id"])), None)
                 rows.append({"run": r["id"], "title": shown_title(rec["display_title"], rec["filename"]), "lines": r["segment_count"] or 0, "reviewed": r["reviewed_count"] or 0,
                              "rolls": {"done": rolls.get("done"), "rows": rolls.get("rows")} if isinstance(rolls, dict) else None, "open": r["id"] in open_now, "versions": len(mine)})
+                played = sort_value("played", rec) or ""   # v2.158: as the main window's Played column sorts
+                rows[-1].update(played=played, day=format_day(played), guess=bool(played and not parse_day(rec["played_on"])), seconds=self._sound_seconds(rec["id"]))
                 if r["id"] in list(have or ())[:50]:
                     rows[-1]["stamp"] = self._stamp(r["id"])
             if rows:
                 out.append({"name": c["name"], "sessions": rows, "current": c["id"] == self.w.current_campaign_id})
         out.sort(key=lambda c: not c["current"])
         return {"campaigns": out}
+
+    def _sound_seconds(self, recording):
+        """How long the prepared sound of a session is; 0 when there is none."""
+        try:
+            with wave.open(str(Path(self.w.config.get("recordings_dir", "recordings")) / "processed_audio" / f"{recording}.wav")) as w:
+                return round(w.getnframes() / w.getframerate())
+        except (OSError, EOFError, wave.Error, ZeroDivisionError):
+            return 0
 
     def _stamp(self, run):
         ed = next((e for e in self.w._open_editors if e.run["id"] == run), None)

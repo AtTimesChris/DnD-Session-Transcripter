@@ -184,18 +184,28 @@ function pairing(){hush();const code=el("input",{id:"code",inputMode:"numeric",a
  code.onkeydown=e=>{if(e.key==="Enter")go()};
  show(el("div",{cls:"card"},el("p",{},"On the PC: File, Work from your phone. Type the code shown there."),el("div",{cls:"field"},el("label",{for:"code"},"Code"),code),el("div",{cls:"row"},btn("Pair",go,"main"))))}
 
-let listAsked=0;async function sessions(){closeKept();hush();S.run="";const mine=++listAsked,ps=await packs(),gone=()=>mine!==listAsked||!!S.local||S.screen!=="sessions";
- if(ps.length)keptOnly(ps,"Connecting to the PC…");
+/* v2.158: the order of the lists, and the day each session was played: remembered, so it is there without the PC too */
+const ORDERS=[["","Usual order"],["name","Name"],["new","Played, newest first"],["old","Played, oldest first"]], dayKept=run=>mem("days",{})[run]||{};
+const byName=(a,b)=>a.title.localeCompare(b.title,undefined,{numeric:true,sensitivity:"base"});
+function sorted(list){const o=mem("order","");if(!o)return list;const days=mem("days",{}),when=x=>(days[x.run]||{}).p||"";
+ return list.slice().sort(o==="name"?byName:(a,b)=>{const p=when(a),q=when(b);if(!p||!q)return p?-1:q?1:byName(a,b);return (o==="new"?q.localeCompare(p):p.localeCompare(q))||byName(a,b)})}
+const dayOf=run=>{const x=dayKept(run);return x.d?(x.g?"probably played ":"played ")+x.d+" · ":""};
+const orderPart=(n,draw)=>{if(n<2)return null;const s=el("select",{id:"order"},ORDERS.map(([v,t])=>el("option",{value:v},t)));s.value=mem("order","");s.onchange=()=>{keep("order",s.value);draw();$("order")?.focus()};return el("div",{cls:"field",style:"margin:0 0 10px"},el("label",{for:"order"},"Sort by"),s)};
+const saidPart=said=>said?said.split("\n").map(t=>el("div",{cls:"warn",role:"status"},t)):null;
+let listAsked=0;async function sessions(said){closeKept();hush();S.run="";const mine=++listAsked,ps=await packs(),gone=()=>mine!==listAsked||!!S.local||S.screen!=="sessions";
+ if(ps.length)keptOnly(ps,"Connecting to the PC…",false,said);
  let d;try{d=await call("sessions",{have:ps.map(p=>p.run)},ps.length>0,ps.length?12000:0)}
- catch(e){if(!ps.length)throw e;if(gone()||e.data?.kept||e.status===401)return;if(!(e instanceof Stop))throw e;keptOnly(ps,e.message,true);return}
+ catch(e){if(!ps.length)throw e;if(gone()||e.data?.kept||e.status===401)return;if(!(e instanceof Stop))throw e;keptOnly(ps,e.message,true,said);return}
  if(ps.length&&gone())return;screen("sessions","Your sessions");
+ keep("days",Object.fromEntries(d.campaigns.flatMap(c=>c.sessions).map(s=>[s.run,{p:s.played,d:s.day,g:s.guess}])));
  const by=new Map(d.campaigns.flatMap(c=>c.sessions).map(s=>[s.run,s]));
  const live=async s=>{const p=ps.find(p=>p.run===s.run);if(p&&p.w.ops.length){const v=await choose("Changes wait on this phone",[["Send them first",1,"main"],["Open it without them",2]],many(compact(p.w.ops).length,"change of yours is","changes of yours are")+" not on the PC yet.");if(!v)return;if(v===1){await sendWork(p);return}}await openSession(s)};
- show(keptPart(ps,by),d.campaigns.map(c=>[el("h2",{},c.name),...c.sessions.map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>live(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
-  el("div",{cls:"dim"},`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:""))),
+ const left=c=>c.sessions.filter(s=>!ps.some(p=>p.run===s.run));
+ const draw=()=>show(saidPart(said),orderPart(by.size,draw),keptPart(ps,by),d.campaigns.map(c=>[el("h2",{},c.name),navigator.serviceWorker&&left(c).length>1?el("div",{cls:"row",style:"margin:0 0 8px"},btn(`⤓ Take all ${left(c).length} with me`,()=>act(()=>takeAll(sorted(left(c)),c.name)))):null,...sorted(c.sessions).map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>live(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
+  el("div",{cls:"dim"},dayOf(s.run)+`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:""))),
   navigator.serviceWorker&&!ps.some(p=>p.run===s.run)?el("button",{cls:"side",type:"button","aria-label":"Take "+s.title+" with me",on:()=>act(()=>takeAlong(s,c.name))},"⤓"):null))]),
   navigator.serviceWorker&&d.campaigns.length?el("p",{cls:"dim"},"⤓ puts a session on this phone, to work on without the PC."):null,
-  d.campaigns.length?null:el("p",{},"No session has a transcript yet."))}
+  d.campaigns.length?null:el("p",{},"No session has a transcript yet."));draw()}
 function freshSession(run,title){S.run=run;S.title=title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.who="";S.pick=null;S.find="";S.lineAt=undefined;S.scroll={};S.rows=[];S.n=0;S.lines=[];S.poss=[];S.table=[];S.stats=null;S.trail=[];S.tf={who:"",show:"all",keys:null,label:""};S.meta={};S.pcs=false}
 async function openSession(s){freshSession(s.run,s.title);toast("Opening "+s.title+". A long session takes a few seconds.");
  try{await tab(mem("tab","rolls"))}catch(e){if(e.status===404&&S.tab!=="text"){await tab("text");toast(e.message)}else{S.run="";throw e}}$("toast").hidden=true}
@@ -407,13 +417,17 @@ const partsOf=(a,b)=>{const out=[];for(let x=Math.max(0,a-2);;x+=PART-LAP){out.p
 const stretch=p=>p.whole?"Whole session":clockOf(p.a)+" to "+clockOf(p.b);
 function keptItem(p,now){const short=p.sound&&p.have<p.parts.length,n=compact(p.w.ops).length,k=p.w.clash.length,mine=n||k,ear=p.w.listen.length;
  return el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>openKept(p)},el("div",{cls:"top"},el("b",{},p.title),"on this phone"),
-  el("div",{cls:"dim"},`${stretch(p)} · ${p.rows.length} lines · `+(p.rolls?many(p.rolls.rows.filter(r=>r.type==="roll").length,"roll","rolls")+" · ":p.names?"":"without its rolls: ⤓ takes them too · ")+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
+  el("div",{cls:"dim"},dayOf(p.run)+`${stretch(p)} · ${p.rows.length} lines · `+(p.rolls?many(p.rolls.rows.filter(r=>r.type==="roll").length,"roll","rolls")+" · ":p.names?"":"without its rolls: ⤓ takes them too · ")+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
   short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. Tap ⤓ to go on.`):now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. "+(n?"You see what differs when you send your work.":"Tap ⤓ to take it again.")):p.names&&p.matched===undefined&&now?el("div",{cls:"note"},"⤓ takes more along now: tap it once."):null),
   n+ear?el("button",{cls:"side",type:"button","aria-label":"What waits here",on:()=>waiting(p)},"✎ "+(n+ear)):null,n&&now?el("button",{cls:"side main",type:"button","aria-label":"Send my work",on:()=>act(()=>sendWork(p))},"Send"):k&&now?el("button",{cls:"side main",type:"button",on:()=>clashes(p)},"Look"):ear&&now?el("button",{cls:"side main",type:"button",on:()=>laterList(p)},"Listen"):null,
-  now&&now.run&&!mine&&(short||p.matched===undefined||now.stamp&&now.stamp!==p.stamp)?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
+  isOld(p,now)&&!mine?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
   el("button",{cls:"side",type:"button","aria-label":"Take it off this phone",on:()=>act(async()=>{if(!await choose("Take it off this phone?",[["Take it off",1]],p.title+(mine?". "+many(n+k,"change of yours that is","changes of yours that are")+" not on the PC yet will be lost.":". Only the copy here goes; the PC keeps everything.")))return;await kept("work","readwrite",s=>s.delete(p.run));await dropSound(p.run);await kept("packs","readwrite",s=>s.delete(p.run));await sessions()})},"✕"))}
-const keptPart=(ps,by)=>ps.length?[el("h2",{},"On this phone"),ps.map(p=>keptItem(p,by&&(by.get(p.run)||{})))]:[];
-function keptOnly(ps,why,retry){screen("sessions","Your sessions");show(el("p",{cls:retry?"note":"dim",role:"status"},why),retry?el("div",{cls:"row"},btn("Connect to the PC",()=>act(sessions))):null,keptPart(ps))}
+/* a copy to take again: the PC has it otherwise, or not all of it came in. Yours: changes that are not on the PC yet */
+const isOld=(p,now)=>!!(now&&now.run)&&(p.sound&&p.have<p.parts.length||p.matched===undefined||!!now.stamp&&now.stamp!==p.stamp), isYours=p=>!!(p.w.ops.length||p.w.clash.length);
+function keptPart(ps,by){if(!ps.length)return[];const old=by?sorted(ps.filter(p=>isOld(p,by.get(p.run)))):[],can=old.filter(p=>!isYours(p)),yours=old.length-can.length;
+ return[el("h2",{},"On this phone"),can.length?el("div",{cls:"row",style:"margin:0 0 8px"},btn("⤓ Update all: "+can.length+" changed",()=>act(()=>updateAll(can,by)))):null,
+  yours?el("p",{cls:"dim"},many(yours,"session is","sessions are")+" not in Update all: changes of yours wait there. Send them first."):null,sorted(ps).map(p=>keptItem(p,by&&(by.get(p.run)||{})))]}
+function keptOnly(ps,why,retry,said){screen("sessions","Your sessions");const draw=()=>show(saidPart(said),el("p",{cls:retry?"note":"dim",role:"status"},why),retry?el("div",{cls:"row"},btn("Connect to the PC",()=>act(sessions))):null,orderPart(ps.length,draw),keptPart(ps));draw()}
 let pieces=[];
 function closeKept(){for(const p of pieces)URL.revokeObjectURL(p.url);pieces=[];if(S.local){S.local=S.work=S.now=null;S.n=0;audio.pause();P.run="";audio.removeAttribute("src")}}
 async function openKept(p){closeKept();hush();freshSession(p.run,p.title);S.local=p;S.work=p.w;S.now=build(p,p.w);P.run="";S.tab=p.rolls?mem("tab","text"):"text";stopJoining();
@@ -589,14 +603,28 @@ async function takeAlong(s,c){toast("Asking the PC for "+s.title+", with its rol
 const rollsIn=(r,a,b)=>{if(!r)return null;const inside=new Set(),rows=r.rows.filter(x=>{const ok=x.parent?inside.has(x.parent):x.at>=a&&x.at<b;if(ok)inside.add(x.key);return ok});return Object.assign({},r,{rows})};
 const MORE=["matched","said_as","codes","dm","chars","clues","leaps","numbers","of_line","log","creatures","dex","next"];   /* v2.148 (phone_along) */
 const packOf=(s,c,d,a,b,whole,sound)=>Object.assign({},...MORE.map(k=>({[k]:d[k]})),{names:d.names,listed:d.listed,forms:d.forms,form:d.form,twins:d.twins,init:d.init,stats:d.stats,rolls:rollsIn(d.rolls,a,b),table:(d.table||[]).filter(r=>r.at>=a&&r.at<b),poss:(d.poss||[]).filter(r=>r.a>=a&&r.a<b),miss:d.miss&&Object.assign({},d.miss,{rows:d.miss.rows.filter(r=>r.a>=a&&r.a<b)}),ranges:(d.ranges||[]).filter(r=>r.a>=a&&r.a<b),run:s.run,title:s.title,campaign:c,stamp:d.stamp,wav:d.wav,taken:Date.now(),a,b,whole,rows:d.rows.filter(r=>r.b>a&&r.a<b),speakers:d.speakers,sound:!!sound,parts:sound?partsOf(a,b):[],have:0,bytes:0});
-async function takeAgain(p,s){const d=await askPack(p.run),end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b));await download(packOf(s,p.campaign,d,p.whole?0:p.a,p.whole?end:p.b,p.whole,p.sound&&d.sound))}
-async function download(p,quiet){let stop=false,light=null;const bar=el("progress",{max:Math.max(1,p.parts.length),value:0}),said=el("p",{role:"status"},"Keeping the lines…");bar.style.width="100%";
- const old=(await packs()).find(x=>x.run===p.run);if(old&&old.wav===p.wav&&JSON.stringify(old.parts)===JSON.stringify(p.parts)){p.have=old.have;p.bytes=old.bytes}   /* the same sound is not fetched twice */
- screen("taking",p.title,{foot:[[btn("Stop",()=>{stop=true;said.textContent="Stopping…"})]]});show(el("div",{cls:"card"},said,bar));busy++;
+async function packAgain(p,s){const d=await askPack(p.run),end=Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b)),q=packOf(s,p.campaign,d,p.whole?0:p.a,p.whole?end:p.b,p.whole,p.sound&&d.sound);
+ if(p.sound&&!d.sound&&p.have>=p.parts.length)Object.assign(q,{sound:true,parts:p.parts,wav:p.wav});return q}   /* the PC has its sound no more: what is here stays */
+const takeAgain=async(p,s)=>download(await packAgain(p,s));
+/* v2.158: several, one after the other. One that does not work is named at the end and the others go on; what came in stays */
+async function takeMany(jobs,done){const all={stop:false},bad=[];let n=0,ok=0,light=null;busy++;try{light=await navigator.wakeLock?.request("screen")}catch{}
+ try{for(const j of jobs){if(all.stop)break;const head=`${++n} of ${jobs.length}: ${j.title}`;
+   screen("taking",head,{foot:[[btn("Stop",()=>{all.stop=true;$("saying").textContent="Stopping…"})]]});show(el("div",{cls:"card"},el("p",{id:"saying",role:"status"},"Asking the PC for its lines and rolls…"),el("progress",{max:jobs.length,value:n-1,style:"width:100%"})),el("p",{cls:"dim"},"Keep this page open while they come in."));
+   try{const p=await j.pack();if(all.stop)break;await download(p,true,all,head);if(p.have>=p.parts.length)ok++}
+   catch(e){if(e.status===401||e.data?.kept)throw e;bad.push(j.title+": "+e.message);if(!e.status||e.status===423||e.data?.full)break}}}
+ finally{busy--;light?.release?.()}
+ const rest=jobs.length-ok-bad.length;await sessions([...bad,...(rest?[(all.stop?"Stopped. ":"")+many(rest,"session was","sessions were")+" not finished."]:[])].join("\n"));if(ok)toast(many(ok,"session is","sessions are")+done)}
+async function takeAll(list,c){const secs=list.reduce((n,s)=>n+(s.seconds||0),0),none=list.filter(s=>!s.seconds).length;let room="";try{const e=await navigator.storage.estimate();if(e.quota)room=" This page may still use about "+mb(e.quota-e.usage)+" here."}catch{}
+ const v=await choose(`Take ${list.length} sessions with you?`,[...(secs?[["With the sound: about "+mb(secs*RATE),2,"main"]]:[]),["Lines and rolls only",1,secs?"":"main"]],"One after the other, each whole; the sound takes longest. You can stop at any time: what came in stays."+(secs&&none?" "+many(none,"session has","sessions have")+" no sound prepared on the PC.":"")+(secs?room:""));
+ if(v)await takeMany(list.map(s=>({title:s.title,pack:async()=>{const d=await askPack(s.run);return packOf(s,c,d,0,Math.max(d.length||0,...d.rows.slice(-50).map(r=>r.b)),true,v===2&&d.sound)}}))," on this phone.")}
+const updateAll=(ps,by)=>takeMany(ps.map(p=>({title:p.title,pack:()=>packAgain(p,by.get(p.run))}))," as on the PC again.");
+async function download(p,quiet,all,head){let stop=false,light=null;const bar=el("progress",{max:Math.max(1,p.parts.length),value:0}),said=el("p",{role:"status"},"Keeping the lines…");bar.style.width="100%";
+ const old=await kept("packs","readonly",s=>s.get(p.run)).catch(()=>null);if(old&&old.wav===p.wav&&JSON.stringify(old.parts)===JSON.stringify(p.parts)){p.have=old.have;p.bytes=old.bytes}   /* the same sound is not fetched twice */
+ screen("taking",head||p.title,{foot:[[btn("Stop",()=>{stop=true;if(all)all.stop=true;said.textContent="Stopping…"})]]});show(el("div",{cls:"card"},said,bar));busy++;
  try{if(!p.have)await dropSound(p.run);await kept("packs","readwrite",s=>s.put(p));try{await navigator.storage?.persist?.()}catch{}try{light=await navigator.wakeLock?.request("screen")}catch{}
   while(p.have<p.parts.length&&!stop){const x=p.parts[p.have];bar.value=p.have;said.textContent=`Sound: piece ${p.have+1} of ${p.parts.length}. The PC makes it smaller first.`;
    const b=await piece(p.run,x,()=>stop);if(!b)break;await kept("sound","readwrite",s=>s.put(b,[p.run,p.have]));p.have++;p.bytes+=b.size;await kept("packs","readwrite",s=>s.put(p))}}
- catch(e){if(e instanceof Stop)throw e;throw new Stop({error:e.name==="QuotaExceededError"?"This phone has no room for it. Take a part of the session, or no sound.":"It could not be kept on this phone: "+e.message},409)}
+ catch(e){if(e instanceof Stop)throw e;throw new Stop({full:e.name==="QuotaExceededError",error:e.name==="QuotaExceededError"?"This phone has no room for it. Take a part of the session, or no sound.":"It could not be kept on this phone: "+e.message},409)}
  finally{busy--;light?.release?.();if(S.screen==="taking"&&!quiet)setTimeout(()=>act(sessions))}
  if(!quiet)toast(p.have<p.parts.length?"Stopped. The lines are on this phone; ⤓ goes on with the sound.":p.title+" is on this phone.")}
 async function piece(run,x,stopped){for(let n=0;n<4&&!stopped();n++){if(n)await pause(1500*n);

@@ -571,7 +571,7 @@ class MissedSpeechDialog(QDialog):
     def __init__(self, heard, label, fmt_time, play=None, parent=None, counts=None, people=None, marks=None):
         super().__init__(parent); self.people = people or (lambda: [])   # () -> [(speaker id, name)]
         self.marks = marks or (lambda text: [])   # text with | or {name} -> [(words, speaker id)] as in the editor; [] when a name is not known
-        self.heard, self.label, self.fmt, self.play, self.counts = [dict(h, little=True) if h.get("beside") else h for h in heard], label, fmt_time, play, dict(counts or {})
+        self.heard, self.label, self.fmt, self.play, self.counts = [dict(h, little=True) if h.get("beside") and not h.get("yours") else h for h in heard], label, fmt_time, play, dict(counts or {})
         self.setWindowTitle("Missed speech"); from .window_state import fit_screen; fit_screen(self, 980, 600)
         lay = QVBoxLayout(self)
         tip = QLabel("Someone was talking here, but the transcript has no line. Whisper listened to each stretch by itself. On a session Reviewed by hand "
@@ -612,7 +612,12 @@ class MissedSpeechDialog(QDialog):
                                "It learns from what you add and take off with Not needed; only counts are kept, not the words.")
         self.count = QLabel(); rare.addWidget(self.count); rare.addStretch(); row.addStretch(); lay.addLayout(rare)
         close = QPushButton("Close"); close.setAutoDefault(False); close.clicked.connect(self.close); row.addWidget(close); lay.addLayout(row)
-        self._fill(); _finish(self)
+        self._fill(); self.table.itemChanged.connect(self._changed); _finish(self)
+
+    def _changed(self, item):
+        """v2.157: words you put right and ticks are kept at once: closing the window without adding the line lost them."""
+        if item.column() in (0, 2):
+            self.dropped.emit(sorted((x if x["text"] else dict(x, text=h["text"]) for x, h in zip(self._rows(), self.heard)), key=lambda h: h["start"]))   # an emptied cell: the words heard stay
 
     # ---- v2.140: who says it
     def _speaker_box(self, r, x):
@@ -695,6 +700,7 @@ class MissedSpeechDialog(QDialog):
 
     def _fill(self):
         from .choice_memory import chance
+        self.table.blockSignals(True)   # filled in, not changed by you
         self.table.setRowCount(len(self.heard))
         for r, x in enumerate(self.heard):
             t = QTableWidgetItem(self.fmt(x["start"])[:8]); t.setFlags((t.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEditable)
@@ -707,14 +713,16 @@ class MissedSpeechDialog(QDialog):
                 who.setText("‖ " + who.text())
             self._speaker_box(r, x)
             p = QTableWidgetItem(f"{chance(x, self.counts):.0%}"); p.setFlags(p.flags() & ~Qt.ItemIsEditable); self.table.setItem(r, 3, p)
+        self.table.blockSignals(False); self.table.viewport().update()
         self.count.setText(f"{len(self.heard)} stretch(es)")
 
     def _rows(self):
         """The list with the words as they read now; changed words lose Whisper's word list (its times no longer fit)."""
         out = []
         for r, x in enumerate(self.heard):
-            text = " ".join(self.table.item(r, 2).text().split())
-            out.append(dict(x, text=text, words=x.get("words") if text == x["text"] else [], who=self.table.cellWidget(r, 1).currentData() or "", little=self.table.item(r, 0).checkState() != Qt.Checked))
+            text = " ".join(self.table.item(r, 2).text().split()); little = self.table.item(r, 0).checkState() != Qt.Checked
+            out.append(dict(x, text=text, words=x.get("words") if text == x["text"] else [], who=self.table.cellWidget(r, 1).currentData() or "", little=little,
+                            **({"yours": True} if x.get("yours") or little != bool(x.get("little")) else {})))   # a tick of yours is not taken off again
         return out
 
     def _add(self, signal=None):

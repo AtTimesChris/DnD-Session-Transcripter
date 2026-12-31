@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.156
+# Local SessionKeeper — v2.157
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,11 +14,14 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.156 (current)
+## v2.157 (current)
 
-- After saving a transcript, merging, splitting or removing lines, Undo and Redo, Review duplicates, putting in new text, importing Reviewed work, putting back a deleted version, an Obsidian export, a backup, saving a roll, Undo in the roll finder and work sent from the phone, the program reads back what is there and writes both numbers in its log: how many lines, Reviewed lines, words and choices there should be, and how many there are. Never words or names.
-- /check-testing compares the two: the same is a pass, a difference is a fault and is told. A line that only shows that something was used no longer counts as passed; it is called “used, result not checked”.
-- Adding a Concentration save no longer says “Not shown as you filled it in: Asked for”: it was kept all along, the row only calls it CON save.
+- Missed speech: words you put right and ticks you change are kept at once. Closing the window without adding the line lost them, and a tick on a ‖ line was taken off again at every opening.
+- Quotes: when a quote of several lines is removed, all its lines are offered again (only the first was). A line added with ＋ Line before / after is no longer offered as a quote of its own too.
+- Player Assignment: a player with Offer off can get another character (Save & close stopped with an error and saved nothing).
+- Player Assignment: with two sessions of one title, “From which session on” has the day beside them and takes the one you chose (it always took the first).
+- Quests: one set to Done or Dropped and back to Open is open again in the session note too.
+- Inside: tests that open these windows, change something, close them and open them again.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

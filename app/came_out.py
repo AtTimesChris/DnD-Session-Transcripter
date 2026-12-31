@@ -128,7 +128,7 @@ class PhoneWork:
                 for i in (str(i) for ids in args.get("was", {}).values() for i in ids if i not in left):
                     w = self.want.get(i) or {}
                     w.update({k: v for k, v in (("speaker_id", args.get("speaker")), ("speaker_confirmed", args.get("reviewed"))) if v is not None}); self.want[i] = w
-        except Exception:
+        except Exception:   # the work itself is done: only this change is left out of the comparison
             pass
 
     def say(self, what, saved, **more):

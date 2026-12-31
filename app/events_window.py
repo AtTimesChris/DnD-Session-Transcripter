@@ -266,10 +266,7 @@ class QuestsDialog(QDialog):
         self._filling = False
 
     def _status(self, qid, status):
-        fields = {"status": status}
-        if status in ("Done", "Dropped"):
-            fields["finished_recording"] = self.recording_id
-        self.db.update_quest(qid, **fields)
+        self.db.update_quest(qid, status=status, finished_recording=self.recording_id if status in ("Done", "Dropped") else "")
 
     def _edited(self, item):
         if getattr(self, "_filling", False) or not (0 <= item.row() < len(self.quests)):

@@ -218,6 +218,13 @@ def extend_text(quote_text, speaker_name, line, who, before=True):
     return f"{extra}\n{body}" if before else f"{body}\n{extra}"
 
 
+def lines_in(q, lines):
+    """v2.157: {the ids of the transcript lines whose words a quote of several lines holds}: they come back as suggestions when the quote goes."""
+    clean = lambda t: " ".join(str(t or "").split()); said = {clean(p.partition(": ")[2]) for p in str(q.get("text") or "").split("\n")} - {""}
+    return {l.get("_edit_id") for l in lines if l.get("_edit_id") and clean(l.get("text")) in said
+            and float(q.get("start") or 0) - 1 <= float(l.get("start") or 0) <= float(q.get("end") or 0) + 1}
+
+
 def guess_said_as(text):
     """v2.73: 'character' when a quote reads as said in character (an action, or speaking to someone, with no talk
     about the game night), 'table' when it is about the game night, rules or numbers, else 'character' for a first-

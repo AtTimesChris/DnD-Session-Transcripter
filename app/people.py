@@ -186,6 +186,12 @@ def attendance(db, campaign_id, people=None):
     return sessions, cells
 
 
+def told_apart(sessions):
+    """v2.157: the titles of attendance()'s sessions to choose from; the day beside one that two sessions have, and its place in the list when that is not enough."""
+    titles = [s["title"] for s in sessions]; out = [t if titles.count(t) == 1 else f"{t} · {s['day']}" if s["day"] else t for t, s in zip(titles, sessions)]
+    return [t if out.count(t) == 1 else f"{t} · number {n} in the list" for n, t in enumerate(out, 1)]
+
+
 def voice_lines(db, campaign_id):
     """v2.137: {player casefolded: [(session title, Reviewed lines, seconds)]}: what Match voices learns each voice from. Of each session the version with the most
     Reviewed lines. (Identify speakers compares whole voice groups, which count only when they are nearly all one person: db.voice_counts.)"""

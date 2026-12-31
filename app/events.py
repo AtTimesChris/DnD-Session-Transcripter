@@ -101,7 +101,8 @@ def quests_markdown(quests, recording_id, titles=None):
     """The Quests part of a session note: quests started or finished in this session, and the ones still open.
     A quest started and finished in this session is shown only here. titles: {recording id: session title}."""
     titles = titles or {}
-    mine = [q for q in quests or () if recording_id in (q.get("started_recording"), q.get("finished_recording"))]
+    ended = lambda q: q.get("finished_recording") if q.get("status") != "Open" else ""   # v2.157: opened again: not finished anywhere
+    mine = [q for q in quests or () if recording_id in (q.get("started_recording"), ended(q))]
     still = [q for q in quests or () if q.get("status") == "Open" and q not in mine]
     if not mine and not still:
         return ""

@@ -357,17 +357,17 @@ class PeopleWindow(QDialog):
             old = was.get(p["player"].casefold())
             if not (old and self.sessions and p["role"] in pp.PLAYS and old["role"] in pp.PLAYS and old["character"] and p["character"]) or pp._spelled_alike(old["character"], p["character"]):
                 continue
-            titles = [s["title"] for s in self.sessions]
+            titles = pp.told_apart(self.sessions); key = p["player"].casefold()
+            cells = self.cells if not old["hidden"] else pp.attendance(self.db, self.campaign_id, [{**old, "hidden": False}])[1]   # v2.157: somebody not offered has no cells in the window's own
             options = [f"The next session (the {len(titles)} so far keep {old['character']})", *titles[1:], f"Every session ({old['character']} was a mistake)"]
             choice, ok = QInputDialog.getItem(self, "Player Assignment", f"From which session on does {p['player']} play {p['character']}?", options, 0, False)
             if not ok:
                 return
             at = options.index(choice)
             before = self.sessions if at == 0 else [] if at == len(options) - 1 else self.sessions[:at]
-            key = p["player"].casefold()
-            rows.update({(s["id"], p["player"]): (True, old["character"]) for s in before if self.cells[s["id"], key]["here"] and self.cells[s["id"], key]["character"] == old["character"]})
+            rows.update({(s["id"], p["player"]): (True, old["character"]) for s in before if cells[s["id"], key]["here"] and cells[s["id"], key]["character"] == old["character"]})
             if before:   # v2.154: and from then on the new one, also where the transcript still names the old one
-                rows.update({(s["id"], p["player"]): (True, p["character"]) for s in self.sessions[len(before):] if self.cells[s["id"], key]["here"] and self.cells[s["id"], key]["character"] == old["character"]})
+                rows.update({(s["id"], p["player"]): (True, p["character"]) for s in self.sessions[len(before):] if cells[s["id"], key]["here"] and cells[s["id"], key]["character"] == old["character"]})
             if before and old["character"].casefold() not in {x.casefold() for x in pp._parts(p["other_characters"])}:
                 p["other_characters"] = ", ".join([*pp._parts(p["other_characters"]), old["character"]])
         self.db.save_people(self.campaign_id, people); self.db.save_session_cast(rows)

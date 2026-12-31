@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .quotes import TAGS, clock, combine_lines, extend_text, neighbour, quotes_markdown, said_as, shown_name, shown_text, speaker_now, suggest_quotes
+from .quotes import TAGS, clock, combine_lines, extend_text, lines_in, neighbour, quotes_markdown, said_as, shown_name, shown_text, speaker_now, suggest_quotes
 from .quotes import count_choice, learn_summary, learned_weights
 from .theme import tone
 
@@ -115,6 +115,10 @@ class QuotesDialog(QDialog):
             return set(json.loads(self.db.meta_get(DISMISSED_KEY.format(self.recording_id)) or "[]"))
         except (TypeError, ValueError):
             return set()
+
+    def _hide(self, ids, back=()):
+        """These lines are not offered (any more); those in back are again."""
+        self.db.meta_set(DISMISSED_KEY.format(self.recording_id), json.dumps(sorted((self._dismissed() | set(ids)) - set(back))))
 
     def _learn(self):
         try:
@@ -243,16 +247,14 @@ class QuotesDialog(QDialog):
             self._record(chosen, True)   # v2.77
             self.db.add_quote(self.recording_id, self.run_id, q["edit_id"], q["start"], q["end"], q["speaker_id"], q["speaker_name"], q["text"])
             if len(chosen) > 1:   # the other lines are part of that quote now: not offered again
-                gone = self._dismissed() | {s["edit_id"] for s in chosen[1:] if s["edit_id"]}
-                self.db.meta_set(DISMISSED_KEY.format(self.recording_id), json.dumps(sorted(gone)))
+                self._hide({s["edit_id"] for s in chosen[1:] if s["edit_id"]})
             self.refill()
 
     def dismiss_current(self):
         chosen = [s for s in self._sug_rows() if s["edit_id"]]
         if chosen:
             self._record(chosen, False)   # v2.77
-            gone = self._dismissed() | {s["edit_id"] for s in chosen}
-            self.db.meta_set(DISMISSED_KEY.format(self.recording_id), json.dumps(sorted(gone)))
+            self._hide({s["edit_id"] for s in chosen})
             self.refill()
 
     def restore_dismissed(self):
@@ -280,6 +282,8 @@ class QuotesDialog(QDialog):
             names.insert(0, name) if before else names.append(name)
         start = min(float(q["start"]), float(line.get("start") or 0)); end = max(float(q["end"]), float(line.get("end") or 0))
         self.db.update_quote(q["id"], text, start, end, ", ".join(names), q["speaker_id"] if len(names) == 1 else "")
+        if line.get("_edit_id"):   # v2.157: part of this quote now, as when several are kept together
+            self._hide({line["_edit_id"]})
         self.refill()
 
     def take_speaker(self):
@@ -296,7 +300,10 @@ class QuotesDialog(QDialog):
     def remove_current(self):
         q = self._kept_item()
         if q:
-            self.db.remove_quote(q["id"]); self.refill()
+            self.db.remove_quote(q["id"])
+            if "\n" in q["text"]:   # v2.157: the lines that were hidden because they were part of it
+                self._hide((), back=lines_in(q, self._lines()))
+            self.refill()
             from .notices import notify
             notify("Quote removed from the list. The transcript line is unchanged; it can be kept again from the editor.", self)
 

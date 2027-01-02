@@ -6248,11 +6248,14 @@ class SessionSummaryDialog(QDialog):
         for name in sorted(self.stats, key=str.casefold):
             if name not in (DM_ROW, "(not set)", ""):
                 who.addItem(name, name)
+        if DM_ROW in self.stats:   # v2.161
+            who.addItem(self.dm_label, DM_ROW)
         tbl = QTableWidget(0, len(COLUMNS) + 1); tbl.setHorizontalHeaderLabels(["Session"] + [label for _k, label in COLUMNS])
         tbl.setEditTriggers(QAbstractItemView.NoEditTriggers); tbl.verticalHeader().setVisible(False); tbl.setWordWrap(False)
         tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         tbl.setToolTip("One line per session (the version with the most ticked rows when it was transcribed more than once). Passed and "
-                       "Attacks hit are of the rolls whose result is known. d20 average: in brackets the number of dice known.")
+                       "Attacks hit are of the rolls whose result is known. d20 average: in brackets the number of dice known, advantage and re-rolled dice "
+                       "with them; the whole party is without the DM, who can be chosen in the list.")
 
         def fill(*_):
             found = session_trends(self.rows, who.currentData())
@@ -6433,8 +6436,9 @@ class SessionSummaryDialog(QDialog):
             return
         from PySide6.QtWidgets import QListWidget
         note = QLabel("A fair d20 averages 10.5. With few rolls the average wanders, so each line says what chance alone gives (±). "
-                      "A die face that was said counts (“17 plus 5”); a bare total counts when the character's sheet has one "
-                      "bonus for that roll, so the face can be worked out. Rolls with advantage or disadvantage are left out.")
+                      "It is an average for each die, so rolling more makes nobody luckier. A die face that was said counts (“17 plus 5”); a bare total counts when the "
+                      "character's sheet has one bonus for that roll, so the face can be worked out. Rolls with advantage or disadvantage count against their own "
+                      "average (13.8 and 7.2), re-rolled dice count too, and the DM has a line.")
         note.setWordWrap(True); tone(note, "dim")
         lst = wrap_list(QListWidget())
         self.luck, self.luck_list = [], lst
@@ -6444,15 +6448,17 @@ class SessionSummaryDialog(QDialog):
     def _fill_luck(self):
         if not hasattr(self, "luck_list"):
             return
-        from .luck import luck_table, line
+        from .luck import luck_table, line, no_face
         self.luck = luck_table(self.rows, checked_only=self._counted_rows())
         self.luck_list.clear()
         for e in self.luck:
-            text = line(e)
+            text = line(e, self.dm_label if e["who"] == DM_ROW else None)
             if e["low_run"]:
                 text += f"  ·  three low in a row at {self.fmt_time(e['low_run'][0])[:8]} ({', '.join(str(f) for f in e['low_run'][1])})"
             self.luck_list.addItem(text)
-        if not self.luck:
+        for who, n in no_face(self.rows, self._counted_rows()):   # v2.161: said, so nobody is missing without a reason
+            self.luck_list.addItem(f"{self.dm_label if who == DM_ROW else who}: {n} d20 roll{'' if n == 1 else 's'} heard, but never the die itself, only totals or results: no average can be made.")
+        if not self.luck_list.count():
             self.luck_list.addItem("No d20 faces on ticked rows yet: tick ✓ more rows, or tick the box below.")
         i = self.tabs.indexOf(self.luck_list.parentWidget())
         if i >= 0:

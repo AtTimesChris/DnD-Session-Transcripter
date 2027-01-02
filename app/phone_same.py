@@ -74,18 +74,19 @@ function addsUp(r){if(r.contest)return addsUp(Object.assign({},r,{contest:false}
  if(r.effect&&kind!=="ignored"&&kind!=="cancelled"){const w=kind==="taken"?r.target:who,k={killed:"kills",down:"downs",died:"deaths"}[r.effect];if(w&&k)return[[w,k,1]].concat(addsUp(with_({effect:""})))}
  if(kind==="dm_damage")return who&&!nil(r.damage)&&!r.twice&&!r.no_one?[[who,"damage_taken",r.damage]]:[];
  if(["ignored","damage_repeat","dm_attack_repeat"].includes(kind))return[];
- if(kind==="reroll")return crit?[[who||"(not set)",crit,dice]]:[];
- if(kind==="dm_attack"){const out=[["DM","attacks",1]];if(r.outcome==="pass")out.push(["DM","hits",1]);else if(r.outcome==="fail")out.push(["DM","misses",1]);if(crit)out.push(["DM",crit,dice]);if(!who)return out;out.push([who,"attacked",1]);if(r.outcome==="pass")out.push([who,"hit_by_dm",1]);else if(r.outcome==="fail")out.push([who,"missed_by_dm",1]);return out}
- const heard=!nil(r.total)||r.nat||!nil(r.die)||r.outcome&&(r.outcome_source==="you"||r.checked||r.check_kind==="attack"||r.check_kind==="spell_attack"),result=r.outcome==="pass"?"pass":r.outcome==="fail"?"fail":"unknown";
+ if(kind==="reroll")return crit?[[r.role==="DM"?"DM":who||"(not set)",crit,dice]]:[];
+ const heard=!nil(r.total)||r.nat||!nil(r.die)||r.outcome&&(r.outcome_source==="you"||r.checked||r.check_kind==="attack"||r.check_kind==="spell_attack"),result=r.outcome==="pass"?"pass":r.outcome==="fail"?"fail":"unknown",
+  rolled=w=>[[w,"rolls",1],[w,result,1]].concat(r.adv==="adv"?[[w,"advantage",1]]:r.adv==="dis"?[[w,"disadvantage",1]]:[]);
+ if(kind==="dm_attack"){const out=[["DM","attacks",1]].concat(heard?rolled("DM"):[]);if(r.outcome==="pass")out.push(["DM","hits",1]);else if(r.outcome==="fail")out.push(["DM","misses",1]);if(crit)out.push(["DM",crit,dice]);if(!who)return out;out.push([who,"attacked",1]);if(r.outcome==="pass")out.push([who,"hit_by_dm",1]);else if(r.outcome==="fail")out.push([who,"missed_by_dm",1]);return out}
  if(kind==="roll"&&!heard)return r.check_kind==="damage"?[]:[[r.role==="DM"?"DM":who||"(not set)","no_number",1]];
- if(r.role==="DM"){if(kind!=="roll")return[];const out=[["DM","rolls",1],["DM",result,1]];if(crit)out.push(["DM",crit,dice]);return out}
+ if(r.role==="DM"){if(kind!=="roll")return[];const out=rolled("DM");if(crit)out.push(["DM",crit,dice]);return out}
  if(kind==="cancelled")return who&&r.check_kind!=="damage"?[[who,"no_roll",1]]:[];
  if(kind==="taken")return r.target&&!r.twice?[[r.target,"damage_taken",r.amount||0]]:[];
  who=who||"(not set)";
  if(kind==="healing"){if(nil(r.total))return[];const k=r.estimated?["healing_est","healing_est_received"]:["healing_done","healing_received"];return[[who,k[0],r.total]].concat(r.vs?[[r.vs,k[1],r.total]]:[])}
  if(kind==="damage")return nil(r.damage)?[[who,"damage_rolls_no_total",1]]:[[who,"damage_dealt",r.damage]];
  if(kind!=="roll")return[];
- const out=[[who,"rolls",1],[who,result,1]];if(r.adv==="adv")out.push([who,"advantage",1]);else if(r.adv==="dis")out.push([who,"disadvantage",1]);if(crit)out.push([who,crit,dice]);
+ const out=rolled(who);if(crit)out.push([who,crit,dice]);
  if(r.check_kind==="attack"||r.check_kind==="spell_attack"){out.push([who,"attacks",1]);if(r.outcome==="pass")out.push([who,"hits",1]);else if(r.outcome==="fail")out.push([who,"misses",1])}return out}
 const inTime=rows=>rows.map((r,i)=>[r,i]).sort((x,y)=>(x[0].start||0)-(y[0].start||0)||x[1]-y[1]).map(x=>x[0]),clockAt=s=>[s/3600,s/60%60,s%60].map(x=>String(Math.floor(x)).padStart(2,"0")).join(":");
 const WHYNOT={ignored:"ignored",damage_repeat:"said again, or an earlier figure: counted on another row",roll_repeat:"said again: counted on another row",reroll:"re-rolled: another number was kept",against:"the other side of a contest",dm_attack_repeat:"said again: counted on another row",cancelled:"no roll"};

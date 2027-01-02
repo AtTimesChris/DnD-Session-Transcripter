@@ -3,7 +3,7 @@ how many awards over them, and how many ticked rows a figure rests on. Qt-free; 
 tests/test_v284_reviewing.py."""
 from .achievements import achievements, coverage, spread
 from .fight_log import damage_to
-from .luck import luck_table
+from .luck import face_of, luck_table, roller
 from .roll_finder import session_stats
 from .stats_more import fights
 
@@ -35,10 +35,10 @@ def session_trends(rows, who=""):
         by.setdefault(str(r.get("session") or ""), []).append(r)
     out = []
     for session, rr in by.items():
-        stats = {w: s for w, s in session_stats(rr).items() if w not in ("DM", "(not set)", "") and (not who or w == who)}
+        stats = {w: s for w, s in session_stats(rr).items() if w not in ("(not set)", "") and (w == who if who else w != "DM")}
         add = lambda key: sum(int(s.get(key) or 0) for s in stats.values())
         ticked, total = coverage(rr)
-        faces = [e for e in luck_table(rr, checked_only=False) if not who or e["who"] == who]
+        faces = [e for e in luck_table(rr, checked_only=False) if (e["who"] == who if who else e["who"] != "DM")]
         n = sum(e["rolls"] for e in faces)
         found = fights(rr)
         party = [who] if who else sorted({r.get("character") for r in rr if r.get("character") and r.get("role") != "DM"})
@@ -70,7 +70,7 @@ def rests_on(rows, tab="", checked_pct=None):
     if tab.startswith(("Combat", "Fights")):
         rows = [r for r in rows if r.get("kind") in FIGHT or r.get("effect") or r.get("check_kind") in ("attack", "spell_attack")]
     elif tab.startswith("Luck"):
-        rows = [r for r in rows if r.get("kind") == "roll" and r.get("role") != "DM" and (r.get("die") or r.get("die_sheet"))]
+        rows = [r for r in rows if roller(r) and face_of(r) is not None]
     ticked, total = coverage(rows)
     if not total:
         return ""

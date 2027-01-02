@@ -2289,6 +2289,12 @@ def _roll_heard(r):
             or bool(r.get("outcome")) and (r.get("outcome_source") == "you" or bool(r.get("checked")) or r.get("check_kind") in ("attack", "spell_attack")))
 
 
+def _rolled(who, r):
+    """One roll made: what it came to, and whether it was with advantage or disadvantage."""
+    out = [(who, "rolls", 1), (who, {"pass": "pass", "fail": "fail"}.get(r.get("outcome"), "unknown"), 1)]
+    return out + [(who, k, 1) for a, k in (("adv", "advantage"), ("dis", "disadvantage")) if r.get("adv") == a]
+
+
 def contributions(r):
     """v2.44: what one roll-log row adds to the summary: [(who, column, amount)]. session_stats adds these up;
     stat_rows lists the rows behind one number (double-click in the summary)."""
@@ -2305,10 +2311,13 @@ def contributions(r):
         return []
     if kind == "reroll":   # v2.56: dice re-rolled (Lucky, Halfling luck): not a roll of its own, but the natural 20 / 1 happened
         n = r.get("nat")
+        who = DM_ROW if r.get("role") == "DM" else who
         return [(who or "(not set)", "nat20" if n == 20 else "nat1", int(r.get("nat_dice") or 1))] if n in (20, 1) else []
     if kind == "dm_attack":
         # v2.46: the DM's own row: attacks, hits, misses and natural 20s / 1s
         out = [(DM_ROW, "attacks", 1)]
+        if _roll_heard(r):   # v2.161: the DM's attacks are rolls, as a player's are
+            out += _rolled(DM_ROW, r)
         if r.get("outcome") == "pass":
             out.append((DM_ROW, "hits", 1))
         elif r.get("outcome") == "fail":
@@ -2329,7 +2338,7 @@ def contributions(r):
     if r.get("role") == "DM":
         if kind != "roll":
             return []
-        out = [(DM_ROW, "rolls", 1), (DM_ROW, {"pass": "pass", "fail": "fail"}.get(r.get("outcome"), "unknown"), 1)]
+        out = _rolled(DM_ROW, r)
         if r.get("nat") in (20, 1):
             out.append((DM_ROW, "nat20" if r["nat"] == 20 else "nat1", int(r.get("nat_dice") or 1)))
         return out
@@ -2350,11 +2359,7 @@ def contributions(r):
         return [(who, "damage_rolls_no_total", 1)]
     if kind != "roll":
         return []
-    out = [(who, "rolls", 1), (who, {"pass": "pass", "fail": "fail"}.get(r.get("outcome"), "unknown"), 1)]
-    if r.get("adv") == "adv":
-        out.append((who, "advantage", 1))
-    elif r.get("adv") == "dis":
-        out.append((who, "disadvantage", 1))
+    out = _rolled(who, r)
     if r.get("nat") == 20:
         out.append((who, "nat20", int(r.get("nat_dice") or 1)))   # v2.43: "double nat 20" counts both dice
     if r.get("nat") == 1:

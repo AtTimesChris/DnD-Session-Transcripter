@@ -1,4 +1,4 @@
-# Local SessionKeeper — v2.160
+# Local SessionKeeper — v2.161
 
 Local-first Windows desktop application for D&D recording management, transcription, speaker diarization, transcript correction and campaign terminology. Transcription and diarization run locally. No paid API or subscription is required.
 
@@ -14,12 +14,12 @@ Your settings, database and recordings are created inside that folder on your ow
 
 Speaker identification also needs a free Hugging Face account: accept the terms for [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) and create a read token. The app asks for the token the first time.
 
-## v2.160 (current)
+## v2.161 (current)
 
-- Editor: Ctrl-click on the number of a second or third line keeps it chosen. It dropped out again by itself, so a quote or a command for several lines got only one.
-- Editor: after a shortcut with Ctrl that goes to another line (Ctrl+J, Ctrl+Enter), that line is the selected one. The line before it could stay selected, or none.
-- Obsidian: after a session note is renamed or merged, the program reads back what is there and writes both numbers in its log.
-- Inside: tests of the phone's Damaged and long notes that try them for real, and code that nothing used any more is gone.
+- **Luck counts every die.** Rolls with advantage or disadvantage, re-rolled dice and the DM's were left out, so three natural 1s in a row that were re-rolled did not show. Each die is now set against its own average: 10.5, or 13.8 with advantage and 7.2 with disadvantage. Each line also says how many natural 20s and 1s there were and how many chance gives.
+- **The DM is in the figures:** a line under Luck (when only totals were heard and never a die, it says so), a choice in Session by session, and a part in the awards about dice. The DM's attacks now count under Rolls in the stats too, on the PC and on the phone. Highest roll stays with the characters.
+- **Most natural 20s, most natural 1s and most failed rolls** go by share of the rolls made, so whoever rolls most is not ahead by that. It takes 10 rolls to count; when nobody has that many, the plain number decides as before.
+- **The phone shows each session once, under its campaign,** with or without the PC. One that is on the phone says so. Connected, a tap opens it as it is on the PC, and **Copy** opens the one on the phone.
 
 ## Optional: a small language model on your own PC
 What happened → Recap from kept points… can write a short recap. It needs `llama-server.exe` (llama.cpp) and a model file (`*.gguf`) in the folder `overnight-models` beside the program (`local_model_folder` in config.json), or LM Studio / Ollama with its server on. The program starts the model itself and closes it afterwards; nothing leaves the PC.

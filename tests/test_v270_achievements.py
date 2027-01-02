@@ -86,10 +86,10 @@ def test_luck_from_the_faces_said():
     rows += [roll("Tov", 200, die=20, adv="adv"), roll("Tov", 201, die=1, checked=False), roll("Tov", 202, die=None),
              roll("Pat", 300, die=15, role="DM"), roll("Sam", 400, die=9)]
     table = {e["who"]: e for e in luck_table(rows)}
-    assert set(table) == {"Mira", "Tov", "Sam"}                       # the DM's own rolls are left out
+    assert list(table) == ["Mira", "Sam", "Tov", "DM"]                # v2.161: the DM too, last
     assert table["Mira"]["rolls"] == 8 and table["Mira"]["verdict"] == "lucky" and table["Mira"]["nat20"] == 2
-    assert table["Tov"]["rolls"] == 5 and table["Tov"]["verdict"] == "as expected"    # advantage, unticked and no face: left out
+    assert table["Tov"]["rolls"] == 6 and table["Tov"]["verdict"] == "as expected"    # unticked and no face: left out; v2.161: advantage counts
     assert table["Tov"]["low_run"] == (100.0, [3, 2, 5]) and table["Mira"]["low_run"] is None
     assert table["Sam"]["verdict"] == "too few rolls"
     assert "8 d20 rolls, average 18.4 (+7.9 from 10.5" in line(table["Mira"])
-    assert low_run([(0, 6, "a"), (1, 2, "b"), (2, 3, "c")]) is None and len(d20_faces(rows, checked_only=False)["Tov"]) == 6
+    assert low_run([(0, 6, "a"), (1, 2, "b"), (2, 3, "c")]) is None and len(d20_faces(rows, checked_only=False)["Tov"]) == 7

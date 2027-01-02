@@ -7,14 +7,15 @@ tests/test_v270_achievements.py.
 rows: the roll log rows the roll finder saves (see roll_finder.session_stats), each with "checked" since v2.70."""
 import zlib
 
+from .luck import d20_rows, roller
 from .roll_finder import session_stats
 
 DM = "DM"
 
 # award -> (plain name, title templates). The first title is the plain one.
 TITLES = {
-    "nat20": ("Most natural 20s", ["Fortune's Favourite", "The Dice Whisperer", "Twenty Again", "Lady Luck's Chosen"]),
-    "nat1": ("Most natural 1s", ["Cursed Dice", "Friend of the Floor", "One of Those Nights", "The Fumbler"]),
+    "nat20": ("Most natural 20s for the rolls made", ["Fortune's Favourite", "The Dice Whisperer", "Twenty Again", "Lady Luck's Chosen"]),
+    "nat1": ("Most natural 1s for the rolls made", ["Cursed Dice", "Friend of the Floor", "One of Those Nights", "The Fumbler"]),
     "big_hit": ("Biggest hit", ["Heavy Hitter", "That Left a Mark", "One Big Swing", "The Haymaker"]),
     "damage": ("Most damage dealt", ["The Wrecking Ball", "Damage Dealer", "Leading the Charge", "Unstoppable"]),
     "kills": ("Most killing blows", ["The Finisher", "Last Word", "Closing Time", "Reaper's Apprentice"]),
@@ -33,12 +34,13 @@ TITLES = {
     "busy": ("Most rolls made", ["Busiest Dice", "Always Rolling", "Centre Stage", "Hands On"]),
     "variety": ("Most kinds of check", ["Jack of All Trades", "A Bit of Everything", "The All-Rounder"]),
     "adv": ("Most rolls with advantage", ["Stacked Deck", "Friends in High Places", "The Odds Are Good"]),
-    "fails": ("Most failed rolls", ["Rough Night", "It Was Worth a Try", "Better Luck Next Time", "Bold Attempts"]),
+    "fails": ("Failed the largest share of rolls", ["Rough Night", "It Was Worth a Try", "Better Luck Next Time", "Bold Attempts"]),
     "tank": ("Most damage taken", ["Damage Sponge", "Still Standing", "The Meat Shield", "Took One for the Team"]),
     "dodger": ("Most DM attacks that missed", ["Untouchable", "Can't Touch This", "The Slippery One", "Dancing Shoes"]),
 }
 ORDER = list(TITLES)
 MIN_ATTACKS = 4      # attacks needed before Best aim is given
+MIN_ROLLS = 10       # rolls needed before a share of them counts, so one lucky roll cannot win (v2.161)
 MIN_SKILL = 3        # checks of one skill before Specialist is given
 
 
@@ -63,6 +65,18 @@ def _best(stats, key, least=1, skip=()):
     return sorted(w for w, s in stats.items() if w not in skip and s.get(key, 0) == top), top
 
 
+def _most_often(counts, of, least):
+    """([who], times) for the largest share, counts[who] of of[who] rolls: whoever rolls most is not ahead by that. Only from MIN_ROLLS rolls; when nobody
+    with that many has one, the plain count decides. None under `least` times."""
+    able = [w for w, n in counts.items() if n >= least]
+    share = {w: counts[w] / of[w] for w in able if of.get(w, 0) >= MIN_ROLLS}
+    if share:
+        top = max(share.values())
+        return sorted(w for w, v in share.items() if v == top), None
+    top = max((counts[w] for w in able), default=0)
+    return (sorted(w for w in able if counts[w] == top), top) if able else None
+
+
 def achievements(rows, seed="", names=None, checked_only=True):
     """-> [{"award", "name", "title", "who": [names], "reason", "start": time or None, "keys": [row keys]}] in a fixed
     order. Only ticked rows count (checked_only). An award nobody earned is left out."""
@@ -73,6 +87,8 @@ def achievements(rows, seed="", names=None, checked_only=True):
     many = len(order) > 1
     stats = session_stats(used)
     players = {w: s for w, s in stats.items() if w not in (DM, "(not set)", "")}
+    rolling = {w: s for w, s in stats.items() if w not in ("(not set)", "")}   # v2.161: the DM takes part in the awards about dice
+    dice = {w: sum(int(r.get("nat_dice") or 1) for r in rr) for w, rr in d20_rows(used, checked_only=False).items()}   # every d20 heard, re-rolled ones too
     out = []
 
     def add(award, who, reason, start=None, keys=()):
@@ -83,10 +99,15 @@ def achievements(rows, seed="", names=None, checked_only=True):
     def plural(n, one, many=None):
         return f"{n} {one if n == 1 else (many or one + 's')}"
 
-    for award, key, least, word in (("nat20", "nat20", 1, "natural 20"), ("nat1", "nat1", 1, "natural 1")):
-        best = _best(players, key, least)
+    def often(award, column, of, least, plain, share):
+        best = _most_often({w: s.get(column, 0) for w, s in rolling.items()}, of, least)
         if best:
-            add(award, best[0], plural(best[1], word))
+            who, times = best
+            add(award, who, plain(times) if times is not None else " · ".join(
+                (f"{w}: " if len(who) > 1 else "") + f"{share(rolling[w][column], of[w])} ({100 * rolling[w][column] / of[w]:.0f}%)" for w in who))
+
+    often("nat20", "nat20", dice, 1, lambda n: plural(n, "natural 20"), lambda n, of: f"{plural(n, 'natural 20')} in {of} rolls")
+    often("nat1", "nat1", dice, 1, lambda n: plural(n, "natural 1"), lambda n, of: f"{plural(n, 'natural 1')} in {of} rolls")
     hits = [r for r in used if r.get("kind") == "damage" and r.get("damage") is not None and r.get("role") != "DM" and not r.get("contest")   # v2.153: "Not a fight"
             and (r.get("character") or r.get("player"))]
     if hits:
@@ -143,16 +164,16 @@ def achievements(rows, seed="", names=None, checked_only=True):
         r = first[0]
         add("first_blood", [r.get("character") or r.get("player")], f"{int(r['damage'])} damage" + (f" on {r['vs']}" if r.get("vs") else ""),
             float(r.get("start") or 0), [r.get("key")])
-    own = [r for r in used if r.get("kind") == "roll" and r.get("role") != "DM" and (r.get("character") or r.get("player"))]
-    totals = [r for r in own if isinstance(r.get("total"), int)]
+    own = [r for r in used if r.get("kind") in ("roll", "dm_attack") and roller(r)]
+    totals = [r for r in own if isinstance(r.get("total"), int) and roller(r) != DM]   # a creature's bonuses are no match for a character's
     if totals:
         r = max(totals, key=lambda r: (r["total"], -float(r.get("start") or 0)))
         if r["total"] >= 20:
-            add("high_roll", [r.get("character") or r.get("player")], f"{r['total']} on a {r.get('check') or 'roll'}",
+            add("high_roll", [roller(r)], f"{r['total']} on a {r.get('check') or 'roll'}",
                 float(r.get("start") or 0), [r.get("key")])
     runs = {}
     for r in sorted(own, key=lambda r: (order[str(r.get("session") or "")], float(r.get("start") or 0))):   # v2.84: one session after the other
-        who = r.get("character") or r.get("player")
+        who = roller(r)
         cur, best_run = runs.get(who, (0, 0))
         cur = cur + 1 if r.get("outcome") == "pass" else (0 if r.get("outcome") == "fail" else cur)
         runs[who] = (cur, max(best_run, cur))
@@ -160,20 +181,20 @@ def achievements(rows, seed="", names=None, checked_only=True):
         top = max(b for _c, b in runs.values())
         if top >= 3:
             add("streak", sorted(w for w, (_c, b) in runs.items() if b == top), f"{top} passes in a row")
-    best = _best(players, "rolls", 5)
+    best = _best(rolling, "rolls", 5)
     if best:
         add("busy", best[0], plural(best[1], "roll"))
     kinds = {}
     for r in own:
         if r.get("check"):
-            kinds.setdefault(r.get("character") or r.get("player"), set()).add(r["check"])
+            kinds.setdefault(roller(r), set()).add(r["check"])
     if kinds:
         top = max(len(v) for v in kinds.values())
         if top >= 4:
             add("variety", sorted(w for w, v in kinds.items() if len(v) == top), f"{top} different kinds of roll")
-    for award, key, least, text in (("adv", "advantage", 2, "{} rolls with advantage"), ("fails", "fail", 3, "{} rolls failed"),
-                                    ("tank", "damage_taken", 1, "{} damage taken"), ("dodger", "missed_by_dm", 2, "the DM missed {} times")):
-        best = _best(players, key, least)
+    often("fails", "fail", {w: s.get("pass", 0) + s.get("fail", 0) for w, s in rolling.items()}, 3, lambda n: f"{n} rolls failed", lambda n, of: f"{n} of {of} rolls failed")
+    for award, key, least, text in (("adv", "advantage", 2, "{} rolls with advantage"), ("tank", "damage_taken", 1, "{} damage taken"), ("dodger", "missed_by_dm", 2, "the DM missed {} times")):
+        best = _best(rolling if award == "adv" else players, key, least)
         if best:
             add(award, best[0], text.format(best[1]))
     out.sort(key=lambda a: ORDER.index(a["award"]))

@@ -44,6 +44,7 @@ footer .bar{display:flex;gap:8px;max-width:760px;margin:0 auto;align-items:cente
 footer .bar button{flex:1;padding:8px 4px;font-size:15px}footer .bar .wide{flex:2}footer .bar .prev{flex:.5}
 .item{display:flex;flex-wrap:wrap;column-gap:8px;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 6px;padding:0;align-items:stretch}
 .item .open{flex:1;min-width:0;border:0;background:none;text-align:left;padding:9px 10px}
+.item.both{justify-content:flex-end}.item.both .open{flex-basis:100%;padding-bottom:0}.item.both .side{min-height:44px}
 .item .side{border:0;background:none;min-width:46px;padding:0 10px;color:var(--dim)}
 .item.done{background:var(--soft)}.item.now{background:var(--now)}
 .d1{margin-left:16px;width:calc(100% - 16px)}.d2{margin-left:32px;width:calc(100% - 32px)}.d3{margin-left:44px;width:calc(100% - 44px)}
@@ -192,6 +193,7 @@ function sorted(list){const o=mem("order","");if(!o)return list;const days=mem("
 const dayOf=run=>{const x=dayKept(run);return x.d?(x.g?"probably played ":"played ")+x.d+" · ":""};
 const orderPart=(n,draw)=>{if(n<2)return null;const s=el("select",{id:"order"},ORDERS.map(([v,t])=>el("option",{value:v},t)));s.value=mem("order","");s.onchange=()=>{keep("order",s.value);draw();$("order")?.focus()};return el("div",{cls:"field",style:"margin:0 0 10px"},el("label",{for:"order"},"Sort by"),s)};
 const saidPart=said=>said?said.split("\n").map(t=>el("div",{cls:"warn",role:"status"},t)):null;
+const progress=s=>`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:"");
 let listAsked=0;async function sessions(said){closeKept();hush();S.run="";const mine=++listAsked,ps=await packs(),gone=()=>mine!==listAsked||!!S.local||S.screen!=="sessions";
  if(ps.length)keptOnly(ps,"Connecting to the PC…",false,said);
  let d;try{d=await call("sessions",{have:ps.map(p=>p.run)},ps.length>0,ps.length?12000:0)}
@@ -201,10 +203,13 @@ let listAsked=0;async function sessions(said){closeKept();hush();S.run="";const 
  const by=new Map(d.campaigns.flatMap(c=>c.sessions).map(s=>[s.run,s]));
  const live=async s=>{const p=ps.find(p=>p.run===s.run);if(p&&p.w.ops.length){const v=await choose("Changes wait on this phone",[["Send them first",1,"main"],["Open it without them",2]],many(compact(p.w.ops).length,"change of yours is","changes of yours are")+" not on the PC yet.");if(!v)return;if(v===1){await sendWork(p);return}}await openSession(s)};
  const left=c=>c.sessions.filter(s=>!ps.some(p=>p.run===s.run));
- const draw=()=>show(saidPart(said),orderPart(by.size,draw),keptPart(ps,by),d.campaigns.map(c=>[el("h2",{},c.name),navigator.serviceWorker&&left(c).length>1?el("div",{cls:"row",style:"margin:0 0 8px"},btn(`⤓ Take all ${left(c).length} with me`,()=>act(()=>takeAll(sorted(left(c)),c.name)))):null,...sorted(c.sessions).map(s=>el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>live(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),
-  el("div",{cls:"dim"},dayOf(s.run)+`${s.reviewed} of ${s.lines} lines Reviewed · `+(s.rolls&&s.rolls.rows?`${s.rolls.done} of ${s.rolls.rows} roll entries checked`:"rolls not opened yet")+(s.versions>1?` · most Reviewed of ${s.versions} versions`:""))),
-  navigator.serviceWorker&&!ps.some(p=>p.run===s.run)?el("button",{cls:"side",type:"button","aria-label":"Take "+s.title+" with me",on:()=>act(()=>takeAlong(s,c.name))},"⤓"):null))]),
-  navigator.serviceWorker&&d.campaigns.length?el("p",{cls:"dim"},"⤓ puts a session on this phone, to work on without the PC."):null,
+ const item=s=>{const p=ps.find(p=>p.run===s.run);return p?keptItem(p,s,()=>act(()=>live(s))):el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>act(()=>live(s))},el("div",{cls:"top"},el("b",{},s.title),s.open?"open on the PC":""),el("div",{cls:"dim"},dayOf(s.run)+progress(s))),
+  navigator.serviceWorker?el("button",{cls:"side",type:"button","aria-label":"Take "+s.title+" with me",on:()=>act(()=>takeAlong(s,s.campaign))},"⤓"):null)};
+ d.campaigns.forEach(c=>c.sessions.forEach(s=>{s.campaign=c.name}));const gone_=ps.filter(p=>!by.has(p.run)).map(p=>({run:p.run,title:p.title,campaign:p.campaign||"On this phone",copy:p}));
+ /* one list for each campaign, every session once (v2.161); a copy the PC does not offer any more stands with its campaign too */
+ const draw=()=>show(saidPart(said),orderPart(by.size+gone_.length,draw),updatePart(ps,by),[...new Set([...d.campaigns,...gone_.map(s=>({name:s.campaign}))].map(c=>c.name))].map(name=>{const c=d.campaigns.filter(c=>c.name===name),more=c.flatMap(left);
+  return[el("h2",{},name),navigator.serviceWorker&&more.length>1?el("div",{cls:"row",style:"margin:0 0 8px"},btn(`⤓ Take all ${more.length} with me`,()=>act(()=>takeAll(sorted(more),name)))):null,...sorted([...c.flatMap(c=>c.sessions),...gone_.filter(s=>s.campaign===name)]).map(s=>s.copy?keptItem(s.copy,{}):item(s))]}),
+  navigator.serviceWorker&&d.campaigns.length?el("p",{cls:"dim"},"⤓ puts a session on this phone, to work on without the PC. Tap a session to open it as it is on the PC; Copy opens what is on this phone."):null,
   d.campaigns.length?null:el("p",{},"No session has a transcript yet."));draw()}
 function freshSession(run,title){S.run=run;S.title=title;S.open=new Set();S.key=S.pkey=S.line="";S.start=0;S.which="all";S.who="";S.pick=null;S.find="";S.lineAt=undefined;S.scroll={};S.rows=[];S.n=0;S.lines=[];S.poss=[];S.table=[];S.stats=null;S.trail=[];S.tf={who:"",show:"all",keys:null,label:""};S.meta={};S.pcs=false}
 async function openSession(s){freshSession(s.run,s.title);toast("Opening "+s.title+". A long session takes a few seconds.");
@@ -415,19 +420,25 @@ const soundOf=run=>IDBKeyRange.bound([run,0],[run,1e9]), dropSound=run=>kept("so
 const mb=n=>n<1e6?"under 1 MB":Math.round(n/1e6)+" MB", PART=1800, LAP=60, RATE=4100;   /* seconds in one piece of sound, what two share, bytes a second */
 const partsOf=(a,b)=>{const out=[];for(let x=Math.max(0,a-2);;x+=PART-LAP){out.push({a:x,b:Math.min(b+2,x+PART)});if(x+PART>=b+2)return out}};
 const stretch=p=>p.whole?"Whole session":clockOf(p.a)+" to "+clockOf(p.b);
-function keptItem(p,now){const short=p.sound&&p.have<p.parts.length,n=compact(p.w.ops).length,k=p.w.clash.length,mine=n||k,ear=p.w.listen.length;
- return el("div",{cls:"item"},el("button",{cls:"open",type:"button",on:()=>openKept(p)},el("div",{cls:"top"},el("b",{},p.title),"on this phone"),
-  el("div",{cls:"dim"},dayOf(p.run)+`${stretch(p)} · ${p.rows.length} lines · `+(p.rolls?many(p.rolls.rows.filter(r=>r.type==="roll").length,"roll","rolls")+" · ":p.names?"":"without its rolls: ⤓ takes them too · ")+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
+/* now: the session as the PC has it ({}: not any more; undefined: no PC). live: opens that one; then the copy has a button of its own */
+function keptItem(p,now,live){const short=p.sound&&p.have<p.parts.length,n=compact(p.w.ops).length,k=p.w.clash.length,mine=n||k,ear=p.w.listen.length;
+ return el("div",{cls:live?"item both":"item"},el("button",{cls:"open",type:"button",on:live||(()=>openKept(p))},el("div",{cls:"top"},el("b",{},live?now.title:p.title),live&&now.open?"on this phone · open on the PC":"on this phone"),
+  live?el("div",{cls:"dim"},dayOf(p.run)+progress(now)):null,
+  el("div",{cls:"dim"},(live?"Copy: ":dayOf(p.run))+`${stretch(p)} · ${p.rows.length} lines · `+(p.rolls?many(p.rolls.rows.filter(r=>r.type==="roll").length,"roll","rolls")+" · ":p.names?"":"without its rolls: ⤓ takes them too · ")+(p.sound?"sound "+mb(p.bytes):"no sound")+" · taken "+new Date(p.taken).toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})),
   short?el("div",{cls:"note"},`Not all the sound is here: ${p.have} of ${p.parts.length} pieces. `+(now&&now.seconds===0?"The PC has the rest no more.":"Tap ⤓ to go on.")):null,
   short&&!(now&&now.seconds===0)?null:now&&now.stamp&&now.stamp!==p.stamp?el("div",{cls:"note"},"Changed on the PC since. "+(n?"You see what differs when you send your work.":"Tap ⤓ to take it again.")):p.names&&p.matched===undefined&&now?el("div",{cls:"note"},"⤓ takes more along now: tap it once."):null),
+  live?el("button",{cls:"side",type:"button","aria-label":"Open the copy of "+now.title+" on this phone",on:()=>act(()=>openKept(p))},"Copy"):null,
   n+ear?el("button",{cls:"side",type:"button","aria-label":"What waits here",on:()=>waiting(p)},"✎ "+(n+ear)):null,n&&now?el("button",{cls:"side main",type:"button","aria-label":"Send my work",on:()=>act(()=>sendWork(p))},"Send"):k&&now?el("button",{cls:"side main",type:"button",on:()=>clashes(p)},"Look"):ear&&now?el("button",{cls:"side main",type:"button",on:()=>laterList(p)},"Listen"):null,
   isOld(p,now)&&!mine?el("button",{cls:"side",type:"button","aria-label":"Take it again",on:()=>act(()=>takeAgain(p,now))},"⤓"):null,
   el("button",{cls:"side",type:"button","aria-label":"Take it off this phone",on:()=>act(async()=>{if(!await choose("Take it off this phone?",[["Take it off",1]],p.title+(mine?". "+many(n+k,"change of yours that is","changes of yours that are")+" not on the PC yet will be lost.":". Only the copy here goes; the PC keeps everything.")))return;await kept("work","readwrite",s=>s.delete(p.run));await dropSound(p.run);await kept("packs","readwrite",s=>s.delete(p.run));await sessions()})},"✕"))}
 /* a copy to take again: the PC has it otherwise, or not all of it came in. Yours: changes that are not on the PC yet */
 const isOld=(p,now)=>!!(now&&now.run)&&(p.sound&&p.have<p.parts.length&&now.seconds!==0||p.matched===undefined||!!now.stamp&&now.stamp!==p.stamp), isYours=p=>!!(p.w.ops.length||p.w.clash.length);
-function keptPart(ps,by){if(!ps.length)return[];const old=by?sorted(ps.filter(p=>isOld(p,by.get(p.run)))):[],can=old.filter(p=>!isYours(p)),yours=old.length-can.length;
- return[el("h2",{},"On this phone"),can.length?el("div",{cls:"row",style:"margin:0 0 8px"},btn("⤓ Update all: "+can.length+" changed",()=>act(()=>updateAll(can,by)))):null,
-  yours?el("p",{cls:"dim"},many(yours,"session is","sessions are")+" not in Update all: changes of yours wait there. Send them first."):null,sorted(ps).map(p=>keptItem(p,by&&(by.get(p.run)||{})))]}
+function updatePart(ps,by){const old=sorted(ps.filter(p=>isOld(p,by.get(p.run)))),can=old.filter(p=>!isYours(p)),yours=old.length-can.length;
+ return[can.length?el("div",{cls:"row",style:"margin:0 0 8px"},btn("⤓ Update all: "+can.length+" changed",()=>act(()=>updateAll(can,by)))):null,
+  yours?el("p",{cls:"dim"},many(yours,"session is","sessions are")+" not in Update all: changes of yours wait there. Send them first."):null]}
+/* without the PC: the same campaigns, in the order the PC gave last (the days are kept in it), with the copies only */
+function keptPart(ps){const at=new Map(Object.keys(mem("days",{})).map((r,i)=>[r,i])),of=p=>at.has(p.run)?at.get(p.run):1e9,all=ps.slice().sort((a,b)=>of(a)-of(b)),name=p=>p.campaign||"On this phone";
+ return[...new Set(all.map(name))].map(c=>[el("h2",{},c),sorted(all.filter(p=>name(p)===c)).map(p=>keptItem(p))])}
 function keptOnly(ps,why,retry,said){screen("sessions","Your sessions");const draw=()=>show(saidPart(said),el("p",{cls:retry?"note":"dim",role:"status"},why),retry?el("div",{cls:"row"},btn("Connect to the PC",()=>act(sessions))):null,orderPart(ps.length,draw),keptPart(ps));draw()}
 let pieces=[];
 function closeKept(){for(const p of pieces)URL.revokeObjectURL(p.url);pieces=[];if(S.local){S.local=S.work=S.now=null;S.n=0;audio.pause();P.run="";audio.removeAttribute("src")}}

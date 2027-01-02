@@ -17,6 +17,12 @@ BROWSER = next((p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\
 TITLES = {"Session 10": "2026-10-01", "Session 2": "2026-11-05", "Session 1": ""}   # the last one: only the day of its file
 
 
+def written(port):
+    """Both lines of the browser's port file are there (it cannot be read for a moment while the browser writes it)."""
+    try: return len(port.read_text().splitlines()) > 1
+    except OSError: return False
+
+
 class Browser:
     """A page in a headless browser, by its own debugging connection (nothing to install)."""
     def __init__(self, folder):
@@ -24,7 +30,7 @@ class Browser:
         self.p = subprocess.Popen([BROWSER, "--headless=new", "--remote-debugging-port=0", "--remote-allow-origins=*", f"--user-data-dir={folder}", "--no-first-run", "--disable-gpu", "about:blank"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            port = folder / "DevToolsActivePort"; pump(lambda: port.is_file() and len(port.read_text().splitlines()) > 1, 40)
+            port = folder / "DevToolsActivePort"; pump(lambda: written(port), 40)
             with urllib.request.urlopen(f"http://127.0.0.1:{port.read_text().splitlines()[0]}/json/list", timeout=10) as r:
                 at = next(t["webSocketDebuggerUrl"] for t in json.load(r) if t["type"] == "page")
             self.got, self.n, on = {}, 0, []
